@@ -1,9 +1,53 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { postgresTestRow } from '../database/postgres-fixture.ts';
-import { ids, setupItemLibrary } from './library-media-fixture.ts';
+import { ids, row, setupItemLibrary } from './library-media-fixture.ts';
 
 export const requiredValidationServices = ['postgres'];
+
+test('Emby artist roles, initials and jump counts use the same visible recordings', async t => {
+  const { database, origin, login, readerLogin } = await setupItemLibrary(t, { saveLocal: false });
+  const roles = [
+    { artist: 'April', album: 'Western', blocked: false },
+    { artist: 'Spring', album: 'Beacon', blocked: true },
+  ];
+  for (const { artist, album, blocked } of roles) {
+    const Id = randomUUID();
+    await database.insert('BaseItems', row(artist, 'Audio.Audio', { Id, ParentId: ids.folder, TopParentId: ids.folder,
+      MediaType: 'Audio', Tags: blocked ? 'secret' : '', Artists: artist, AlbumArtists: album,
+      Path: 'Z:\\EditMedia\\' + artist + '.flac', PresentationUniqueKey: Id }));
+    await database.insert('AncestorIds', postgresTestRow('AncestorIds', { ItemId: Id, ParentItemId: ids.folder }));
+    for (const [Type, Value] of [artist, album].entries()) {
+      const ItemValueId = randomUUID(), CleanValue = Value.toLowerCase();
+      await database.insert('ItemValues', { ItemValueId, Type, Value, CleanValue });
+      await database.insert('ItemValuesMap', { ItemId: Id, ItemValueId });
+      await database.insert('BaseItems', row(Value, 'Audio.MusicArtist', { Id: randomUUID(), IsFolder: true,
+        Path: 'Z:\\EditMedia\\Artists\\' + Value, CleanName: CleanValue, SortName: CleanValue, PresentationUniqueKey: ItemValueId }));
+    }
+  }
+  const read = async (path: string, token = readerLogin.AccessToken) => {
+    const response = await fetch(origin + '/emby/' + path, { signal: t.signal, headers: {
+      Authorization: 'MediaBrowser Client="Emby Web", Device="Test", DeviceId="item-edit-device", Version="4.9.1.0", Token="' + token + '"',
+    } });
+    const text = await response.text();
+    assert.equal(response.status, 200, path + ' ' + text.slice(0, 400));
+    return JSON.parse(text);
+  };
+  const artist = 'Artists/Prefixes?IncludeItemTypes=Audio&ArtistType=';
+  assert.deepEqual(await read(artist + 'Artist'), [{ Name: 'A' }, { Name: 'S' }]);
+  assert.deepEqual(await read(artist + 'AlbumArtist'), [{ Name: 'B' }, { Name: 'W' }]);
+  assert.deepEqual(await read(artist + 'Artist,AlbumArtist', login.AccessToken), [{ Name: 'A' }, { Name: 'W' }]);
+  assert.deepEqual(await read(artist + 'all&NameStartsWithOrGreater=R'), [{ Name: 'S' }, { Name: 'W' }]);
+  const page = await read('Artists?ArtistType=Artist,AlbumArtist&IncludeItemTypes=Audio&SortBy=SortName&Limit=1');
+  assert.equal(page.TotalRecordCount, 4);
+  assert.equal(page.Items[0].Name, 'April');
+  for (const role of ['Artist', 'AlbumArtist']) {
+    const count = 'Items?Recursive=true&IncludeItemTypes=Audio&Limit=0&SortBy=' + role + '&' + role + 'StartsWithOrGreater=R';
+    assert.deepEqual(await read(count), { Items: [], TotalRecordCount: 1 });
+    assert.deepEqual(await read(count, login.AccessToken), { Items: [], TotalRecordCount: role === 'Artist' ? 0 : 1 });
+  }
+});
 
 test('Emby film facets page only the labels from the authorized media query', async t => {
   const { database, origin, post, login, key, readerLogin } = await setupItemLibrary(t, { saveLocal: false });
@@ -21,6 +65,29 @@ test('Emby film facets page only the labels from the authorized media query', as
       '", Device="Test", DeviceId="item-edit-device", Version="1", Token="' + token + '"' },
   });
   const expected = (names: string[], total = names.length) => ({ Items: names.map(Name => ({ Name })), TotalRecordCount: total });
+  const prefixes = async (tail: string, token = readerLogin.AccessToken) => {
+    const response = await get('/Items/Prefixes?Recursive=true&' + tail, token);
+    const text = await response.text();
+    assert.equal(response.status, 200, text);
+    return JSON.parse(text);
+  };
+  const movies = 'IncludeItemTypes=Movie';
+  assert.deepEqual(await prefixes(movies), [{ Name: 'S' }, { Name: 'W' }]);
+  assert.deepEqual(await prefixes(movies + '&SearchTerm=Winter'), [{ Name: 'W' }]);
+  assert.deepEqual(await prefixes(movies + '&Ids=' + ids.hidden), [{ Name: 'S' }]);
+  assert.deepEqual(await prefixes(movies, login.AccessToken), [{ Name: 'W' }]);
+  assert.deepEqual(await prefixes(movies + '&Ids=' + ids.hidden, login.AccessToken), []);
+  assert.deepEqual(await prefixes('IncludeItemTypes=Tag', login.AccessToken), [{ Name: 'A' }, { Name: 'S' }]);
+  assert.deepEqual(await prefixes('IncludeItemTypes=Tag&SearchTerm=Snow'), [{ Name: 'C' }, { Name: 'I' }, { Name: 'S' }]);
+  const jump = await get('/Items?Recursive=true&' + movies + '&SortBy=SortName&NameStartsWithOrGreater=W&Limit=0');
+  assert.deepEqual(await jump.json(), { Items: [], TotalRecordCount: 1 });
+  assert.equal((await get('/Items/Prefixes', login.AccessToken, false)).status, 400);
+  assert.equal((await get('/Users/Prefixes', login.AccessToken, false)).status, 400);
+  assert.equal((await get('/Users/Prefixes')).status, 403);
+  assert.deepEqual(await (await get('/Users/Prefixes', login.AccessToken)).json(), [{ Name: 'E' }, { Name: 'R' }]);
+  assert.deepEqual(await (await get('/Users/Prefixes?SearchTerm=dit', login.AccessToken)).json(), [{ Name: 'E' }]);
+  assert.deepEqual(await (await get('/Users/Query?NameStartsWithOrGreater=M&Limit=0', login.AccessToken)).json(),
+    { Items: [], TotalRecordCount: 1 });
   for (const [name, first, second] of [['Years', '2024', '2025'], ['OfficialRatings', 'PG', 'PG-13']] as const) {
     const url = '/' + name + '?IncludeItemTypes=Movie&Recursive=true';
     const page = async (tail = '', token = readerLogin.AccessToken) => {

@@ -31,7 +31,8 @@ import { prepareUserRootNavigation } from './user-root-navigation.js';
 import { withPostgresCachedFolderChildren } from './postgres-cached-folder-children.js';
 import { decodeNativeTextBytes, nativeTextBytes } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
-import { attachEmbyMetadata, embyTagScope, queryEmbyTags } from './postgres-emby-tags.js';
+import { attachEmbyMetadata, embyTagScope, queryEmbyTagPrefixes, queryEmbyTags } from './postgres-emby-tags.js';
+import { queryItemNamePrefixes, type NamePrefix } from '../database/postgres-name-prefixes.js';
 import { attachEmbySpoken, authorizedSpokenFolders, embySpokenAlbumPlan, spokenFolderCandidates,
   type SpokenProjection } from './postgres-emby-spoken.js';
 import { buildSpokenPage, similarSpokenAlbums } from './postgres-emby-spoken-page.js';
@@ -78,7 +79,7 @@ import { liveTvChannelTagPlan, visitPostgresRecommendedPrograms, visitPostgresPr
 import { queryPostgresProgramRecordingInfo, queryPostgresSeriesTimerProgramFilter } from './postgres-live-tv-state-query.js';
 import { queryPostgresRecordingFolderSources, orderPostgresRecordingFolders, createPostgresRecordingQuery } from './postgres-live-tv-recordings-query.js';
 import { recordingSourceVisibleWithoutUser, recordingFoldersMissingUser } from './live-tv-recording-folders-access.js';
-import { postgresNamedItemSourcePages, queryPostgresNamedItemPage, queryPostgresNamedItemCounts, queryPostgresNamedSlug } from './postgres-named-items-query.js';
+import { buildPostgresNamedItemPlan, postgresNamedItemSourcePages, queryPostgresNamedItemPage, queryPostgresNamedItemCounts, queryPostgresNamedSlug } from './postgres-named-items-query.js';
 import { visitPostgresPeople } from './postgres-people-query.js';
 import type { PeopleDiscoveryInput } from './postgres-people-query.js';
 import { visitPostgresMovieRecommendations } from './postgres-movie-recommendations.js';
@@ -287,6 +288,7 @@ interface LibraryOperationScope {
   channelAccess?: ChannelAdmission;
 }
 type UserQueryOptions = { user?: LibraryUser | null };
+type NamedSelectionOptions = UserQueryOptions & { autoMusicGenre?: boolean; itemValueTypes?: readonly number[] };
 type ItemDtoRequestOptions = UserQueryOptions & Omit<DtoQuery, 'fields' | 'enableimagetypes'> & {
   embyClient?: boolean;
   fields?: string | DtoQuery['fields'];
@@ -1844,6 +1846,22 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return result;
   }
 
+  async queryItemPrefixes(input: URLSearchParams, { user, signal, isApiKey }: ItemQueryRequestOptions, page?: EmbyTagPage) {
+    const tags = page && embyTagScope(input);
+    if (tags && !tags.matches) return [];
+    const filters = tags?.media ?? new URLSearchParams([...input]
+      .filter(([key]) => !/^(?:limit|startindex|sortby|sortorder|fields|enabletotalrecordcount)$/i.test(key)));
+    if (tags) {
+      filters.set('Recursive', 'true');
+      filters.set('CollapseBoxSetItems', 'false');
+    }
+    let result: NamePrefix[] = [];
+    await this.#queryItems(filters, { user, signal, isApiKey, embyClient: true, aggregateFacets: Boolean(tags) }, async (db, plan) => {
+      result = page ? await queryEmbyTagPrefixes(db, plan, page) : await queryItemNamePrefixes(db, plan);
+    });
+    return result;
+  }
+
   async queryItemTypes(input: URLSearchParams, { user, signal, isApiKey }: ItemQueryRequestOptions,
     page: { startIndex: number; limit?: number; descending: boolean }) {
     // The Web search tabs describe all visible hits, even if the first page contains one type.
@@ -1930,9 +1948,11 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return this.#runWithStates(async db => this.#liveTvChannels(db, input, user, await this.#liveTvScope(db, user)));
   }
 
-  async queryLiveTvChannelTags(input: LiveTvItemsInput, { user = null, signal }: ItemQueryRequestOptions, page: EmbyTagPage) {
+  async queryLiveTvChannelTags(input: LiveTvItemsInput, { user = null, signal }: ItemQueryRequestOptions,
+    page: EmbyTagPage, prefixes = false) {
     return this.#runWithStates(async db => {
       const plan = liveTvChannelTagPlan(db, input, await this.#liveTvScope(db, user));
+      if (prefixes) return await queryEmbyTagPrefixes(db, plan, page);
       return queryEmbyTags(db, plan, page);
     }, { signal });
   }
@@ -2564,37 +2584,51 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }, { channelViews: Boolean(user) });
   }
 
-  async queryNamedItems(kind: string, input: NamedDiscoveryRequest = {},
-    { user = null, autoMusicGenre = false, itemValueTypes }:
-      UserQueryOptions & { autoMusicGenre?: boolean; itemValueTypes?: readonly number[] } = {}) {
-    return this.#runWithStates(async db => {
-      const context = await this.#namedQueryContext(db, user, input.parentId, input.searchTerm);
-      if (autoMusicGenre && context.musicGenreParent) kind = 'MusicGenre';
-      const extra = { ...input.namedQuery };
-      if (extra.ids?.length === 0) return { Items: [], TotalRecordCount: 0, StartIndex: input.startIndex ?? 0 };
-      if (extra.studios?.length) {
-        const ids = [];
-        for (const name of extra.studios) {
-          try { ids.push((await this.getStudio(name)).Id); } catch { /* A failed native selector is dropped. */ }
-        }
-        extra.studioids = ids;
+  async #namedSelection(db: PostgresDatabase, kind: string, input: NamedDiscoveryRequest,
+    { user = null, autoMusicGenre, itemValueTypes }: NamedSelectionOptions) {
+    const context = await this.#namedQueryContext(db, user, input.parentId, input.searchTerm);
+    if (autoMusicGenre && context.musicGenreParent) kind = 'MusicGenre';
+    const extra = { ...input.namedQuery };
+    if (extra.ids?.length === 0) return null;
+    if (extra.studios?.length) {
+      const ids = [];
+      for (const name of extra.studios) {
+        try { ids.push((await this.getStudio(name)).Id); } catch { /* A failed native selector is dropped. */ }
       }
-      const mediaQuery = { includeitemtypes: input.includeItemTypes ?? [], excludeitemtypes: input.excludeItemTypes ?? [],
-        mediatypes: extra.mediatypes ?? [], ids: extra.mediaIds };
-      const nameFields = ['ids', 'tags', 'officialratings', 'genres', 'genreids', 'studioids', 'years', 'isplayed',
-        'isfavorite', 'likes', 'favoriteorlikes', 'sortby', 'sortorder'] as const;
-      const nameQuery: PostgresItemQuery = {
-        ...Object.fromEntries(nameFields.filter(key => extra[key] !== undefined
-            && (user || !['isplayed', 'isfavorite', 'likes', 'favoriteorlikes'].includes(key))).map(key => [key, extra[key]])),
-        ...(user && input.isFavorite !== undefined ? { isfavorite: input.isFavorite } : {}),
-        ...(input.searchTerm ? { searchterm: input.searchTerm } : {}),
-        ...(input.nameStartsWith !== undefined ? { namestartswith: input.nameStartsWith } : {}),
-        ...(input.nameStartsWithOrGreater !== undefined ? { namestartswithorgreater: input.nameStartsWithOrGreater } : {}),
-        ...(input.nameLessThan !== undefined ? { namelessthan: input.nameLessThan } : {}),
-      };
-      if (extra.isfavorite !== undefined && user) nameQuery.isfavorite = extra.isfavorite;
-      const page = await queryPostgresNamedItemPage(db, { kind, mediaQuery, nameQuery, ...context, userId: user?.Id,
-        ...(itemValueTypes ? { itemValueTypes } : {}),
+      extra.studioids = ids;
+    }
+    const mediaQuery = { includeitemtypes: input.includeItemTypes ?? [], excludeitemtypes: input.excludeItemTypes ?? [],
+      mediatypes: extra.mediatypes ?? [], ids: extra.mediaIds };
+    const nameFields = ['ids', 'tags', 'officialratings', 'genres', 'genreids', 'studioids', 'years', 'isplayed',
+      'isfavorite', 'likes', 'favoriteorlikes', 'sortby', 'sortorder'] as const;
+    const nameQuery: PostgresItemQuery = {
+      ...Object.fromEntries(nameFields.filter(key => extra[key] !== undefined
+          && (user || !['isplayed', 'isfavorite', 'likes', 'favoriteorlikes'].includes(key))).map(key => [key, extra[key]])),
+      ...(user && input.isFavorite !== undefined ? { isfavorite: input.isFavorite } : {}),
+      ...(input.searchTerm ? { searchterm: input.searchTerm } : {}),
+      ...(input.nameStartsWith !== undefined ? { namestartswith: input.nameStartsWith } : {}),
+      ...(input.nameStartsWithOrGreater !== undefined ? { namestartswithorgreater: input.nameStartsWithOrGreater } : {}),
+      ...(input.nameLessThan !== undefined ? { namelessthan: input.nameLessThan } : {}),
+    };
+    if (extra.isfavorite !== undefined && user) nameQuery.isfavorite = extra.isfavorite;
+    return { kind, mediaQuery, nameQuery, ...context, userId: user?.Id,
+      ...(itemValueTypes ? { itemValueTypes } : {}) };
+  }
+
+  async queryNamedPrefixes(kind: string, input: NamedDiscoveryRequest, options: NamedSelectionOptions & { signal: AbortSignal }) {
+    return this.#runWithStates(async db => {
+      const selection = await this.#namedSelection(db, kind, input, options);
+      return selection ? await queryItemNamePrefixes(db, buildPostgresNamedItemPlan(db, selection)) : [];
+    }, { channelViews: Boolean(options.user), signal: options.signal });
+  }
+
+  async queryNamedItems(requestedKind: string, input: NamedDiscoveryRequest = {}, selectionOptions: NamedSelectionOptions = {}) {
+    const { user = null } = selectionOptions;
+    return this.#runWithStates(async db => {
+      const selection = await this.#namedSelection(db, requestedKind, input, selectionOptions);
+      if (!selection) return { Items: [], TotalRecordCount: 0, StartIndex: input.startIndex ?? 0 };
+      const { kind, mediaQuery, nameQuery, ...context } = selection;
+      const page = await queryPostgresNamedItemPage(db, { ...selection,
         startIndex: input.startIndex ?? 0, limit: input.limit, enableTotalRecordCount: input.enableTotalRecordCount !== false });
       const state = await this.load(db, user, { baseRows: await loadPostgresPageGraph(db, page.rows, context.navigation) });
       // Named-query counts have their own scope and inheritance rules, so this
@@ -2607,8 +2641,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const counts = includeCounts ? await queryPostgresNamedItemCounts(db, {
         kind, ids: items.map(item => item.Id), query: { excludeitemtypes: mediaQuery.excludeitemtypes,
           mediatypes: mediaQuery.mediatypes, ...(nameQuery.isplayed === undefined ? {} : { isplayed: nameQuery.isplayed }) },
-        ...context, userId: user?.Id,
-        ...(itemValueTypes ? { itemValueTypes } : {}),
+        ...context,
       }) : new Map();
       const dtos = [];
       for (const item of items) {
@@ -3461,7 +3494,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     embyClient = false, aggregateFacets = false, homeSection, sessionQueue, signal,
   }: ItemQueryRequestOptions, project: boolean | PageProjection<Result>) {
     const query = resolveOfficialRatingRanges(parseQuery(input, { allowNegativePaging: true, embyClient }), this.options.configuration);
-    const searchSignal = aggregateFacets || homeSection || sessionQueue || clrTrim(query.searchterm ?? '') ? signal : undefined;
+    const searchSignal = typeof project === 'function' || homeSection || sessionQueue || clrTrim(query.searchterm ?? '') ? signal : undefined;
     const externalScores = !fromUserViewChildren && clrTrim(query.searchterm ?? '')
       ? await this.#externalSearch({ ...query, limit: itemSearchLimit(query) }, user, searchSignal) : undefined;
     return this.#runWithStates(db => this.#queryItemsPostgres(db, query,

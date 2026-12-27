@@ -19,7 +19,7 @@ type ItemQueryNumber = 'indexnumber' | 'parentindexnumber' | 'mincommunityrating
 type ItemQueryText = 'minstartdate' | 'maxstartdate' | 'minenddate' | 'maxenddate' | 'externalseriesid' | 'name'
   | 'minpremieredate' | 'maxpremieredate' | 'mindatelastsaved' | 'mindatelastsavedforuser'
   | 'namestartswith' | 'namestartswithorgreater' | 'namelessthan' | 'searchterm' | 'parentid' | 'userid'
-  | 'person' | 'adjacentto';
+  | 'person' | 'adjacentto' | 'artiststartswithorgreater' | 'albumartiststartswithorgreater';
 
 type ItemQueryEnumList = 'sortby' | 'sortorder' | 'years' | 'seriesstatuses' | 'imagetypes' | 'enableimagetypes'
   | 'locationtypes' | 'excludelocationtypes' | 'videotypes' | 'filters';

@@ -66,6 +66,7 @@ const SUPPORTED_FILTERS = new Set<string>([
   'mindatelastsaved', 'mindatelastsavedforuser', 'hasoverview', 'hasimdbid', 'hastmdbid',
   'hastvdbid', 'albumids', 'genres', 'tags', 'isfavorite', 'likes', 'favoriteorlikes',
   'isresumable', 'namestartswith', 'namestartswithorgreater', 'namelessthan', 'searchterm',
+  'artiststartswithorgreater', 'albumartiststartswithorgreater',
   'ismissing', 'locationtypes', 'excludelocationtypes', 'minwidth', 'minheight', 'maxwidth',
   'maxheight', 'is3d', 'videotypes', 'audiolanguages', 'subtitlelanguages', 'hassubtitles',
   'startindex', 'limit', 'sortby', 'sortorder', 'enabletotalrecordcount', 'enableimages',
@@ -1382,6 +1383,21 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   };
   if (hasNameStartsWithOrGreater) addNameBound('>=', query.namestartswithorgreater);
   if (hasNameLessThan) addNameBound('<', query.namelessthan);
+  const firstNonemptyListValue = (alias: string, column: string) => `(SELECT memory_list_part."Value"
+    FROM unnest(${memoryList(alias, column)}) WITH ORDINALITY memory_list_part("Value", "Ordinal")
+    WHERE memory_list_part."Value" <> ''::bytea ORDER BY memory_list_part."Ordinal" LIMIT 1)`;
+  const artistSortValue = (alias: string, album: boolean) => album
+    ? `CASE WHEN ${leafType(alias)} IN ('Audio', 'AudioBook', 'MusicAlbum') THEN ${firstNonemptyListValue(alias, 'AlbumArtists')} ELSE NULL END`
+    : `CASE WHEN ${leafType(alias)} IN ('Audio', 'AudioBook') THEN ${firstNonemptyListValue(alias, 'Artists')} ELSE '' END`;
+  const linkedSortValue = (type: number) => `(SELECT (array_agg(v."CleanValue" ORDER BY v."CleanValue" ASC NULLS LAST))[1]
+    FROM ${itemValuesMap} vm JOIN ${itemValues} v ON ${sql.guidLower('v."ItemValueId"')} = ${sql.guidLower('vm."ItemValueId"')}
+    WHERE ${sql.guidLower('vm."ItemId"')} = ${sql.guidLower('i."Id"')} AND v."Type" = ${bind(type)})`;
+  for (const [type, bound] of [query.artiststartswithorgreater, query.albumartiststartswithorgreater].entries()) {
+    if (!bound || !hasNameFilter(bound)) continue;
+    addNamePredicate(resumableMode === 'memory'
+      ? `${ordinalKey(artistSortValue('i', type === 1))} >= ${bind(nativeTextOrdinalIgnoreCaseKey(bound))}`
+      : `${linkedSortValue(type)} >= ${bindNativeText(cleanValue(bound))}`);
+  }
   if (resumableMode !== 'memory' && hasSearchTerm) {
     const term = String(query.searchterm);
     const cleaned = cleanValue(term);
@@ -2020,9 +2036,6 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   // children use the same comparer values before SQL paging.
   const minDate = `'0001-01-01T00:00:00.0000000Z'`;
   const storedDateOrder = (expression: string) => nativeDateTextKey(project(expression));
-  const firstNonemptyListValue = (alias: string, column: string) => `(SELECT memory_list_part."Value"
-    FROM unnest(${memoryList(alias, column)}) WITH ORDINALITY memory_list_part("Value", "Ordinal")
-    WHERE memory_list_part."Value" <> ''::bytea ORDER BY memory_list_part."Ordinal" LIMIT 1)`;
   const firstStudio = (alias: string) => liveAlias(alias) ? `${alias}."__Studios"[1]` : `CASE WHEN ${alias}."Studios" IS NULL THEN NULL
     ELSE ${fromProject(`split_part(${project(`${alias}."Studios"`)}, '|', 1)`)} END`;
   const naturalTextOrder = (expression: string) => ordinalKey(`CASE WHEN ${expression} IS NULL THEN NULL ELSE COALESCE((
@@ -2082,10 +2095,8 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
       case 'seriesdateplayed': return null;
       case 'airedepisodeorder': return [];
       case 'album': return [`${ordinalKey(`CASE WHEN ${type} IN ('Audio', 'AudioBook') THEN ${alias}."Album" ELSE '' END`)}`];
-      case 'albumartist': return [`${ordinalKey(`CASE WHEN ${type} IN ('Audio', 'AudioBook', 'MusicAlbum')
-        THEN ${firstNonemptyListValue(alias, 'AlbumArtists')} ELSE NULL END`)}`];
-      case 'artist': return [`${ordinalKey(`CASE WHEN ${type} IN ('Audio', 'AudioBook')
-        THEN ${firstNonemptyListValue(alias, 'Artists')} ELSE '' END`)}`];
+      case 'albumartist': return [ordinalKey(artistSortValue(alias, true))];
+      case 'artist': return [ordinalKey(artistSortValue(alias, false))];
       case 'runtime': return [`COALESCE(${alias}."RunTimeTicks", 0)`];
       case 'communityrating':
       case 'criticrating': {
@@ -2250,10 +2261,8 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
       const seriesDateOrder = nativeDateKey('series_data."LastPlayedDate"');
       expression = `(SELECT (array_agg(${seriesDateOrder} ORDER BY ${seriesDateOrder} COLLATE "C" DESC NULLS LAST))[1] FROM ${baseItems} series_member JOIN ${userData} series_data ON ${nativeTextSql(database.schemaName).guidLower("series_data.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("series_member.\"Id\"")} WHERE series_member."SeriesPresentationUniqueKey" = i."PresentationUniqueKey"${seriesUserPredicate} AND series_data."Played" IS TRUE) COLLATE "C"`;
     }
-    if (['artist', 'albumartist', 'studio'].includes(name)) {
-      const type = { artist: 0, albumartist: 1, studio: 3 }[name];
-      expression = `(SELECT (array_agg(v."CleanValue" ORDER BY v."CleanValue" ASC NULLS LAST))[1] FROM ${itemValuesMap} vm JOIN ${itemValues} v ON ${nativeTextSql(database.schemaName).guidLower("v.\"ItemValueId\"")} = ${nativeTextSql(database.schemaName).guidLower("vm.\"ItemValueId\"")} WHERE ${nativeTextSql(database.schemaName).guidLower("vm.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND v."Type" = ${bind(type)})`;
-    }
+    if (name === 'artist' || name === 'albumartist' || name === 'studio')
+      expression = linkedSortValue({ artist: 0, albumartist: 1, studio: 3 }[name]);
     if (!expression && /^[+-]?\d+$/u.test(name)) expression = 'i."SortName"';
     if (!expression) throw new Error(`Unsupported PostgreSQL item sort: ${name}`);
     order.push(`${expression} ${dir} ${nulls(dir)}`);

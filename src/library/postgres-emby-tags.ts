@@ -1,5 +1,6 @@
 import type { PostgresDatabase } from '../database/postgres.js';
 import type { ItemQuerySql } from '../database/postgres-item-query-contracts.js';
+import { queryNamePrefixes } from '../database/postgres-name-prefixes.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
 import { decodeNativeTextBytes, nativeTextBytes } from '../database/native-text.js';
 import { quoteIdentifier as q } from '../database/model.js';
@@ -74,7 +75,7 @@ export function embyTagScope(input: URLSearchParams) {
 
 // The media plan already includes the requesting account's library and parental
 // policies. Filter, group and page the linked tag values inside that same read.
-export async function queryEmbyTags(db: PostgresDatabase, plan: ItemQuerySql, page: EmbyTagPage) {
+function tagSelection(db: PostgresDatabase, plan: ItemQuerySql, page: EmbyTagPage) {
   const sql = nativeTextSql(db.schemaName), schema = q(db.schemaName);
   const values = [...plan.values];
   const bind = (value: unknown) => '$' + values.push(value);
@@ -85,9 +86,9 @@ export async function queryEmbyTags(db: PostgresDatabase, plan: ItemQuerySql, pa
   if (page.searchTerm) {
     // The full-text endpoint needs two characters in the whole query.
     // A one-letter prefix still participates alongside another word.
-    if (page.searchTerm.length < 2) return { Items: [], TotalRecordCount: 0 };
+    if (page.searchTerm.length < 2) return null;
     const terms = [...new Set(cleanValue(page.searchTerm).split(' ').filter(Boolean))];
-    if (!terms.length) return { Items: [], TotalRecordCount: 0 };
+    if (!terms.length) return null;
     // Match every word prefix, in any order. Padding the value also matches
     // the first word without making punctuation into a LIKE pattern.
     conditions.push(`NOT EXISTS (SELECT 1 FROM unnest(${bind(terms)}::text[]) word(prefix)
@@ -96,6 +97,26 @@ export async function queryEmbyTags(db: PostgresDatabase, plan: ItemQuerySql, pa
   if (page.startsWith) conditions.push(`starts_with(${clean}, ${bind(cleanValue(page.startsWith))})`);
   if (page.lowerBound) conditions.push(`${clean} >= ${bind(cleanValue(page.lowerBound))}`);
   if (page.upperBound) conditions.push(`${clean} < ${bind(cleanValue(page.upperBound))}`);
+  return { text: `WITH visible AS (${plan.text})
+    SELECT DISTINCT tag."ItemValueId" AS id, tag."Value" AS name, ${clean} AS sort_name,
+      creation.position AS label_position
+    FROM visible
+    JOIN ${schema}."ItemValuesMap" link ON ${sql.guidKey('link."ItemId"')} = ${sql.guidKey('visible."Id"')}
+    JOIN ${schema}."ItemValues" tag ON ${sql.guidKey('tag."ItemValueId"')} = ${sql.guidKey('link."ItemValueId"')}
+    JOIN ${q(db.controlSchema)}."item_value_order" creation ON creation.value_id = tag."ItemValueId"
+    WHERE ${conditions.join(' AND ')}`, values };
+}
+
+export async function queryEmbyTagPrefixes(db: PostgresDatabase, plan: ItemQuerySql, page: EmbyTagPage) {
+  const selection = tagSelection(db, plan, page);
+  return selection ? queryNamePrefixes(db, selection) : [];
+}
+
+export async function queryEmbyTags(db: PostgresDatabase, plan: ItemQuerySql, page: EmbyTagPage) {
+  const selection = tagSelection(db, plan, page);
+  if (!selection) return { Items: [], TotalRecordCount: 0 };
+  const { values } = selection;
+  const bind = (value: unknown) => '$' + values.push(value);
   const direction = page.descending ? 'DESC' : 'ASC';
   const sorted = !page.searchTerm && (page.sortBy === 'sortname' || page.sortBy === 'name');
   const order = sorted ? `sort_name ${direction}, name ${direction}, label_position` : 'label_position';
@@ -104,15 +125,7 @@ export async function queryEmbyTags(db: PostgresDatabase, plan: ItemQuerySql, pa
   // switch. A paginated full-text search never issues a separate count.
   const unpaged = page.startIndex === 0 && page.limit == null;
   const count = !unpaged && page.enableTotalRecordCount && !page.searchTerm;
-  const text = `WITH visible AS (${plan.text}), labels AS (
-      SELECT DISTINCT tag."ItemValueId" AS id, tag."Value" AS name, ${clean} AS sort_name,
-        creation.position AS label_position
-      FROM visible
-      JOIN ${schema}."ItemValuesMap" link ON ${sql.guidKey('link."ItemId"')} = ${sql.guidKey('visible."Id"')}
-      JOIN ${schema}."ItemValues" tag ON ${sql.guidKey('tag."ItemValueId"')} = ${sql.guidKey('link."ItemValueId"')}
-      JOIN ${q(db.controlSchema)}."item_value_order" creation ON creation.value_id = tag."ItemValueId"
-      WHERE ${conditions.join(' AND ')}
-    ), requested AS (
+  const text = `WITH labels AS (${selection.text}), requested AS (
       SELECT * FROM labels ORDER BY ${order} OFFSET ${start} LIMIT ${limit}
     ), counts AS (SELECT ${count ? 'count(*)::integer AS total FROM labels' : '0::integer AS total'})
     SELECT id, name, CASE WHEN total > ${start} THEN total ELSE 0 END AS total

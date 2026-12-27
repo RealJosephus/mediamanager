@@ -89,7 +89,7 @@ test('Emby guide groups visible XMLTV programs by paged M3U channel and keeps Je
     assert.ok(Date.now() < deadline, JSON.stringify(task?.LastExecutionResult));
     await new Promise<void>(resolve => setTimeout(resolve, 100));
   }
-  for (const route of ['EPG', 'Folder', 'ChannelTags']) {
+  for (const route of ['EPG', 'Folder', 'ChannelTags', 'ChannelTags/Prefixes']) {
     assert.equal((await request(route, { token: '' })).status, 401);
     assert.equal((await request(route, { emby: false })).status, 404);
   }
@@ -172,6 +172,8 @@ test('Emby guide groups visible XMLTV programs by paged M3U channel and keeps Je
   const labels = await json('ChannelTags?SortBy=SortName&Limit=1');
   assert.equal(labels.TotalRecordCount, 1);
   assert.equal(labels.Items[0].Name, 'Kids');
+  assert.deepEqual(await json('ChannelTags/Prefixes'), [{ Name: 'K' }]);
+  assert.deepEqual(await json('ChannelTags/Prefixes?SearchTerm=missing'), []);
   assert.equal((await json('ChannelTags?SearchTerm=missing')).Items.length, 0);
   assert.equal((await request('ChannelTags?TagIds=missing')).status, 500);
   assert.deepEqual((await read('&TagIds=' + labels.Items[0].Id)).Items.map(row => row.Channel.Name), ['Zinc']);
@@ -250,6 +252,7 @@ test('Emby guide groups visible XMLTV programs by paged M3U channel and keeps Je
   assert.deepEqual((await json('Programs')).Items.map((item: Program) => item.Name), ['Scores']);
   assert.equal((await json(shelf + '&IsNewOrPremiere=false')).TotalRecordCount, 0);
   assert.equal((await json('ChannelTags')).TotalRecordCount, 0);
+  assert.deepEqual(await json('ChannelTags/Prefixes'), []);
   assert.deepEqual((await json('Folder')).Subviews, ['folders']);
   const mapping = (providerId: string, providerChannelId: string, token = owner) =>
     request('ChannelMappings', { token, body: new URLSearchParams({ providerId, tunerChannelId: zinc.ManagementId, providerChannelId }) });
@@ -281,6 +284,7 @@ test('Emby guide groups visible XMLTV programs by paged M3U channel and keeps Je
   assert.equal((await move(2)).status, 204);
   assert.equal((await read()).Items[0].Channel.Id, zinc.Id);
   await runtime.users.updatePolicy(reader.Id, { ...await policy(reader.Id), EnableLiveTvAccess: false });
+  assert.deepEqual(await json('ChannelTags/Prefixes'), []);
   assert.equal((await json('Folder')).Id, folder.Id);
   assert.deepEqual((await json('Folder')).Subviews, ['folders']);
   assert.ok(!(await json('Info')).EnabledUsers.includes(reader.Id));

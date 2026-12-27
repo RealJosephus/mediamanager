@@ -10,6 +10,7 @@ import { nativeShadowViewIdentity, nativeUserViewIdentity } from '../library/ide
 import { md5Guid } from '../core/identity.js';
 import { quoteIdentifier, tableDefinition } from '../database/model.js';
 import { findPostgresCultureCollation } from '../library/postgres-search-provider.js';
+import { queryNamePrefixes } from '../database/postgres-name-prefixes.js';
 import { AUTHENTICATION_PROVIDER, PASSWORD_RESET_PROVIDER, permissionNames, preferenceNames, configurationFields,
   configurationPreferences, policyPreferences, guidPreferences, subtitleModes, syncPlayModes, days, unratedItems,
   domainError, upperInvariant, nativeGuid, wireGuid, nativeDate, wireDate, enumValue, enumName, equalsIgnoreCase,
@@ -44,6 +45,7 @@ interface UserPage {
   startIndex: number;
   limit?: number;
   searchTerm?: string;
+  lowerBound?: string;
   sortBy?: string;
   descending: boolean;
 }
@@ -83,7 +85,7 @@ function castReceiverId(application: CastReceiverApplication | null) {
   return application.Id;
 }
 
-async function candidateUserIds(database: UserDatabase, {
+async function userSelection(database: UserDatabase, {
   isHidden,
   isDisabled,
   publicOnly,
@@ -120,12 +122,19 @@ async function candidateUserIds(database: UserDatabase, {
   }
   const collation = await findPostgresCultureCollation(database, culture);
   const username = nativeTextSql(database.schemaName).projection('u."Username"');
-  const order = username + ' COLLATE ' + quoteIdentifier(collation.Schema) + '.' + quoteIdentifier(collation.Name);
+  const locale = ' COLLATE ' + quoteIdentifier(collation.Schema) + '.' + quoteIdentifier(collation.Name);
+  const order = username + locale;
+  const text = (value: string) => nativeTextSql(database.schemaName).projection('$' + parameters.push(nativeTextBytes(value)) + '::bytea');
+  if (page?.searchTerm) predicates.push(`strpos(lower(${username}), lower(${text(page.searchTerm)})) > 0`);
+  if (page?.lowerBound) predicates.push(`lower(${username})${locale} >= lower(${text(page.lowerBound)})`);
+  const from = 'FROM "Users" u' + (predicates.length ? ' WHERE ' + predicates.join(' AND ') : '');
+  return { username, order, from, parameters };
+}
+
+async function candidateUserIds(database: UserDatabase, options: CandidateUserOptions) {
+  const { page } = options;
+  const { order, from, parameters } = await userSelection(database, options);
   if (page) {
-    if (page.searchTerm) {
-      parameters.push(nativeTextBytes(page.searchTerm));
-      predicates.push(`strpos(lower(${username}), lower(${nativeTextSql(database.schemaName).projection('$' + parameters.length + '::bytea')})) > 0`);
-    }
     const direction = page.descending ? 'DESC' : 'ASC';
     const sort = page.sortBy === 'lastactivitydate' ? 'u."LastActivityDate"' : page.sortBy === 'lastlogindate' ? 'u."LastLoginDate"' : order;
     parameters.push(page.startIndex);
@@ -133,13 +142,12 @@ async function candidateUserIds(database: UserDatabase, {
     const limit = page.limit === undefined ? 'ALL' : '$' + parameters.push(page.limit);
     const result = await database.client.query<{ Id: Buffer | null; total: number }>(`WITH matched AS (
       SELECT u."Id", row_number() OVER (ORDER BY ${sort} ${direction}, u."Username", u."Id") AS position
-      FROM "Users" u ${predicates.length ? 'WHERE ' + predicates.join(' AND ') : ''}
+      ${from}
     ) SELECT totals.total, page."Id" FROM (SELECT count(*)::int AS total FROM matched) totals
       LEFT JOIN (SELECT * FROM matched ORDER BY position LIMIT ${limit} OFFSET ${offset}) page ON true ORDER BY page.position`, parameters);
     return { ids: result.rows.flatMap(row => row.Id ? [decodeNativeTextBytes(row.Id)] : []), total: result.rows[0].total };
   }
-  const result = await database.client.query<{ Id: Buffer }>('SELECT u."Id" FROM "Users" u'
-    + (predicates.length ? ' WHERE ' + predicates.join(' AND ') : '')
+  const result = await database.client.query<{ Id: Buffer }>('SELECT u."Id" ' + from
     + ' ORDER BY ' + order + ', u."Username", u."Id"', parameters);
   return { ids: result.rows.map(row => decodeNativeTextBytes(row.Id)), total: result.rows.length };
 }
@@ -527,6 +535,15 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
       const { ids, total } = await candidateUserIds(database, { ...filters, page, culture: this.configurationOptions.getCulture?.() ?? 'en-US' });
       const users = await this.loadUsers(database, ids);
       return { Items: await this.#userListDtos(database, users, Boolean(filters.emby)), TotalRecordCount: total };
+    });
+  }
+
+  async queryUserPrefixes(page: UserPage, filters: Pick<UserListOptions, 'isHidden' | 'isDisabled'>) {
+    return this.store.run(async database => {
+      const { username, from, parameters } = await userSelection(database, {
+        ...filters, page, culture: this.configurationOptions.getCulture?.() ?? 'en-US',
+      });
+      return queryNamePrefixes(database, { text: `SELECT ${username} AS sort_name ${from}`, values: parameters });
     });
   }
 

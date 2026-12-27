@@ -58,10 +58,11 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   queryItems(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; embyClient: boolean; signal: AbortSignal;
     sessionQueue?: readonly { id: string; occurrence: string }[] }): PromiseLike<ItemQueryResult>;
   queryItemTypes(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; signal: AbortSignal }, page: ReturnType<typeof embyListOptions>): PromiseLike<ItemQueryResult>;
+  queryItemPrefixes(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; signal: AbortSignal }, page?: EmbyTagPage): unknown;
   queryEmbyFacets(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; signal: AbortSignal }, page: EmbyFacetPage): PromiseLike<ItemQueryResult>;
   queryRecommendedPrograms(input: DomainQuery, options: UserOptions): unknown;
   queryLiveTvChannels(input: DomainQuery, options: UserOptions): unknown;
-  queryLiveTvChannelTags(input: DomainQuery, options: UserOptions & { signal: AbortSignal }, page: EmbyTagPage): unknown;
+  queryLiveTvChannelTags(input: DomainQuery, options: UserOptions & { signal: AbortSignal }, page: EmbyTagPage, prefixes?: boolean): unknown;
   queryLiveTvGuide(channels: DomainQuery, programs: DomainQuery, options: UserOptions): unknown;
   getLiveTvView(options: UserOptions & { includeChannelTags: boolean; signal: AbortSignal }): Promise<{ view: unknown; hasChannelTags: boolean }>;
   queryLiveTvPrograms(input: DomainQuery, options: UserOptions): unknown;
@@ -78,6 +79,7 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   queryInstantMix(input: DomainQuery, options: ProjectionOptions & { playlistOnly: boolean }): unknown;
   queryItemFilters(input: DomainQuery, options: UserOptions & { legacy?: boolean }): unknown;
   queryNamedItems(kind: string, input: DomainQuery, options: UserOptions & { autoMusicGenre?: boolean; itemValueTypes?: number[] }): unknown;
+  queryNamedPrefixes(kind: string, input: DomainQuery, options: UserOptions & { autoMusicGenre?: boolean; itemValueTypes?: number[]; signal: AbortSignal }): unknown;
   getStudioDto(name: string, options: UserOptions): unknown;
   queryPeople(input: PeopleQuery, options: UserOptions & { signal: AbortSignal }): unknown;
   getNamedItemDto(kind: string, name: string, options: UserOptions): unknown;
@@ -108,7 +110,7 @@ export interface DomainRouteServices {
     revokeUserTokens(userId: unknown, exceptToken?: string | null): unknown;
     logout(token: string | null | undefined): unknown;
   };
-  users: Pick<UserService, 'getUser' | 'getUserDto' | 'listUsers' | 'queryUsers' | 'createUser' | 'updatePolicy' | 'updateConfiguration'
+  users: Pick<UserService, 'getUser' | 'getUserDto' | 'listUsers' | 'queryUsers' | 'queryUserPrefixes' | 'createUser' | 'updatePolicy' | 'updateConfiguration'
     | 'updateUser' | 'authenticateUser' | 'changePassword' | 'deleteUser' | 'embyPreferences'>
     & Partial<Pick<UserService, 'authenticationProviders'>>;
   devices: Pick<DeviceService, 'list' | 'info' | 'options' | 'updateOptions' | 'delete'>;
@@ -343,9 +345,12 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     ? userResponse(context, users.getUserDto(context.auth.User, !context.embyClient)) : new HttpResult(400));
   add('GET', '/Users', context => users.listUsers({ emby: context.embyClient, isHidden: boolean(context, 'isHidden'),
     isDisabled: boolean(context, 'isDisabled'), remoteEndPoint: context.remoteEndPoint }));
-  add('GET', '/Users/Query', context => users.queryUsers(embyListOptions(context.query), {
+  const accountPage = (context: RouteContext) => ({ ...embyListOptions(context.query),
+    ...(context.embyClient ? { lowerBound: query(context, 'nameStartsWithOrGreater') } : {}) });
+  const accountFilters = (context: RouteContext) => ({
     emby: context.embyClient, isHidden: boolean(context, 'isHidden'), isDisabled: boolean(context, 'isDisabled'),
-  }), { policy: 'RequiresElevation' });
+  });
+  add('GET', '/Users/Query', context => users.queryUsers(accountPage(context), accountFilters(context)), { policy: 'RequiresElevation' });
   // Built-in user capabilities are represented by UserPolicy. No optional feature providers are installed.
   add('GET', '/Features', () => [], { policy: 'RequiresElevation' });
   add('POST', '/Users/New', async context => {
@@ -442,6 +447,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     return noContent();
   }, { body: true });
   add('GET', '/Users/{userId}', async context => {
+    if (context.embyClient && context.params.userId?.toLowerCase() === 'prefixes')
+      return users.queryUserPrefixes(accountPage(context), accountFilters(context));
     const id = guid(context, 'userId');
     const user = await users.getUser(id);
     if (!user) return new HttpResult(404, 'User not found');
@@ -451,7 +458,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     // Use the same non-elevated projection as accountRevisionCheck.
     if (context.auth.UserId && id === context.auth.UserId) return resourceSnapshot(context.request, 'user', dto);
     return configurationSnapshot(context, 'user', dto);
-  }, { policy: 'IgnoreParentalControl', corsExposeHeaders: ['ETag'] });
+  }, { policy: context => context.embyClient && context.params.userId?.toLowerCase() === 'prefixes'
+    ? 'RequiresElevation' : 'IgnoreParentalControl', corsExposeHeaders: ['ETag'] });
   for (const [method, path] of [['DELETE', '/Users/{userId}'], ['POST', '/Users/{userId}/Delete']] as const) add(method, path, async context => {
     const id = guid(context, 'userId');
     const deleted = await users.deleteUser(id, { allowMissing: true, beforeDelete: async user => {
@@ -572,8 +580,9 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   add('GET', '/Channels/{channelId}/Features', context => channels.getChannelFeatures(guid(context, 'channelId')));
   registerChannelItemRoutes(add, { channels, users }, { sortNames: itemSortNames });
 
-  const liveTvChannelPage = async (context: RouteContext, mode: 'guide' | 'channels' | 'tags') => {
-    if (tvRestricted(context)) return { Items: [], TotalRecordCount: 0 };
+  const liveTvChannelPage = async (context: RouteContext, mode: 'guide' | 'channels' | 'tags' | 'prefixes') => {
+    const empty = mode === 'prefixes' ? [] : { Items: [], TotalRecordCount: 0 };
+    if (tvRestricted(context)) return empty;
     // These two values are bound by the controller but not forwarded by the native manager.
     nullableEnum(context, 'type', ['TV', 'Radio']); boolean(context, 'isDisliked');
     const input: ControllerDtoQuery = { ...controllerDtoOptions(context), startindex: integer(context, 'startIndex'), limit: integer(context, 'limit'),
@@ -592,9 +601,10 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     } else for (const name of ['isMovie', 'isSeries', 'isNews', 'isKids', 'isSports']) input[name.toLowerCase()] = boolean(context, name);
     const user = context.embyClient ? await requestUser(context, { required: false, currentEmbyUser: true }) : await optionalRequestUser(context);
     if (context.embyClient && user && !user.Policy.IsAdministrator && !user.Policy.EnableLiveTvAccess)
-      return { Items: [], TotalRecordCount: 0 };
+      return empty;
     requireSupportedDtoFields(input, 'Live TV');
-    if (mode === 'tags') return library.queryLiveTvChannelTags(input, { user, signal: context.signal }, embyTagsPage(context));
+    if (mode === 'tags' || mode === 'prefixes')
+      return library.queryLiveTvChannelTags(input, { user, signal: context.signal }, embyTagsPage(context), mode === 'prefixes');
     if (mode === 'guide') {
       const fields = commaEnums(context, 'programFields', controllerItemFields).filter(value => typeof value === 'string');
       requireSupportedDtoFields({ fields }, 'Live TV');
@@ -606,6 +616,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   };
   add('GET', '/LiveTv/EPG', context => context.embyClient ? liveTvChannelPage(context, 'guide') : notFound());
   add('GET', '/LiveTv/ChannelTags', context => context.embyClient ? liveTvChannelPage(context, 'tags') : notFound(),
+    { abortOnDisconnect: true });
+  add('GET', '/LiveTv/ChannelTags/Prefixes', context => context.embyClient ? liveTvChannelPage(context, 'prefixes') : notFound(),
     { abortOnDisconnect: true });
   add('GET', '/LiveTv/Channels', context => liveTvChannelPage(context, 'channels'),
     { policy: context => context.embyClient ? 'Default' : 'LiveTvAccess' });
@@ -845,11 +857,12 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   });
   add('GET', '/Persons/{name}', async context => await library.getNamedItemDto('Person', namedDetailName(context, 'name'),
     { user: await optionalRequestUser(context) }) ?? notFound());
-  const namedList = async (context: UserContext, kind: string, { artist = false, albumArtists = false, autoMusicGenre = false } = {}) => {
+  const namedList = async (context: RouteContext, kind: string, { artist = false, albumArtists = false, autoMusicGenre = false,
+    prefixes = false } = {}) => {
     const input: ControllerDtoQuery & { includeItemTypes: string[]; namedQuery?: object } = {
       ...controllerDtoOptions(context, { userData: artist || context.embyClient }),
       parentId: guid(context, 'parentId'), startIndex: integer(context, 'startIndex'), limit: integer(context, 'limit'),
-      includeItemTypes: artist ? commaEnums(context, 'includeItemTypes', itemKinds).map(String) : choiceMediaTypes(context, kind),
+      includeItemTypes: artist && !context.embyClient ? commaEnums(context, 'includeItemTypes', itemKinds).map(String) : choiceMediaTypes(context, kind),
       excludeItemTypes: commaEnums(context, 'excludeItemTypes', itemKinds).map(String),
       isFavorite: boolean(context, 'isFavorite'), searchTerm: query(context, 'searchTerm'),
       nameStartsWith: query(context, 'nameStartsWith'), nameStartsWithOrGreater: query(context, 'nameStartsWithOrGreater'),
@@ -875,10 +888,14 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       throw error;
     }
     if ((!context.embyClient || artist) && input.includeItemTypes.length && !input.fields.includes('ItemCounts')) input.fields.push('ItemCounts');
-    const user = await optionalRequestUser(context);
+    const user = context.embyClient ? await requestUser(context, { required: false, currentEmbyUser: true }) : await optionalRequestUser(context);
     requireSupportedDtoFields(input, 'Named items', ['ItemCounts']);
-    const result = await library.queryNamedItems(kind, input, { user, autoMusicGenre,
-      ...(artist ? { itemValueTypes: albumArtists ? [1] : [0] } : {}) });
+    const roles = context.embyClient && artist ? commaStringValues(context.query, 'artistType').map(role => role.toLowerCase()) : [];
+    const itemValueTypes = albumArtists ? [1] : !roles.length ? [0]
+      : ['artist', 'albumartist'].flatMap((role, type) => roles.includes(role) || roles.includes('all') ? [type] : []);
+    const options = { user, autoMusicGenre, ...(artist ? { itemValueTypes } : {}) };
+    if (prefixes) return library.queryNamedPrefixes(kind, input, { ...options, signal: context.signal });
+    const result = await library.queryNamedItems(kind, input, options);
     return context.embyClient && !artist ? embyNamedPage(result) : result;
   };
   add('GET', '/Genres', context => namedList(context, 'Genre', { autoMusicGenre: true }));
@@ -886,8 +903,12 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   add('GET', '/Artists', context => namedList(context, 'MusicArtist', { artist: true }));
   add('GET', '/Artists/AlbumArtists', context => namedList(context, 'MusicArtist', { artist: true, albumArtists: true }));
   for (const [route, kind] of [['Genres', 'Genre'], ['MusicGenres', 'MusicGenre'], ['Artists', 'MusicArtist']]) {
-    add('GET', `/${route}/{name}`, async context => await library.getNamedItemDto(kind, namedDetailName(context, ['Genre', 'MusicGenre'].includes(kind) ? 'genreName' : 'name'),
-      { user: await optionalRequestUser(context) }) ?? notFound());
+    add('GET', `/${route}/{name}`, async context => {
+      if (context.embyClient && kind === 'MusicArtist' && context.params.name?.toLowerCase() === 'prefixes')
+        return namedList(context, kind, { artist: true, prefixes: true });
+      return await library.getNamedItemDto(kind, namedDetailName(context, ['Genre', 'MusicGenre'].includes(kind) ? 'genreName' : 'name'),
+        { user: await optionalRequestUser(context) }) ?? notFound();
+    }, { abortOnDisconnect: true });
   }
   add('GET', ['/Items/Latest', '/Users/{userId}/Items/Latest'], async context => {
     const input = {
@@ -987,6 +1008,15 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   });
   add('GET', ['/Items/{itemId}', '/Users/{userId}/Items/{itemId}'], async context => {
     try {
+      if (context.embyClient && !context.params.userId && context.params.itemId?.toLowerCase() === 'prefixes') {
+        const kinds = commaStringValues(context.query, 'includeItemTypes');
+        const kind = kinds.length === 1 ? kinds[0].toLowerCase() : undefined;
+        const named = ['MusicArtist', 'MusicGenre', 'Genre', 'Studio'].find(name => name.toLowerCase() === kind);
+        if (named) return namedList(context, named, { artist: named === 'MusicArtist', autoMusicGenre: named === 'Genre', prefixes: true });
+        return library.queryItemPrefixes(itemQuery(context), {
+          user: await requestUser(context, { required: false, currentEmbyUser: true }), isApiKey: context.auth.IsApiKey, signal: context.signal,
+        }, kind === 'tag' ? embyTagsPage(context) : undefined);
+      }
       const itemId = guid(context, 'itemId'), user = await requestUser(context, { required: false });
       if (!user) throw httpError(400, 'Error processing request.');
         if (/^0{32}$/.test(itemId ?? '')) return await library.getRoot({ user });
@@ -1013,7 +1043,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
           context.signal?.removeEventListener('abort', abort);
         }
     } catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
-  });
+  }, { abortOnDisconnect: true });
   add('GET', ['/Items/{itemId}/Intros', '/Users/{userId}/Items/{itemId}/Intros'], async context => {
     try {
       const itemId = guid(context, 'itemId');

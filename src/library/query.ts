@@ -62,7 +62,8 @@ type QueryList = Exclude<keyof typeof arrays, 'years'> | 'sortby' | 'sortorder' 
   | 'genreids' | 'studioids' | 'listitemids' | 'tagids';
 export type ParsedItemQuery = Partial<Record<QueryFlag, boolean>> & Partial<Record<QueryList, string[]>>
   & Partial<Record<SetMember<typeof integers> | SetMember<typeof doubles>, number>> & Partial<Record<SetMember<typeof strings>, string>>
-  & { years?: number[]; minparentalrating?: RatingScore; maxparentalrating?: RatingScore; startitemid?: string };
+  & { years?: number[]; minparentalrating?: RatingScore; maxparentalrating?: RatingScore; startitemid?: string;
+    artiststartswithorgreater?: string; albumartiststartswithorgreater?: string };
 type QueryEntry = [name: string, value: unknown];
 const idLists = ['ids', 'excludeitemids'] as const;
 type QueryIdList = (typeof idLists)[number];
@@ -407,7 +408,8 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
       const number = Number(typeof value === 'string' ? value.trim() : value);
       if (!Number.isFinite(number)) { invalid(key); continue; }
       query[key] = number;
-    } else if (hasValue(strings, key) || embyClient && key === 'startitemid') {
+    } else if (hasValue(strings, key) || embyClient && (key === 'startitemid' || key === 'artiststartswithorgreater'
+      || key === 'albumartiststartswithorgreater')) {
       if (seenScalars.has(key)) continue;
       seenScalars.add(key);
       const value = queryValues(raw)[0];
