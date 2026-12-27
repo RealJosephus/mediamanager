@@ -8,19 +8,9 @@ import { pathToFileURL } from 'node:url';
 import { pluginUpdateTaskId } from '../../src/tasks/plugin-update-task.js';
 import { waitForTaskCompletion } from '../helpers/wait-for-reviewed-scan.ts';
 import { administrator } from './fixtures/dashboard/administrator.mts';
+import { id, name, endpoint, execution, triggers, installArchiveTask, type Task } from './fixtures/dashboard/archive-task.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
-
-const id = 'a4a95c645f2c48728cf66c4ca3ba578f';
-const name = 'Verify archive integrity';
-const endpoint = '/ScheduledTasks/' + id;
-const execution = '/ScheduledTasks/Running/' + id;
-const triggers = endpoint + '/Triggers';
-
-interface Task {
-  Id: string; Name: string; State: string; CurrentProgressPercentage?: number;
-  LastExecutionResult?: { Status: string };
-}
 
 test('Jellyfin Web controls a plugin task live and round-trips a weekly trigger with a time limit', {
   timeout: 240000,
@@ -29,34 +19,7 @@ test('Jellyfin Web controls a plugin task live and round-trips a weekly trigger 
   const snapshots = new Set<string>();
   const writes: number[] = [];
   t.after(() => t.diagnostic(JSON.stringify({ phase, snapshots: [...snapshots], writes })));
-  const { fixture, client, page, signIn, check } = await administrator(t, async server => {
-    const directory = await mkdtemp(path.join(os.tmpdir(), 'web-task-'));
-    try {
-      await writeFile(path.join(directory, 'package.json'), JSON.stringify({
-        name: 'web-task', version: '1.0.0', license: 'GPL-3.0-only', type: 'module',
-        dependencies: { '@mediamanager/plugin-sdk': '0.1.0' },
-        mediamanager: { id: 'web-task', name: 'Archive integrity', entry: 'index.js' },
-      }));
-      await writeFile(path.join(directory, 'index.js'), [
-        'import { setTimeout as delay } from "node:timers/promises";',
-        'import { ScheduledTaskWorker } from "@mediamanager/plugin-sdk/tasks/refresh-library-task";',
-        'export async function activate(context) {',
-        '  await context.register("task", { create: options => new ScheduledTaskWorker({',
-        '    ...options, definition: ' + JSON.stringify({
-          id, name, key: 'VerifyArchive', category: 'Maintenance', description: 'Verify archive contents.', defaultTriggers: [],
-        }) + ',',
-        '    async run({ signal, reportProgress }) {',
-        '      for (let attempt = 0; attempt < 240; attempt++) {',
-        '        reportProgress(37);',
-        '        await delay(250, undefined, { signal });',
-        '      }',
-        '    }',
-        '  }) });',
-        '}',
-      ].join('\n'));
-      assert.equal((await server.application.plugins.install(directory)).status, 'active');
-    } finally { await rm(directory, { recursive: true, force: true }); }
-  }, false, browser => browser.on('websocket', socket => {
+  const { fixture, client, page, signIn, check } = await administrator(t, installArchiveTask, false, browser => browser.on('websocket', socket => {)
     socket.on('framereceived', ({ payload }) => {
       if (typeof payload !== 'string' || !payload.includes('ScheduledTasksInfo')) return;
       const message = JSON.parse(payload);

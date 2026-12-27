@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import type { TestContext } from 'node:test';
-import { chromium } from 'playwright';
+import { chromium, type Page } from 'playwright';
 import { browserInputs } from '../../../../tools/validation/browser-inputs.ts';
 import { embyWebInputs } from '../../../../tools/validation/emby-web-inputs.ts';
 import { embyRegistrationPolicy, signInHostedServer, trackEmbyView } from '../emby-connection.mts';
 import { assertWebObservationsClean, createWebServerFixture, serveWebClient } from '../../web-fixture.ts';
 
-export async function embyDashboard(t: TestContext, { populated = false, hasTouch = true } = {}) {
+export async function embyDashboard(t: TestContext, { populated = false, hasTouch = true } = {},
+  beforeLogin?: (fixture: Awaited<ReturnType<typeof createWebServerFixture>>, page: Page) => Promise<void>) {
   const fixture = await createWebServerFixture({ signal: t.signal, legacyAuthorization: false, populated });
   let web: Awaited<ReturnType<typeof serveWebClient>> | undefined;
   let handle: Awaited<ReturnType<typeof chromium.launch>> | undefined;
@@ -91,13 +92,14 @@ export async function embyDashboard(t: TestContext, { populated = false, hasTouc
   page.on('response', item => {
     const entry = { ...location(item.url()), method: item.request().method(), status: item.status() };
     requests.push(entry);
-    if (entry.origin === origin && /\/(?:Devices|Sessions|Plugins|Packages)\b/iu.test(entry.path)) actions.push([entry.method, entry.path, entry.status].join(' '));
+    if (entry.origin === origin && /\/(?:Devices|Sessions|Plugins|Packages|ScheduledTasks)\b/iu.test(entry.path)) actions.push([entry.method, entry.path, entry.status].join(' '));
   });
   const settled = trackEmbyView(page, origin, /\/(?:Devices(?:\/Info|\/Options)?|Plugins|Packages(?:\/[^/]+)?|ConfigurationPages|Views|ThemeMedia)$/iu);
   const reply = (path: string, method = 'GET') => page.waitForResponse(item => {
     const url = new URL(item.url());
     return url.origin === origin && item.request().method() === method && url.pathname.toLowerCase() === '/emby' + path.toLowerCase();
   });
+  await beforeLogin?.(fixture, page);
   progress.phase = 'administrator login';
   await page.goto(client.origin + '/index.html');
   await signInHostedServer(page, origin + '/emby', username, password);
