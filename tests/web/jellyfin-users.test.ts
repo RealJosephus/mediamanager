@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fixturePackage } from '../plugins/fixture.ts';
-import { administrator } from './fixtures/dashboard/administrator.mts';
+import { administrator, openDashboardUsers } from './fixtures/dashboard/administrator.mts';
 import { recoverDirectoryLogin } from './fixtures/dashboard/directory-login.mts';
 import { installTitleIndex } from './fixtures/dashboard/title-index.mts';
 
@@ -143,24 +143,8 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   assert.equal((await fixture.application.plugins.install(loginPackage)).status, 'active');
   await homeMovie(page).waitFor();
   await painted(page);
-  // Verify the same administrator list in two dashboard views. The user
-  // page refreshes that query on entry and binds its buttons at mount.
-  step = 'NFO user selector';
-  const users = () => page.waitForResponse(response => {
-    const url = new URL(response.url());
-    return url.origin === fixture.origin && /^\/Users$/iu.test(url.pathname) && response.request().method() === 'GET';
-  });
-  const [accounts] = await Promise.all([users(), page.goto(client.origin + '/index.html#/dashboard/libraries/nfo')]);
-  assert.equal(accounts.status(), 200);
-  assert.ok(namedItems(await accounts.json()).some(user => user.Id === fixture.userId && user.Name === fixture.username));
-  await page.locator('#metadataNfoPage').getByRole('combobox').first().click();
-  await page.getByRole('option', { name: fixture.username, exact: true }).waitFor();
-  await page.keyboard.press('Escape');
-  await page.getByRole('listbox').waitFor({ state: 'hidden' });
-  step = 'dashboard user list';
-  const [list] = await Promise.all([users(), page.locator('a[href="#/dashboard/users"]:visible').first().click()]);
-  assert.equal(list.status(), 200);
-  await page.locator('#userProfilesPage .localUsers').getByText(fixture.username, { exact: true }).waitFor();
+  step = 'NFO user selector and dashboard user list';
+  namedItems(await openDashboardUsers(page, client.origin, fixture));
   step = 'create user';
   await page.locator('#btnAddUser').click();
   const form = page.locator('#newUserPage');

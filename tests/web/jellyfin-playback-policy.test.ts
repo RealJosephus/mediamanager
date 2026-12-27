@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { administrator } from './fixtures/dashboard/administrator.mts';
+import { administrator, openDashboardUsers } from './fixtures/dashboard/administrator.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
 
@@ -24,9 +24,15 @@ test('Jellyfin Web retains catalog and favorites across a playback restriction a
   assert.equal(restricted.status, 204);
 
   const items = '/Users/' + id + '/Items/' + movie;
+  const painted = (tab: typeof page) => tab.evaluate(() =>
+    new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   const open = async (viewer: typeof page) => {
+    await viewer.locator('#indexPage .card[data-id="' + movie + '"]').first().waitFor();
+    await painted(viewer);
     await viewer.locator('#indexPage a[aria-label="' + media.libraryName + '"]').click();
     const card = viewer.locator('.page:not(.hide) .card[data-id="' + movie + '"] .cardText a[title="' + media.name + '"]').first();
+    await card.waitFor();
+    await painted(viewer);
     const [response] = await Promise.all([
       viewer.waitForResponse(r => {
         const url = new URL(r.url());
@@ -69,7 +75,10 @@ test('Jellyfin Web retains catalog and favorites across a playback restriction a
   assert.deepEqual(attempts, []);
   assert.equal(await viewer.locator('video.htmlvideoplayer').count(), 0);
 
-  await page.goto(client.origin + '/index.html#/dashboard/users/' + id + '/profile');
+  await openDashboardUsers(page, client.origin, fixture);
+  const userCard = page.locator('#userProfilesPage .localUsers [data-userid="' + id + '"]');
+  await userCard.getByText(username, { exact: true }).waitFor();
+  await userCard.locator('.cardContent').click();
   const profile = page.locator('form.editUserProfileForm');
   await page.waitForFunction(expected => document.querySelector<HTMLInputElement>('#txtUserName')?.value === expected, username);
   const grant = profile.locator('.chkEnableMediaPlayback');
@@ -83,6 +92,7 @@ test('Jellyfin Web retains catalog and favorites across a playback restriction a
   assert.equal(saved.request().postDataJSON().EnableMediaPlayback, true);
   assert.equal(saved.request().postDataJSON().EnableContentDownloading, false);
   await page.waitForURL(/\/dashboard\/users(?:[?]|$)/iu);
+  await userCard.getByText(username, { exact: true }).waitFor();
 
   // The token already issued to this viewer must see the new grant on its
   // next request, independently of the Web client's cached user preferences.

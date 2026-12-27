@@ -11,6 +11,29 @@ import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservat
 
 type Fixture = Awaited<ReturnType<typeof createWebServerFixture>>;
 
+// The original Users screen binds the card menu in its first mount effect.
+// Open the user selector first so the same signed-in client already has a
+// user query while the dashboard revalidates it.
+export async function openDashboardUsers(page: Page, client: string, fixture: Pick<Fixture, 'origin' | 'username' | 'userId'>) {
+  const users = () => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === fixture.origin && /^\/Users$/iu.test(url.pathname) && response.request().method() === 'GET';
+  });
+  const [accounts] = await Promise.all([users(), page.goto(client + '/index.html#/dashboard/libraries/nfo')]);
+  assert.equal(accounts.status(), 200);
+  const items = await accounts.json();
+  assert.ok(Array.isArray(items));
+  assert.ok(items.some(user => user.Id === fixture.userId && user.Name === fixture.username));
+  await page.locator('#metadataNfoPage').getByRole('combobox').first().click();
+  await page.getByRole('option', { name: fixture.username, exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('listbox').waitFor({ state: 'hidden' });
+  const [list] = await Promise.all([users(), page.locator('a[href="#/dashboard/users"]:visible').first().click()]);
+  assert.equal(list.status(), 200);
+  await page.locator('#userProfilesPage .localUsers').getByText(fixture.username, { exact: true }).waitFor();
+  return items;
+}
+
 export async function selectDashboardFile(page: Page, origin: string, button: Locator, field: Locator, root: string, ...segments: string[]) {
   const filename = path.join(root, ...segments);
   await button.click();
