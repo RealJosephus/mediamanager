@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fixturePackage } from '../plugins/fixture.ts';
 import { administrator } from './fixtures/dashboard/administrator.mts';
+import { recoverDirectoryLogin } from './fixtures/dashboard/directory-login.mts';
 import { installTitleIndex } from './fixtures/dashboard/title-index.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
@@ -78,7 +79,7 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   timeout: 300000,
 }, async t => {
   let step = 'administrator home';
-  const { fixture, client, page, signIn, waitForQueryExpiry, check } = await administrator(t, undefined, true, tab => {
+  const { fixture, client, page, signIn, openLogin, waitForQueryExpiry, check } = await administrator(t, undefined, true, tab => {
     tab.on('pageerror', () => t.diagnostic('Page error during ' + step));
     tab.on('console', message => {
       if (message.type() === 'error') t.diagnostic('Console error during ' + step);
@@ -92,7 +93,7 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   const media = fixture.media;
   assert.ok(media?.item);
   const movieId = media.item.Id;
-  const directory = await mkdtemp(path.join(tmpdir(), 'jellyfin-index-'));
+  const directory = await mkdtemp(path.join(tmpdir(), 'jellyfin-directory-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const indexed = await installTitleIndex(fixture);
   const alias = await indexed(media.name, movieId);
@@ -109,19 +110,34 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   const loginPackage = await fixturePackage(directory, { id: 'directory-login' });
   const digest = scryptSync(external, salt, 32).toString('hex');
   await writeFile(path.join(loginPackage, 'index.js'), `import { scryptSync, timingSafeEqual } from 'node:crypto';
+    import { writeFile } from 'node:fs/promises';
+    import { join } from 'node:path';
     export async function activate(context) {
+      const member = ${JSON.stringify(editedName)};
+      const hash = password => scryptSync(password, '${salt}', 32);
+      let verifier = Buffer.from('${digest}', 'hex');
       await context.register('authentication', {
         key: 'main', name: 'Testing directory',
         authenticate(account, password, { signal }) {
           signal.throwIfAborted();
-          return account.Username === ${JSON.stringify(editedName)} &&
-            timingSafeEqual(scryptSync(password, '${salt}', 32), Buffer.from('${digest}', 'hex'));
+          return account.Username === member && timingSafeEqual(hash(password), verifier);
         },
-        changePassword() { return false; }
+        changePassword(account, password, { signal }) {
+          signal.throwIfAborted();
+          if (account.Username !== member) return false;
+          verifier = hash(password);
+          return true;
+        }
       });
       await context.register('passwordReset', {
         key: 'support', name: 'Directory support',
-        start() { return { Action: 'ContactAdmin' }; }
+        start(account) { return { Action: account.Username === member ? 'PinCode' : 'ContactAdmin' }; },
+        async deliver(account, code, { signal }) {
+          if (account.Username !== member) return false;
+          await writeFile(join(context.dataPath, 'inbox.json'), JSON.stringify({ account, code }),
+            { flag: 'wx', mode: 0o600, signal });
+          return true;
+        }
       });
     }`);
   assert.equal((await fixture.application.plugins.install(loginPackage)).status, 'active');
@@ -207,8 +223,10 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
     assert.deepEqual(saved.request().postDataJSON()[key], value, key);
     assert.deepEqual(persisted.Policy[key], value, key);
   }
+  step = 'recover the directory account through the selected provider';
+  const pin = await recoverDirectoryLogin(fixture, openLogin, id, editedName, external);
   step = 'viewer home';
-  const { page: viewer, views: initial } = await signIn(editedName, external, id);
+  const { page: viewer, views: initial } = await signIn(editedName, pin, id);
   assert.ok(initial);
   assert.equal(initial.status(), 200);
   const before = namedItems((await initial.json()).Items);
