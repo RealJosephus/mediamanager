@@ -162,6 +162,10 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
   #forgetUser = (user: SessionUser | null | undefined) => {
     if (!user?.Id) return;
     this.#users.delete(guidN(user.Id));
+    // Primary tokens were revoked before deletion. Capture any remaining
+    // shared sessions before endByUser removes their additional membership.
+    void this.sendMessageToUserSessions([user.Id], 'UserDeleted', guidN(user.Id))
+      .catch(error => { try { this.onError(error); } catch {} });
     void this.endByUser(user.Id).catch(error => { try { this.onError(error); } catch {} });
   };
   #primaryImageTag(user: SessionUser | null | undefined) {

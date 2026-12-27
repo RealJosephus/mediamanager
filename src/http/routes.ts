@@ -309,6 +309,22 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     deviceId: context.auth.IsAuthenticated ? context.auth.DeviceId : undefined, remoteEndPoint: context.remoteEndPoint }), { public: true });
   const userResponse = async (context: UserContext, value: unknown) =>
     context.embyClient ? embyUserResponse(await value, users) : value;
+  // UserManager publishes UserUpdated on rename and policy changes. Emby
+  // also refreshes preferences for configuration-only writes. Never expose
+  // the elevated review projection or wait for delivery under a writer lock.
+  async function accountNotice(current: UserSnapshot | null, kind: 'policy' | 'configuration' | 'rename',
+    rename?: UserSnapshot | null) {
+    if (!current) return;
+    try {
+      const data = users.getUserDto(current);
+      const type = kind === 'policy' ? 'UserPolicyUpdated' : kind === 'rename' ? 'UserUpdated' : 'UserConfigurationUpdated';
+      const embyMessage = { type, data: await embyUserResponse(data, users) };
+      await sessions.sendMessageToUserSessions([current.Id], 'UserUpdated', rename ? users.getUserDto(rename) : data,
+        { embyMessage, embyOnly: kind === 'configuration' });
+    } catch (error) {
+      try { await onError?.(error); } catch { /* Notification failures cannot reverse a committed change. */ }
+    }
+  }
   add('POST', '/Users/AuthenticateByName', context => {
     return userResponse(context, authentication.login(validateUserBody('login', context.body), context.auth,
       { remoteEndPoint: context.remoteEndPoint, signal: context.signal }));
@@ -343,23 +359,26 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     // Jellyfin returns both block lists but its policy writer leaves them alone.
     // Editing them requires Emby's policy contract or a matching account revision.
     const check = accountRevisionCheck(context, users);
-    await users.updatePolicy(guid(context, 'userId'), body, { currentToken: context.auth.Token,
+    const updated = await users.updatePolicy(guid(context, 'userId'), body, { currentToken: context.auth.Token,
       editBlockedAccess: context.embyClient || (check !== undefined && context.request.headers['if-match']?.trim() !== '*'),
       check });
+    await accountNotice(updated, 'policy');
     return noContent();
   }, { policy: 'RequiresElevation', body: true });
   add('POST', ['/Users/Configuration', '/Users/{userId}/Configuration'], async context => {
     const body = validateUserBody('configuration', context.body);
-    await users.updateConfiguration((await updateTarget(context, 'User configuration update not allowed')).Id, body, {
+    const updated = await users.updateConfiguration((await updateTarget(context, 'User configuration update not allowed')).Id, body, {
       check: accountRevisionCheck(context, users),
       emby: context.embyClient ? embyPreferencePatch(context.body, body, false) : undefined,
     });
+    await accountNotice(updated, 'configuration');
     return noContent();
   }, { body: true });
   add('POST', '/Users/{userId}/Configuration/Partial', async context => {
     const user = await updateTarget(context, 'User configuration update not allowed');
     const body = validateUserBody('configuration', context.body);
-    await users.updateConfiguration(user.Id, body, { partial: true, emby: embyPreferencePatch(context.body, body, true) });
+    const updated = await users.updateConfiguration(user.Id, body, { partial: true, emby: embyPreferencePatch(context.body, body, true) });
+    await accountNotice(updated, 'configuration');
     return noContent();
   }, { body: true });
   const clearTracks = async (context: RouteContext) => {
@@ -418,7 +437,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   }, { body: true, allowForm: 'emby' });
   add('POST', ['/Users', '/Users/{userId}'], async context => {
     const body = validateUserBody('update', context.body);
-    await users.updateUser((await updateTarget(context, 'User update not allowed.')).Id, body, accountRevisionCheck(context, users));
+    const { updated, rename } = await users.updateUser((await updateTarget(context, 'User update not allowed.')).Id, body, accountRevisionCheck(context, users));
+    await accountNotice(updated, rename ? 'rename' : 'configuration', rename);
     return noContent();
   }, { body: true });
   add('GET', '/Users/{userId}', async context => {

@@ -682,6 +682,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
       check?.(user);
       await this.#applyConfiguration(database, user, request, partial);
       if (emby) await writeEmbyPreferences(database, user.Id, emby);
+      return this.loadUser(database, id);
     });
   }
 
@@ -689,13 +690,14 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     const dto = normalizeMembers(request, { Name: null, Configuration: defaultConfiguration() });
     const name = dto.Name;
     validateUsername(name);
-    const updated = await this.store.serializeUserAdministration(() => this.store.transaction(async database => {
+    const change = await this.store.serializeUserAdministration(() => this.store.transaction(async database => {
       let user = await this.loadUser(database, id);
       if (!user) throw domainError(404, 'User not found');
       // The native rename DTO also replaces preferences. Check both the old
       // name and the current settings before changing either in this transaction.
       check?.(user);
-      if (name !== user.Username) {
+      const renamed = name !== user.Username;
+      if (renamed) {
         const userId = user.Id;
         if ((await database.rows('Users', {
           where: { NormalizedUsername: upperInvariant(name) }, columns: ['Id'], limit: 2
@@ -703,10 +705,14 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
         await database.update('Users', { Id: userId }, { Username: name, NormalizedUsername: upperInvariant(name) }, { rowVersion: user.RowVersion });
         user = await this.loadUser(database, id);
       }
+      // Jellyfin publishes the rename before replacing the configuration.
+      // Capture that snapshot here and deliver it only after the commit.
+      const rename = renamed ? user : null;
       await this.#applyConfiguration(database, user, dto.Configuration);
-      return this.loadUser(database, id);
+      return { rename, updated: await this.loadUser(database, id) };
     }));
-    this.emit('UserUpdated', updated);
+    this.emit('UserUpdated', change.updated);
+    return change;
   }
 
   async updatePolicy(id: unknown, request: unknown, options: PolicyUpdateOptions = {}) {
@@ -758,6 +764,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     });
     if (result.revoke) await this.authentication?.revokeUserTokens(id, currentToken);
     this.emit('UserUpdated', result.user);
+    return result.user;
   }
 
   async changePassword(id: unknown, password: unknown, { expectedPassword, expectedAccount, verified, signal, check }: {
