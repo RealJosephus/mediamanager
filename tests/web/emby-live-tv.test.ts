@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
-import { chromium, type Page } from 'playwright';
+import { chromium, type Locator, type Page } from 'playwright';
 import { browserInputs } from '../../tools/validation/browser-inputs.ts';
 import { embyWebInputs } from '../../tools/validation/emby-web-inputs.ts';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
@@ -177,6 +177,24 @@ test('hosted Emby Web reads the configured XMLTV guide and enforces the original
       return url.origin === origin && route.test(url.pathname) && response.request().method() === 'GET';
     });
     const visible = (name: string) => page!.getByText(name, { exact: true }).filter({ visible: true }).first();
+    const gate = visible('Emby Live TV & DVR require an active Emby Premiere subscription.');
+    async function viewerContent(content: Locator) {
+      await content.or(gate).first().waitFor();
+      await waitForView();
+      // The hosted client applies the same registration check to Tags and
+      // Guide. Only an observed denial together with the original subscription
+      // screen explains missing content. A licensed viewer must see the row.
+      const checks = requests.filter(entry => registration(entry) && entry.method === 'POST');
+      if (await gate.isVisible() && checks.some(entry => entry.queryKeys.includes('viewOnly'))
+        && checks.every(entry => entry.status === 401 || entry.status === 404)) {
+        await visible('Get Emby Premiere').waitFor();
+        assert.equal(await content.isVisible(), false);
+        return false;
+      }
+      await content.waitFor();
+      assert.equal(await gate.isVisible(), false);
+      return true;
+    }
     await visible('Live TV').waitFor();
     await waitForView();
     const premieres = page.waitForResponse(response => {
@@ -198,10 +216,18 @@ test('hosted Emby Web reads the configured XMLTV guide and enforces the original
     steps.push('live-tv-folder');
     const [tagPage] = await Promise.all([responseFor(/\/LiveTv\/ChannelTags$/iu), visible('Tags').click()]);
     assert.equal(tagPage.status(), 200);
-    assert.equal((await tagPage.json()).Items[0].Id, labels[0].Id);
-    await visible('Kids').waitFor();
-    await waitForView();
-    steps.push('channel-tag-library');
+    const tagQuery = new URL(tagPage.url()).searchParams;
+    assert.equal(tagQuery.get('UserId')?.replaceAll('-', '').toLowerCase(), fixture.userId.replaceAll('-', '').toLowerCase());
+    assert.ok(tagQuery.has('IncludeItemTypes') && tagQuery.has('StartIndex'));
+    const tagRows: { Id: string; Name: string }[] = (await tagPage.json()).Items;
+    assert.ok(labels[0].Id);
+    assert.deepEqual(tagRows.map(({ Id, Name }) => ({ Id, Name })), [{ Id: labels[0].Id, Name: 'Kids' }]);
+    if (await viewerContent(visible('Kids'))) steps.push('channel-tag-library');
+    else {
+      steps.push('channel-tag-subscription-gate');
+      t.diagnostic('Emby Web fetched the Kids tag and required Premiere to display the tag library.');
+    }
+    await page.screenshot({ path: path.join(output, 'channel-tags.png') });
     const [response] = await Promise.all([responseFor(/\/LiveTv\/EPG$/iu), visible('Guide').click()]);
     assert.equal(response.status(), 200);
     const schedule: { Channel: { Id: string }; Programs: { Id: string; ChannelId: string }[] }[] = (await response.json()).Items;
@@ -209,14 +235,9 @@ test('hosted Emby Web reads the configured XMLTV guide and enforces the original
     assert.ok(row?.Programs.some(program => program.Id === channel.listing.Id && program.ChannelId === channel.Id));
     steps.push('guide-response');
     const cell = page.locator('.programCell:visible').filter({ hasText: channel.listing.Name }).first();
-    const gate = visible('Emby Live TV & DVR require an active Emby Premiere subscription.');
-    await cell.or(gate).first().waitFor();
-    await waitForView();
+    const canOpen = await viewerContent(cell);
     await page.screenshot({ path: path.join(output, 'guide.png') });
-    if (await gate.isVisible()) {
-      await visible('Get Emby Premiere').waitFor();
-      assert.ok(requests.some(entry => registration(entry) && entry.method === 'POST'
-        && entry.queryKeys.includes('viewOnly') && (entry.status === 401 || entry.status === 404)));
+    if (!canOpen) {
       steps.push('original-subscription-gate');
       t.diagnostic('Emby Web fetched the guide and required Premiere. Visible program details and playback remain unverified.');
     } else {
