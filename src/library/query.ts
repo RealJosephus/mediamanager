@@ -10,6 +10,8 @@ import type { MemorySortContext, MemorySortItem, OrderValue, SortUserData } from
 import { randomBytes } from 'node:crypto';
 import { parseXGuid } from '../users/native.js';
 import { enumValues } from './native-item-schema.js';
+import { locationFilter } from './location-filter.js';
+import type { PostgresItemQuery } from '../database/postgres-item-query-contracts.js';
 import { failureProperty } from '../core/operation-failure.js';
 import type { SeriesReferenceItem } from './series-reference.js';
 
@@ -470,11 +472,14 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
   return query;
 }
 
-export function hasFilters(query: object) {
+export function hasFilters(query: PostgresItemQuery) {
+  if (locationFilter(query) !== undefined) return true;
   const entries: QueryEntry[] = Object.entries(query);
   return entries.some(([key, value]) =>
-    !['userid', 'parentid', 'startindex', 'limit', 'recursive', 'collapseboxsetitems', 'sortby', 'sortorder', 'fields', 'enabletotalrecordcount', 'enableimages', 'enableuserdata', 'enableimagetypes', 'imagetypelimit', 'maxparentalrating'].includes(key)
-    && !(key === 'albumids' && Array.isArray(value) && value.length === 0));
+    !['userid', 'parentid', 'startindex', 'limit', 'recursive', 'collapseboxsetitems', 'sortby', 'sortorder', 'fields',
+      'enabletotalrecordcount', 'enableimages', 'enableuserdata', 'enableimagetypes', 'imagetypelimit', 'maxparentalrating',
+      'locationtypes', 'excludelocationtypes'].includes(key)
+    && value != null && value !== '' && !(Array.isArray(value) && value.length === 0));
 }
 
 export function resolveOfficialRatingRanges(query: ParsedItemQuery, configuration: { MetadataCountryCode?: string | null } = {}) {

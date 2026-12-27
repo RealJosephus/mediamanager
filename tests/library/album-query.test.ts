@@ -387,6 +387,18 @@ test('AlbumIds applies only on repository dispatch and preserves user-root versu
     assert.deepEqual(names(memoryGroups), ['Memory group A', 'Memory group B'],
       'the in-memory folder path does not presentation-group sibling rows');
 
+    await database.update('BaseItems', { Id: ids.memoryGroupB }, { IsVirtualItem: true });
+    const children = { ParentId: ids.physical, Recursive: false, NameStartsWith: 'Memory group', SortBy: 'Name' };
+    assert.deepEqual(names(await library.queryItems({ ...children, IsMissing: true }, { user })),
+      ['Memory group A', 'Memory group B'], 'UserViewBuilder checks IsVirtualItem and ignores IsMissing');
+    assert.deepEqual(names(await library.queryItems({ ...children, ExcludeLocationTypes: 'Virtual' }, { user })),
+      ['Memory group A']);
+    assert.deepEqual(names(await library.queryItems({ ...children, ExcludeLocationTypes: 'Virtual',
+      LocationTypes: 'Virtual', Limit: 1 }, { user })), ['Memory group B']);
+    assert.deepEqual(names(await library.queryItems({ Ids: [ids.memoryGroupA, ids.memoryGroupB],
+      IsMissing: true }, { user })), ['Memory group B'], 'the repository falls back to IsMissing');
+    await database.update('BaseItems', { Id: ids.memoryGroupB }, { IsVirtualItem: false });
+
     const memoryMedia = await library.queryItems({ ParentId: ids.memoryMediaFolder, Recursive: false,
       SortBy: 'SortName', IsHD: true }, { user });
     assert.deepEqual(names(memoryMedia), ['Memory media A extra', 'Memory media Z primary'],
@@ -410,6 +422,12 @@ test('AlbumIds applies only on repository dispatch and preserves user-root versu
     const plainRoot = await library.queryItems({ Albums: 'Missing', SortBy: 'Name', Limit: 0 }, { user });
     assert.deepEqual(names(plainRoot), ['Alpha Library', 'Zeta Library', 'Playlists'],
       'an unresolved Albums-only user-root request preserves cached library order and bypasses request sorting/paging');
+    for (const selector of [{ ExcludeLocationTypes: 'Remote' }, { LocationTypes: 'FileSystem,Remote,Virtual,Offline' }]) {
+      const root = await library.queryItems({ ...selector, SortBy: 'Name', StartIndex: 1, Limit: 1 }, { user });
+      assert.deepEqual(names(root), names(plainRoot));
+      assert.equal(root.TotalRecordCount, 3);
+      assert.equal(root.StartIndex, 1);
+    }
 
     const broad = names(await library.queryItems({ Albums: 'Missing', IncludeItemTypes: 'Audio' }, { user }));
     assert.equal(broad.includes('Target track'), true, 'another real filter keeps the user-root query recursive');

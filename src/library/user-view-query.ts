@@ -105,7 +105,11 @@ export function userViewQueryPlan<Item extends ViewFolder>(query: PostgresItemQu
       query.sortorder = ['Descending', 'Descending'];
       query.limit = 50;
       if (type.endsWith('resume')) query.isresumable = true;
-      if (type === 'tvlatest') query.ismissing = false;
+      if (type === 'tvlatest') {
+        // GetTvLatest always overrides the controller's IsVirtualItem.
+        delete query.locationtypes;
+        query.ismissing = false;
+      }
     }
     return { parent, directRepository: true, pageResult: special };
   }

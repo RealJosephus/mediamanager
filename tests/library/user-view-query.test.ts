@@ -39,12 +39,14 @@ test('UserView leaf builders override public media kinds, favorite and genre sel
 });
 
 test('UserView Latest/Resume impose two descending keys, 50 rows and list-count semantics', () => {
-  const latest = dispatch('tvlatest', { Limit: 0, StartIndex: 3, SortBy: 'Name', SortOrder: 'Ascending', IsMissing: true });
+  const latest = dispatch('tvlatest', { Limit: 0, StartIndex: 3, SortBy: 'Name', SortOrder: 'Ascending',
+    IsMissing: true, LocationTypes: 'Virtual' });
   assert.deepEqual(latest.query.sortby, ['DateCreated', 'SortName']);
   assert.deepEqual(latest.query.sortorder, ['Descending', 'Descending']);
   assert.equal(latest.query.limit, 50);
   assert.equal(latest.query.startindex, 3);
   assert.equal(latest.query.ismissing, false);
+  assert.equal(latest.query.locationtypes, undefined);
   assert.equal(latest.plan.pageResult, true);
   const resume = dispatch('movieresume', { Limit: 100 });
   assert.deepEqual(resume.query.sortby, ['DatePlayed', 'SortName']);

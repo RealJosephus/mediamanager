@@ -25,6 +25,7 @@ import {
   postgresExpandedPathKeyFunctionName,
 } from './postgres-runtime-schema.js';
 import { normalizeSortNameFilter as nativeSortNameFilter } from '../library/sort-name-filter.js';
+import { locationFilter } from '../library/location-filter.js';
 import { lowerInvariant } from '../core/identity.js';
 import { cleanValue as nativeCleanValue, idKey, parentalTagKeys } from '../library/records.js';
 import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
@@ -1173,11 +1174,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
       : `EXISTS (SELECT 1 FROM ${images} image WHERE ${nativeTextSql(database.schemaName).guidLower("image.\"ItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND image."ImageType" = ANY(${selected}::integer[]))`);
   }
 
-  let virtual = query.ismissing;
-  if (query.excludelocationtypes?.some(value => String(value).toLowerCase() === 'virtual')) virtual = false;
-  if (query.locationtypes?.length && query.locationtypes.length < 4) {
-    virtual = query.locationtypes.some(value => String(value).toLowerCase() === 'virtual');
-  }
+  const virtual = locationFilter(query) ?? query.ismissing;
   // Resume queries force physical items and override LocationTypes and IsMissing.
   if (virtual !== undefined && !(query.isresumable && resumableMode === 'repository')) {
     predicates.push(`i."IsVirtualItem" IS ${virtual ? 'TRUE' : 'FALSE'}`);

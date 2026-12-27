@@ -392,6 +392,14 @@ test('existing playback assets, date ticks, counts and search hints match the de
       { name: 'associated artist hint', route: '/Search/Hints?SearchTerm=Related%20Musician&IncludeItemTypes=MusicArtist', apiKey: true, status: 200 },
       { name: 'detached artist hint', route: '/Search/Hints?SearchTerm=Detached%20Musician&IncludeItemTypes=MusicArtist', apiKey: true, status: 200 },
       { name: 'required hint term', route: '/Search/Hints', status: 400 },
+      ...['ExcludeLocationTypes=Remote', 'LocationTypes=FileSystem,Remote,Virtual,Offline'].map(query => ({
+        name: 'user root ' + query,
+        route: '/Items?EnableImages=false&EnableUserData=false&SortBy=Name&StartIndex=1&Limit=1&' + query, status: 200,
+      })),
+      ...['IsMissing=true', 'LocationTypes=Virtual', 'LocationTypes=0&IsMissing=true'].map(query => ({
+        name: 'direct children ' + query,
+        route: folderPath.replace('Recursive=true', 'Recursive=false') + '&NameStartsWith=Echo&' + query, status: 200,
+      })),
       ...['', '/Users/' + idKey(current.userId)].flatMap(prefix => itemQueries.map(query => ({
         name: (prefix ? 'user items ' : 'items ') + query,
         route: prefix + (query === 'ids=bad' ? folderPath : datePath) + '&' + query,

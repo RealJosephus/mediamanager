@@ -16,7 +16,7 @@ const FILTER_KEYS = Object.freeze([
   'mincriticrating', 'minpremieredate', 'maxpremieredate', 'hasoverview',
   'hasimdbid', 'hastmdbid', 'hastvdbid', 'genres', 'tags', 'isfavorite',
   'likes', 'favoriteorlikes', 'isresumable', 'namestartswith',
-  'namestartswithorgreater', 'namelessthan', 'ismissing', 'hasparentalrating',
+  'namestartswithorgreater', 'namelessthan', 'locationtypes', 'excludelocationtypes', 'hasparentalrating',
   'officialratings', 'imagetypes', 'genreids', 'studioids', 'minindexnumber',
   'isplayed', 'sortby', 'sortorder', 'adjacentto', 'startindex', 'limit',
 ] as const satisfies readonly (keyof PostgresItemQuery)[]);
