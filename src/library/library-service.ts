@@ -373,6 +373,7 @@ interface HomeSectionOptions {
 type ItemQueryRequestOptions = UserRequestOptions & {
   isApiKey?: boolean; fromUserViewChildren?: boolean; embyClient?: boolean;
   catalogIds?: CatalogIdentifiers;
+  visitNativePage?: (items: readonly NativeItemEntity[]) => Promise<void>;
   sessionQueue?: readonly { id: string; occurrence: string }[];
   homeSection?: HomeSectionOptions;
   aggregateFacets?: boolean;
@@ -3468,14 +3469,24 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   }
 
   async getItemList(input: RequestQuery & { PlayedFolderScope?: ItemQueryOptions['playedFolderScope'] } = {},
-    { user = null, checkParentAccess = true, embyClient = false }: UserQueryOptions & { checkParentAccess?: boolean; embyClient?: boolean } = {}): Promise<readonly NativeItemEntity[]> {
-    // PlayedFolderScope is an internal service contract. Keep it out of the
-    // public query binder while still applying its exact predicate in SQL.
+    options: UserQueryOptions & { checkParentAccess?: boolean; embyClient?: boolean } = {}): Promise<readonly NativeItemEntity[]> {
+    const items: NativeItemEntity[] = [];
+    await this.visitItemList(input, options, async page => { items.push(...page); });
+    return items;
+  }
+
+  /** Visit hydrated children in native order while their linked records are live. */
+  async visitItemList(input: RequestQuery & { PlayedFolderScope?: ItemQueryOptions['playedFolderScope'] },
+    { user = null, embyClient = false, checkParentAccess = true }: UserQueryOptions & { embyClient?: boolean; checkParentAccess?: boolean },
+    visitNativePage: (items: readonly NativeItemEntity[]) => Promise<void>) {
+    // Keep PlayedFolderScope out of the public binder, applying its predicate in SQL.
     const { PlayedFolderScope: playedFolderScope = null, ...publicInput } = input;
-    const result = await this.#queryItems(publicInput, { user, fromUserViewChildren: true, playedFolderScope, checkParentAccess, embyClient }, false);
+    const result = await this.#queryItems(publicInput, { user, fromUserViewChildren: true, playedFolderScope,
+      checkParentAccess, embyClient, visitNativePage }, false);
+    // Virtual menus and the plain user root can return native children directly.
     const items = failureProperty(result, 'Items');
     if (!Array.isArray(items) || !items.every(isNativeItemEntity)) throw new TypeError('An internal item list requires native entities.');
-    return items;
+    for (let start = 0; start < items.length; start += 128) await visitNativePage(items.slice(start, start + 128));
   }
 
   /** Consume an internal item query relationally after its normal dispatch and
@@ -3494,7 +3505,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
 
   async #queryItems<Result>(input: RequestQuery, {
     user = null, isApiKey = false, fromUserViewChildren = false, playedFolderScope = null, checkParentAccess = true,
-    embyClient = false, aggregateFacets = false, homeSection, sessionQueue, signal, catalogIds,
+    embyClient = false, aggregateFacets = false, homeSection, sessionQueue, signal, catalogIds, visitNativePage,
   }: ItemQueryRequestOptions, project: boolean | PageProjection<Result>) {
     const query = resolveOfficialRatingRanges(parseQuery(input, { allowNegativePaging: true, embyClient }), this.options.configuration);
     const searchSignal = typeof project === 'function' || homeSection || sessionQueue || catalogIds || clrTrim(query.searchterm ?? '') ? signal : undefined;
@@ -3502,12 +3513,12 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       ? await this.#externalSearch({ ...query, limit: itemSearchLimit(query) }, user, searchSignal) : undefined;
     return this.#runWithStates(db => this.#queryItemsPostgres(db, query,
       { user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateFacets, homeSection,
-        project, signal: searchSignal, externalScores, sessionQueue, catalogIds }),
+        project, signal: searchSignal, externalScores, sessionQueue, catalogIds, visitNativePage }),
     { signal: searchSignal, channelViews: Boolean(user), channelItems: project === true && requestsItemField(query, 'CanDelete') });
   }
   async #queryItemsPostgres<Result>(db: PostgresDatabase,
     query: ReturnType<typeof resolveOfficialRatingRanges> & Pick<PostgresItemQuery, 'artistcleannames'>, {
-    user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateFacets, homeSection, project, signal, externalScores, sessionQueue, catalogIds,
+    user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateFacets, homeSection, project, signal, externalScores, sessionQueue, catalogIds, visitNativePage,
   }: ItemQueryExecutionOptions<Result>) {
     const projectToMedia = embyClient && query.projecttomedia === true;
     delete query.projecttomedia;
@@ -4127,7 +4138,11 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         } else items.push(...page.rows.map(row => state.byId.get(idKey(row.Id))).filter(hasItem));
         state.folderStats = await this.#folderStats(db,
           items.filter(item => item.IsFolder).map(item => item.Id), user, state);
-        if (!options) { Items.push(...items); return; }
+        if (!options) {
+          if (visitNativePage) await visitNativePage(items);
+          else Items.push(...items);
+          return;
+        }
         const projectionItems = searchScores && user
           ? await this.#filterPostgresStandalonePage(db, items, user, state, { skipRelatedNameCheck: true })
           : items;

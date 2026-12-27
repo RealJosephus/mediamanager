@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'node:events';
+import { visitPlayedFolder, type ClaimAlternates } from './played-folder.js';
 import { mapRecord } from '../library/records.js';
 import { nativeGuid, wireDate, domainError } from '../users/native.js';
 import { resolveSeries, resolveSeriesAsync } from '../library/series-reference.js';
@@ -68,7 +70,8 @@ interface UserDataLibrary {
   getItemDto(item: UserDataItem, options: { user: UserDataUser | null | undefined; fields: []; enableImages: false })
     : Promise<{ UserData?: UserDataDto | null }>;
   getUserDataList?(references: readonly UserDataReference<UserDataItem>[], context: { user: UserDataUser }): Promise<UserDataDto[]>;
-  getItemList(query: PlayedFolderQuery, context: { user: UserDataUser | null | undefined; embyClient?: boolean }): Promise<readonly UserDataItem[]>;
+  visitItemList(query: PlayedFolderQuery, context: { user: UserDataUser | null | undefined; embyClient?: boolean },
+    visit: (items: readonly UserDataItem[]) => Promise<void>): Promise<void>;
 }
 
 interface UserAccess {
@@ -569,16 +572,24 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
     if (item.IsFolder) {
       if (!this.users) throw new TypeError(`Cannot read properties of ${this.users} (reading 'getUser')`);
       const user = await this.users.getUser(userId);
-      if (!this.library) throw new TypeError(`Cannot read properties of ${this.library} (reading 'getItemList')`);
+      const library = this.library;
+      if (!library) throw new TypeError(`Cannot read properties of ${library} (reading 'visitItemList')`);
       if (played && user == null) throw new TypeError(`Cannot read properties of ${user} (reading 'DisplayMissingEpisodes')`);
-      const children = await this.library.getItemList({ ParentId: item.Id, Recursive: !spokenAlbum,
+      const selection: PlayedFolderQuery = { ParentId: item.Id, Recursive: !spokenAlbum,
         ...(spokenAlbum && { IncludeItemTypes: ['AudioBook'] as ['AudioBook'] }),
         Filters: ['IsNotFolder'], EnableImages: false, EnableUserData: false,
         ...(played ? { PlayedFolderScope: { played: true,
           displayMissingEpisodes: Boolean(user?.DisplayMissingEpisodes),
           now: nativeDate(this.clock()) } } : {}),
-      }, { user, ...(spokenAlbum && { embyClient: true }) });
-      await this.#setPlayedItemsPostgres(userId, children, played, datePlayed, [item]);
+      };
+      // Listeners can start unrelated work. Do not pass them the writer's
+      // connection, or retain an entire folder of events until the last save.
+      const publish = AsyncLocalStorage.snapshot();
+      await this.store.serializeWrites(() => this.store.run(db => visitPlayedFolder(db,
+        visit => library.visitItemList(selection, { user, ...(spokenAlbum && { embyClient: true }) }, visit),
+        (children, claim) => this.#setPlayedItemsPostgres(userId, children, played, datePlayed, {
+          parent: item, claim, emit: event => publish(() => this.emit('UserDataSaved', event)),
+        }))));
       return this.get(userId, itemId);
     }
     await this.#setPlayedItem(userId, item, played, datePlayed);
@@ -588,15 +599,16 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
     await this.#setPlayedItemsPostgres(userId, [item], played, datePlayed);
   }
   async #setPlayedItemsPostgres(userId: string, items: readonly UserDataItem[], played: boolean,
-    datePlayed: Date | string | null | undefined, contextItems: readonly UserDataItem[] = []) {
+    datePlayed: Date | string | null | undefined,
+    folder?: { parent: UserDataItem; claim: ClaimAlternates; emit: (event: UserDataSavedEvent) => void }) {
     if (!items.length) return;
     userId = nativeGuid(userId);
     const committedEvents: UserDataSavedEvent[] = [];
     let failure: unknown;
-    try {
-      await this.store.serializeWrites(async () => {
-        const operations: VersionUserDataOperation[] = [];
-        await this.store.run(async db => {
+    const contextItems = folder ? [folder.parent] : [];
+    const save = async () => {
+      const operations: VersionUserDataOperation[] = [];
+      await this.store.run(async db => {
         const families = await postgresItemVersionFamilies(db, items);
         const versionsById = new Map<string, UserDataItem>();
         for (const item of [...contextItems, ...items]) versionsById.set(guidN(item.Id), item);
@@ -636,6 +648,7 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
             UserId: userId, Item: state.item, ChangeReferences: changeReferences } });
         };
         const directIds = new Set(items.map(item => guidN(item.Id)));
+        const allowed = folder && await folder.claim(stateItems.map(item => guidN(item.Id)).filter(key => !directIds.has(key)));
         const propagatedIds = new Set<string>();
         for (const item of items) {
           const itemKey = guidN(item.Id);
@@ -652,7 +665,7 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
           operationFor(direct);
           for (const version of families.get(itemKey) ?? [item]) {
             const versionKey = guidN(version.Id);
-            if (sameGuid(version.Id, item.Id) || directIds.has(versionKey) || propagatedIds.has(versionKey)) continue;
+            if (directIds.has(versionKey) || propagatedIds.has(versionKey) || allowed && !allowed.has(versionKey)) continue;
             const alternate = states.get(versionKey);
             if (!alternate) continue;
             propagatedIds.add(versionKey);
@@ -661,21 +674,27 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
             operationFor(alternate);
           }
         }
-        });
-        // BaseItem.MarkPlayed/MarkUnplayed and Video propagation invoke
-        // UserDataManager.SaveUserData separately. Preserve that committed
-        // prefix: a later alternate or folder child failure cannot roll back
-        // earlier rows, and prevents subsequent saves.
-        for (const operation of operations) {
-          await this.store.transaction(db => upsertPostgresUserDataRows(db,
-            userDataRowsForSave(userId, operation.item, operation.data, operation.keys, operation.rows)));
-          operation.item.UserData = await this.store.run(db => loadPostgresUserDataRows(db, null,
-            [operation.item.Id]));
-          committedEvents.push(operation.event);
-        }
       });
+      // BaseItem.MarkPlayed/MarkUnplayed and Video propagation invoke
+      // UserDataManager.SaveUserData separately. Preserve that committed
+      // prefix: a later alternate or folder child failure cannot roll back
+      // earlier rows, and prevents subsequent saves.
+      for (const operation of operations) {
+        await this.store.transaction(db => upsertPostgresUserDataRows(db,
+          userDataRowsForSave(userId, operation.item, operation.data, operation.keys, operation.rows)));
+        operation.item.UserData = await this.store.run(db => loadPostgresUserDataRows(db, null,
+          [operation.item.Id]));
+        committedEvents.push(operation.event);
+      }
+    };
+    try {
+      if (folder) await save();
+      else await this.store.serializeWrites(save);
     } catch (error) { failure = error; }
-    for (const event of committedEvents) this.emit('UserDataSaved', event);
+    for (const event of committedEvents) {
+      if (folder) folder.emit(event);
+      else this.emit('UserDataSaved', event);
+    }
     if (failure) throw failure;
   }
   async versions(item: UserDataItem) {

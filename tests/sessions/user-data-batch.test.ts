@@ -12,6 +12,7 @@ import { DomainStore } from '../../src/database/domain-store.js';
 import { tableDefinition, quoteIdentifier } from '../../src/database/model.js';
 import { LibraryService } from '../../src/library/library-service.js';
 import { UserDataService, guidN } from '../../src/sessions/user-data.js';
+import { visitPlayedFolder } from '../../src/sessions/played-folder.js';
 import { fixtureRow } from '../database/fixtures.ts';
 import { createPostgresTestDatabase } from '../database/postgres-fixture.ts';
 import { releaseNativeItemLinks } from '../../src/library/native-item-entity.js';
@@ -54,6 +55,94 @@ function folder(Id: string, Name: string) {
   return { ...movie(Id, Name), Type: 'MediaBrowser.Controller.Entities.Folder', Name, CleanName: Name.toLowerCase(),
     SortName: Name.toLowerCase(), MediaType: 'Unknown', Path: `Z:\\Batch\\${Name}`, IsFolder: true, RunTimeTicks: 0n };
 }
+
+test('a played folder preserves ordered occurrences and claims only indirect versions across pages', async t => {
+  const db = await createPostgresTestDatabase(t, 'played_snapshot');
+  const inputs = Array.from({ length: 130 }, (_, index) => ({
+    Id: itemId(index), Name: 'Film ' + index, RunTimeTicks: 91000000000n, ProviderIds: new Map([['Tmdb', String(index)]]),
+  }));
+  const seen: string[] = [], sizes: number[] = [];
+  await db.withConnection(async session => {
+    const scratch = async () => (await session.client.query(`SELECT relname FROM pg_class WHERE relnamespace = pg_my_temp_schema()
+      AND relname LIKE 'mm_played_%'`)).rows;
+    await assert.rejects(visitPlayedFolder(session, async visit => {
+      await visit(inputs);
+      throw new Error('Rejected later page');
+    }, async () => { assert.fail('Selection must finish before the first save'); }), /Rejected later page/);
+    assert.deepEqual(await scratch(), []);
+    await visitPlayedFolder(session, async visit => {
+      await visit(inputs.slice(0, 29));
+      inputs[0].ProviderIds.clear();
+      await visit([...inputs.slice(29), inputs[2]]);
+    }, async (items, claim) => {
+      sizes.push(items.length);
+      seen.push(...items.map(item => item.Id));
+      assert.equal(items[0].RunTimeTicks, 91000000000n);
+      if (sizes.length === 1) assert.deepEqual(items[0].ProviderIds, { Tmdb: '0' });
+      assert.deepEqual([...(await claim([guidN(itemId(129)), guidN(CHILD), guidN(CHILD)]))],
+        sizes.length === 1 ? [guidN(CHILD)] : []);
+    });
+    assert.deepEqual(sizes, [128, 3]);
+    assert.deepEqual(seen, [...inputs.map(item => item.Id), inputs[2].Id]);
+    await assert.rejects(visitPlayedFolder(session, visit => visit(inputs), async () => { throw Error('Save failed'); }), /Save failed/);
+    assert.deepEqual(await scratch(), []);
+  });
+});
+
+test('folder marking saves children in bounded pages and reports only the committed prefix after a later failure', async t => {
+  const db = await createPostgresTestDatabase(t, 'played_children');
+  const store = new DomainStore<import('../../src/database/postgres.js').PostgresDatabase>(db);
+  const spoolRoot = await mkdtemp(path.join(os.tmpdir(), 'mediamanager-played-folder-'));
+  const linkedChildren = await openMetadataRelations(db, spoolRoot);
+  const library = new LibraryService({ fileSystem: testFileSystem, store, linkedChildren, serverId: 'played-folder' });
+  try {
+    const user = { ...fixtureRow(tableDefinition('Users')), Id: USER, InternalId: 1n, Username: 'Viewer', NormalizedUsername: 'VIEWER' };
+    await db.insert('Users', user);
+    const users = { async getUser() { return { ...user, Policy: {}, Configuration: {} }; } };
+    const ids = Array.from({ length: 132 }, (_, index) => itemId(index));
+    await db.insert('BaseItems', { ...folder(PARENT, 'Parent'), IsVirtualItem: false, PresentationUniqueKey: PARENT });
+    for (const [index, Id] of ids.entries()) {
+      await db.insert('BaseItems', { ...movie(Id, index), ParentId: PARENT, TopParentId: PARENT, PresentationUniqueKey: Id, IsVirtualItem: false });
+      await db.insert('AncestorIds', { ItemId: Id, ParentItemId: PARENT });
+    }
+    await attachLibraryNavigation(library);
+    const service = new UserDataService({ store, library, users });
+    const events: string[] = [];
+    service.on('UserDataSaved', event => {
+      assert.equal(event.SaveReason, 'TogglePlayed');
+      assert.equal(guidN(event.ChangeReferences?.[1]?.id), guidN(PARENT));
+      events.push(guidN(event.Item.Id));
+    });
+    const schema = quoteIdentifier(db.schemaName);
+    await db.client.query(`CREATE SEQUENCE ${schema}.played_attempt`);
+    await db.client.query(`CREATE FUNCTION ${schema}.fail_child() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF nextval('${schema}.played_attempt') = 130 THEN RAISE EXCEPTION 'Rejected child 130'; END IF;
+        RETURN NEW;
+      END $$`);
+    await db.client.query(`CREATE TRIGGER fail_child BEFORE INSERT ON ${schema}."UserData"
+      FOR EACH ROW EXECUTE FUNCTION ${schema}.fail_child()`);
+    const rows = () => db.rows('UserData', { where: { UserId: USER } });
+    await assert.rejects(service.setPlayed(USER, PARENT, true), /Rejected child 130/);
+    const saved = await rows();
+    assert.equal(events.length, 129);
+    assert.equal(saved.length, 129);
+    assert.ok(saved.every(row => row.Played && row.PlayCount === 1));
+    assert.deepEqual(new Set(events), new Set(saved.map(row => guidN(row.ItemId))));
+    await db.client.query(`DROP TRIGGER fail_child ON ${schema}."UserData"`);
+    events.length = 0;
+    await service.setPlayed(USER, PARENT, true);
+    assert.deepEqual(events.slice().sort(), ids.map(guidN).sort());
+    assert.ok((await rows()).every(row => row.Played && row.PlayCount === 1));
+    events.length = 0;
+    await service.setPlayed(USER, PARENT, false);
+    assert.deepEqual(events.slice().sort(), ids.map(guidN).sort());
+    assert.ok((await rows()).every(row => !row.Played && row.PlayCount === 0 && !row.LastPlayedDate));
+  } finally {
+    await closeMetadataFixture({ before: [() => closeLibraryNavigation(library)], library, linkedChildren,
+      after: [() => store.close(), () => removeMetadataTestRoot(spoolRoot, 'mediamanager-played-folder-')] });
+  }
+});
 
 test('getMany preserves large-batch user data, bounded hydration and captured event references', async t => {
   const database = await createPostgresTestDatabase(t, 'user_data_batch');
