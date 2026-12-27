@@ -160,8 +160,12 @@ test('Emby guide groups visible XMLTV programs by paged M3U channel and keeps Je
       assert.deepEqual(filtered.Items, []);
       assert.equal(filtered.TotalRecordCount, 0);
       const hints = await json('/Search/Hints?SearchTerm=' + term + '&IncludeItemTypes=' + type + '&Limit=1', { emby: false });
-      assert.deepEqual(hints.SearchHints.map((item: Channel) => item.Id), expected);
-      assert.equal(hints.TotalRecordCount, expected.length);
+      // LiveTvProgram sets IsVirtualItem. SqlSearchProvider excludes virtual
+      // items, and SearchManager returns immediately on an empty candidate set.
+      // The Items endpoint above also has the repository search fallback.
+      const suggestions = type === 'TvChannel' ? expected : [];
+      assert.deepEqual(hints.SearchHints.map((item: Channel) => item.Id), suggestions, type + ' search hints');
+      assert.equal(hints.TotalRecordCount, suggestions.length);
     }
   };
   await checkMixed(true);

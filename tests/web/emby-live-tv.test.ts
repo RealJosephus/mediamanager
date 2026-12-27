@@ -55,14 +55,15 @@ async function manageChannel(page: Page, fixture: Awaited<ReturnType<typeof crea
   // updateItem emits a local LibraryChanged and replaces that row during save.
   // Commit through the station menu, then reopen the refreshed row to verify it.
   await row.locator('button[data-action="menu"]:visible').tap();
-  const menu = page.locator('.actionSheet:visible');
-  const edit = menu.locator('.listItem:visible').filter({ hasText: /\bEdit(?: metadata)?\s*$/iu });
+  // The Material icon contributes the literal text "edit" adjacent to
+  // the label. Target the menu action, excluding its Edit Images sibling.
+  const edit = page.locator('.actionSheetMenuItem:visible').filter({ hasText: /Edit(?: metadata)?\s*$/iu });
   await edit.waitFor();
   steps.push('station-menu');
   const [options] = await Promise.all([response(/\/LiveTv\/ChannelMappingOptions$/iu),
     (async () => {
       await edit.tap();
-      await menu.waitFor({ state: 'hidden', timeout: 10000 });
+      await edit.waitFor({ state: 'hidden', timeout: 10000 });
       steps.push('selected-station-editor');
     })()]);
   assert.equal(options.status(), 200);
@@ -234,6 +235,9 @@ test('hosted Emby Web reads the configured XMLTV guide and enforces the original
       await page.screenshot({ path: path.join(output, 'failure.png'), mask: [page.locator('input')] }).catch(() => {});
       const content = await page.locator('body').innerText({ timeout: 3000 }).catch(() => '');
       t.diagnostic(sanitize(content.slice(0, 900)));
+      const options = await page.locator('.actionSheetMenuItem:visible, .actionSheetItemText:visible')
+        .evaluateAll(rows => rows.slice(0, 12).map(row => [row.className, row.textContent?.slice(0, 80)])).catch(() => []);
+      t.diagnostic(sanitize(JSON.stringify({ options })));
     }
     t.diagnostic(sanitize(JSON.stringify({ steps, pageErrors, consoleErrors, requests: requests.filter(entry =>
       /\/LiveTv\//iu.test(entry.path) || (entry.status ?? 0) >= 400 || entry.failure).slice(-20) })));
