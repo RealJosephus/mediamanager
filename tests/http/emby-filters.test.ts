@@ -71,9 +71,9 @@ test('Emby film facets page only the labels from the authorized media query', as
     const response = await post(id, JSON.stringify({ Name, ProductionYear, OfficialRating, Tags }), key.AccessToken);
     assert.equal(response.status, 204, await response.text());
   }
-  const get = (path: string, token = readerLogin.AccessToken, emby = true) => fetch(origin + (emby ? '/emby' : '') + path, {
+  const get = (path: string, token = readerLogin.AccessToken, emby = true, version = '1') => fetch(origin + (emby ? '/emby' : '') + path, {
     signal: t.signal, headers: { Authorization: 'MediaBrowser Client="' + (emby ? 'Emby Web' : 'Jellyfin Web') +
-      '", Device="Test", DeviceId="item-edit-device", Version="1", Token="' + token + '"' },
+      '", Device="Test", DeviceId="item-edit-device", Version="' + version + '", Token="' + token + '"' },
   });
   const expected = (names: string[], total = names.length) => ({ Items: names.map(Name => ({ Name })), TotalRecordCount: total });
   const prefixes = async (tail: string, token = readerLogin.AccessToken) => {
@@ -138,8 +138,8 @@ test('Emby film facets page only the labels from the authorized media query', as
     assert.equal((await get(url + '&StartIndex=-1')).status, 400);
     assert.equal((await get(url + '&Limit=-1')).status, 400);
   }
-  const tags = async (tail = '', token = readerLogin.AccessToken) => {
-    const response = await get('/Tags?IncludeItemTypes=Movie' + tail, token);
+  const tags = async (tail = '', token = readerLogin.AccessToken, version = '1') => {
+    const response = await get('/Tags?IncludeItemTypes=Movie' + tail, token, true, version);
     const text = await response.text();
     assert.equal(response.status, 200, text);
     const data = JSON.parse(text);
@@ -151,11 +151,28 @@ test('Emby film facets page only the labels from the authorized media query', as
   assert.equal(total, 10);
   const choices = await (await get('/Tags?IncludeItemTypes=Movie')).json() as { Items: { Name: string; Id: string }[] };
   const label = (name: string) => choices.Items.find(row => row.Name === name)!.Id;
-  const two = '&Ids=' + [label('Coast'), label('Snow')].join(',') + '&SortBy=Name';
-  assert.deepEqual(await tags(two + '&Limit=1'), [2, ['Coast']]);
-  assert.deepEqual(await tags(two + '&StartIndex=1&Limit=1'), [2, ['Snow']]);
-  assert.deepEqual(await tags(two, login.AccessToken), [1, ['Snow']]);
-  assert.deepEqual(await tags('&Ids=' + label('Coast'), login.AccessToken), [0, []]);
+  // Captures 51908164069, 51908161090 and 51908158485 agree on OuterIds.
+  // Only 4.10 uses Ids for labels as well. The other versions scope linked media.
+  const labels = [label('Coast'), label('Snow')].join(',');
+  const saved = '&OuterIds=' + labels + '&SortBy=Name';
+  assert.deepEqual(await prefixes('IncludeItemTypes=Tag' + saved), [{ Name: 'C' }, { Name: 'S' }]);
+  assert.deepEqual(await prefixes('IncludeItemTypes=Tag' + saved, login.AccessToken), [{ Name: 'S' }]);
+  for (const version of ['1', '4.9.1.0', '4.10.1.0', '4.11.0.28']) {
+    const selected = (tail: string, token = readerLogin.AccessToken) => tags(tail, token, version);
+    const byId = '&Ids=' + labels + '&SortBy=Name';
+    const legacy = version === '4.10.1.0';
+    for (const two of legacy ? [saved, byId] : [saved]) {
+      assert.deepEqual(await selected(two + '&Limit=1'), [2, ['Coast']], version);
+      assert.deepEqual(await selected(two + '&StartIndex=1&Limit=1'), [2, ['Snow']], version);
+      assert.deepEqual(await selected(two, login.AccessToken), [1, ['Snow']], version);
+    }
+    assert.deepEqual(await selected('&OuterIds=' + label('Coast'), login.AccessToken), [0, []], version);
+    if (!legacy) assert.deepEqual(await selected(byId), [0, []], version);
+    assert.deepEqual(await selected(saved + '&Ids=' + ids.movie), legacy ? [0, []] : [1, ['Snow']], version);
+    assert.deepEqual(await selected(saved + '&Ids=' + ids.hidden), legacy ? [0, []] : [2, ['Coast', 'Snow']], version);
+    assert.deepEqual(await selected(saved + '&Ids=' + ids.hidden, login.AccessToken), [0, []], version);
+    assert.deepEqual(await selected(saved + '&Ids=' + label('Coast')), legacy ? [1, ['Coast']] : [0, []], version);
+  }
   assert.deepEqual(names.slice(0, 5).sort(), ['Alpine', 'Snow', 'Snow country', 'Snow valley', 'Southern snow']);
   assert.deepEqual(await tags('&EnableTotalRecordCount=false'), [10, names]);
   assert.deepEqual(await tags('&Limit=0'), [10, []]);
