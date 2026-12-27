@@ -37,8 +37,8 @@ export interface PlaybackQueryLibrary<State extends PlaybackState> {
   filterPlaybackItems<Item extends PlayItem>(session: PostgresDatabase, items: readonly Item[], user: PlaybackViewer): Work<readonly Item[]>;
   getItemList(query: Readonly<Record<string, unknown>>, options: { user?: PlaybackViewer; checkParentAccess: false }): Work<readonly NativeItemEntity[]>;
   getMusicGenre(name: string | null): Work<NativeItemEntity>;
-  querySeriesEpisodes(input: { seriesId: string; startItemId: string; isMissing: boolean; EnableImages: boolean; EnableUserData: boolean; Fields: readonly string[] },
-    options: { user?: PlaybackViewer }): Work<{ Items: readonly PlayItem[] }>;
+  querySeriesEpisodes(input: { seriesId: string; startItemId: string },
+    options: { user?: PlaybackViewer; forPlayback: true }): Work<{ Items: readonly PlayItem[] }>;
   itemCreation?: { withItem<Result>(id: string, operation: (item: NativeItemEntity | null) => Work<Result>): Promise<Result> };
 }
 const failure = (status: number, message: string) => Object.assign(new Error(message), { status });
@@ -570,14 +570,7 @@ async function remainingSeriesEpisodes<State extends PlaybackState>(database: Po
   const seriesId = await resolveSeriesId(database, current);
   if (!seriesId) return null;
   try {
-    const page = await library.querySeriesEpisodes({
-      seriesId,
-      startItemId: current.Id,
-      isMissing: false,
-      EnableImages: false,
-      EnableUserData: false,
-      Fields: [],
-    }, { user });
+    const page = await library.querySeriesEpisodes({ seriesId, startItemId: current.Id }, { user, forPlayback: true });
     return page.Items.length ? page.Items : null;
   } catch (error) {
     if (failureProperty(error, 'status') === 404) return null;

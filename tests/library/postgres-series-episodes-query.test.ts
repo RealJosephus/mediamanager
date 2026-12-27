@@ -237,6 +237,13 @@ test('real PostgreSQL missing episode filtering derives SourceType from ChannelI
   assert.deepEqual(present.rows.map(row => row.Id), [channelIdSourceId],
     'a nonempty ChannelId makes a pathless episode non-virtual');
 
+  const playback = await queryPostgresSeriesEpisodePage(database, {
+    mode: 'series', seriesId, seriesKey: 'source-series', includeMissing: true,
+    includeSpecials: false, forPlayback: true, startItemId: ignoredDataSourceId,
+  });
+  assert.deepEqual(playback.rows.map(row => row.Id), [ignoredDataSourceId, channelIdSourceId],
+    'remote continuation uses the stored virtual flag independently of the location-derived missing filter');
+
   const otherSeries = '12000000-0000-0000-0000-000000000001';
   const otherSeason = '12000000-0000-0000-0000-000000000002';
   await database.insert('BaseItems', item(otherSeries, 'Series', { PresentationUniqueKey: 'other-series', IsFolder: true }));

@@ -101,7 +101,7 @@ import { buildSearchHintsPlan, searchHintParameters } from './search-hints.js';
 import { collectExternalSearch, type ExternalCandidates } from './external-search.js';
 import type { HostedSearchProvider } from '../plugins/search-provider.js';
 import { matchesPostgresUserViewGenre, queryPostgresUserViewGenrePage } from './postgres-user-view-genre-query.js';
-import { episodeVisibility, queryPostgresSeriesEpisodePage } from './postgres-series-episodes-query.js';
+import { episodeVisibility, queryPostgresSeriesEpisodeIds, queryPostgresSeriesEpisodePage, type SeriesEpisodeOptions } from './postgres-series-episodes-query.js';
 import { buildEmbyContinuationPage } from './postgres-emby-continuation.js';
 import { saveSpokenPreference, type SpokenPreference } from '../sessions/spoken-preferences.js';
 import { buildEmbyResumePage } from './postgres-emby-resume.js';
@@ -3127,7 +3127,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return { Items: items, TotalRecordCount: page.total, StartIndex: input.startIndex ?? 0 };
   }
 
-  async querySeriesEpisodes(input: SeriesDiscoveryRequest = {}, { user = null, isApiKey = false }: UserQueryOptions & { isApiKey?: boolean } = {}) {
+  async querySeriesEpisodes(input: SeriesDiscoveryRequest = {}, { user = null, isApiKey = false, forPlayback = false }:
+    UserQueryOptions & { isApiKey?: boolean; forPlayback?: boolean } = {}) {
     return this.#runWithStates(async db => {
       const requestedId = input.seasonId ?? input.seriesId;
       const requestedRows = await loadPostgresRowsByIds(db, [requestedId]);
@@ -3164,7 +3165,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const visibility = await this.#postgresVisibility(navigation, user);
       const includeMissing = Boolean(isApiKey
         || (user?.DisplayMissingEpisodes ?? user?.Configuration?.DisplayMissingEpisodes));
-      const page = await queryPostgresSeriesEpisodePage(db, {
+      const selection: SeriesEpisodeOptions = {
         mode,
         seriesKey,
         seriesId: series?.Id,
@@ -3174,13 +3175,21 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         includeSpecials: this.options.configuration.DisplaySpecialsWithinSeasons ?? true,
         groupByPresentationKey: Boolean(user),
         isMissing: input.isMissing,
+        forPlayback,
         startItemId: input.startItemId,
         adjacentTo: input.adjacentTo,
         random: String(input.sortBy ?? '').toLowerCase() === 'random',
         startIndex: input.startIndex,
         limit: input.limit,
         visibility: episodeVisibility(visibility),
-      });
+      };
+      if (forPlayback) {
+        // The remote command only sends ids. Visibility is rechecked in
+        // bounded batches by filterPlaybackItems before dispatch.
+        const page = await queryPostgresSeriesEpisodeIds(db, selection);
+        return { Items: page.ids.map(Id => ({ Id, Type: 'Episode' })), TotalRecordCount: page.total, StartIndex: page.startIndex };
+      }
+      const page = await queryPostgresSeriesEpisodePage(db, selection);
       const graphRows = await loadPostgresPageGraph(db, page.rows, targetGraph);
       const state = await this.load(db, user, { baseRows: graphRows });
       const options = dtoOptions(input);

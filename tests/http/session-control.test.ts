@@ -591,7 +591,7 @@ test('remote playback expands movie-genre views through the view clean-name refe
 });
 
 test('remote playback appends the remaining physical episodes in native aired order', async () => {
-  const { runtime, database } = await setup({ DisplaySpecialsWithinSeasons: true });
+  const { runtime, database, origin } = await setup({ DisplaySpecialsWithinSeasons: true });
   try {
     const ids = {
       series: '10000000-0000-0000-0000-000000000001', season0: '10000000-0000-0000-0000-000000000002', season1: '10000000-0000-0000-0000-000000000003', season2: '10000000-0000-0000-0000-000000000004',
@@ -627,6 +627,35 @@ test('remote playback appends the remaining physical episodes in native aired or
     });
     await runtime.sessions.sendPlay(login.SessionInfo.Id, { ItemIds: [ids.first], PlayCommand: 'PlayNow' }, { controllingSessionId: login.SessionInfo.Id });
     assert.deepEqual(messages[0].data.ItemIds, [ids.first, ids.special, ids.second, ids.third].map(value => value.replaceAll('-', '')));
+
+    // The Shows controller follows a version back to its primary for
+    // navigation. SessionManager only extends a queue from an exact match.
+    const alternate = '10000000-0000-0000-0000-000000000016';
+    const [first] = await database.rows('BaseItems', { where: { Id: ids.first } });
+    await database.insert('BaseItems', { ...first, Id: alternate, PrimaryVersionId: ids.first,
+      Name: 'First extended', Path: 'Z:\\Isolated\\First extended.mkv' });
+    const authorization = (client: string) => ({
+      Authorization: `MediaBrowser Client="${client}", Device="Device", DeviceId="episode-playback", Version="1.0", Token="${login.AccessToken}"`,
+    });
+    const listing = await fetch(origin + '/Shows/' + ids.series + '/Episodes?startItemId=' + alternate + '&isMissing=false',
+      { headers: authorization('Jellyfin Web') });
+    assert.equal(listing.status, 200);
+    const expected = [ids.first, ids.special, ids.second, ids.third].map(value => value.replaceAll('-', ''));
+    assert.deepEqual(fixtureArray(await listing.json(), 'Items').map(entry => fixtureValue(entry, 'Id')), expected);
+    for (const [prefix, client] of [['', 'Jellyfin Web'], ['/emby', 'Emby Web']] as const) {
+      for (const id of [alternate, ids.first]) {
+        messages.length = 0;
+        const cast = await fetch(origin + prefix + '/Sessions/' + login.SessionInfo.Id +
+          '/Playing?playCommand=PlayNow&itemIds=' + id + '&startPositionTicks=125000000', {
+          method: 'POST', headers: authorization(client),
+        });
+        assert.equal(cast.status, 204);
+        assert.equal(messages.length, 1);
+        assert.equal(messages[0].messageType, 'Play');
+        assert.equal(fixtureValue(messages[0].data, 'StartPositionTicks'), 125000000n);
+        assert.deepEqual(messages[0].data.ItemIds, id === alternate ? [alternate.replaceAll('-', '')] : expected);
+      }
+    }
   } finally { await runtime.close(); }
 });
 

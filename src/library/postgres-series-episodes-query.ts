@@ -30,6 +30,7 @@ export interface SeriesEpisodeOptions {
   includeSpecials?: boolean;
   groupByPresentationKey?: boolean;
   isMissing?: boolean;
+  forPlayback?: boolean;
   startItemId?: string | null;
   adjacentTo?: string | null;
   random?: boolean;
@@ -143,7 +144,7 @@ function validateVisibility(visibility: unknown) {
 export function buildPostgresSeriesEpisodePageQuery(database: EpisodeQuerySchema, {
   mode = 'series', seriesKey = null, seriesId = null, seasonId, seasonNumber,
   includeMissing = false, includeSpecials = true, groupByPresentationKey = false,
-  isMissing, startItemId, adjacentTo, random = false, startIndex, limit, visibility,
+  isMissing, forPlayback = false, startItemId, adjacentTo, random = false, startIndex, limit, visibility,
 }: SeriesEpisodeOptions = {}): SeriesEpisodePagePlan {
   if (!['series', 'season', 'number'].includes(mode)) throw new TypeError('Unknown series episode query mode.');
   if (mode === 'season' && !nonemptyId(seasonId)) throw new TypeError('seasonId is required for a season query.');
@@ -498,10 +499,14 @@ export function buildPostgresSeriesEpisodePageQuery(database: EpisodeQuerySchema
 
   const virtualEpisode = `(episode."Path" IS NULL OR episode."Path" = decode('','hex'))
     AND NOT (${presentId(database, 'episode."ChannelId"')})`;
+  // SessionManager filters IsVirtualItem after building the series. The
+  // public episode listing uses the location-derived IsMissingEpisode.
+  const missingFilter = forPlayback ? 'WHERE episode."IsVirtualItem" IS NOT TRUE'
+    : isMissing === undefined ? '' : `WHERE ${isMissing ? virtualEpisode : `NOT (${virtualEpisode})`}`;
   ctes.push(`post_missing AS (
     SELECT ordered.* FROM series_ordered ordered
     JOIN ${baseItems} episode ON ${nativeTextSql(database.schemaName).guidLower("episode.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("ordered.\"Id\"")}
-    ${isMissing === undefined ? '' : `WHERE ${isMissing ? virtualEpisode : `NOT (${virtualEpisode})`}`}
+    ${missingFilter}
   )`);
   ctes.push(`post_missing_ordered AS (
     SELECT "Id", row_number() OVER (ORDER BY "__ordinal") AS "__ordinal" FROM post_missing
@@ -510,7 +515,10 @@ export function buildPostgresSeriesEpisodePageQuery(database: EpisodeQuerySchema
   let previous = 'post_missing_ordered';
   if (nonemptyId(startItemId)) {
     const startKey = bind(idKey(startItemId));
-    ctes.push(`start_identity AS (
+    // A cast command continues only from the actual selected episode. If
+    // that edition is absent, its caller keeps the original one-item queue.
+    if (forPlayback) ctes.push(`start_identity AS (SELECT ${startKey}::text AS "Id")`);
+    else ctes.push(`start_identity AS (
       SELECT CASE WHEN ${leafType(database, 'start_item')} = ANY(${bindTexts(VIDEO_TYPES)})
           AND ${presentId(database, 'start_item."PrimaryVersionId"')}
         THEN ${normalizedId(database, 'start_item."PrimaryVersionId"')} ELSE ${normalizedId(database, 'start_item."Id"')} END AS "Id"
@@ -572,14 +580,19 @@ export function buildPostgresSeriesEpisodePageQuery(database: EpisodeQuerySchema
   return Object.freeze({ text, values: Object.freeze(values), relation, startIndex: startIndex ?? 0, limit });
 }
 
-/** Execute an episode page and hydrate only its selected BaseItems rows. */
-export async function queryPostgresSeriesEpisodePage(database: EpisodeQueryDatabase, options: SeriesEpisodeOptions = {}) {
+export async function queryPostgresSeriesEpisodeIds(database: EpisodeQueryDatabase, options: SeriesEpisodeOptions = {}) {
   const plan = buildPostgresSeriesEpisodePageQuery(database, options);
   const result = await database.client.query<SeriesEpisodeSelection>({ text: plan.text, values: [...plan.values], signal: options.signal });
   const ids = result.rows.filter(row => row.Id != null).map(row => decodeNativeTextBytes(row.Id)).filter(nonemptyId);
   const total = result.rows.length ? Number(result.rows[0].TotalRecordCount) : 0;
   if (!Number.isSafeInteger(total) || total < 0) throw new Error('PostgreSQL returned an invalid episode count.');
+  return { ids, total, startIndex: plan.startIndex, plan };
+}
+
+/** Execute an episode page and hydrate only its selected BaseItems rows. */
+export async function queryPostgresSeriesEpisodePage(database: EpisodeQueryDatabase, options: SeriesEpisodeOptions = {}) {
+  const { ids, total, startIndex, plan } = await queryPostgresSeriesEpisodeIds(database, options);
   const rows = ids.length ? await database.rows('BaseItems', { whereIn: { Id: ids } }) : [];
   const byId = new Map(rows.map(row => [idKey(row.Id), row]));
-  return { rows: ids.map(id => byId.get(idKey(id))).filter(row => row !== undefined), total, startIndex: plan.startIndex, plan };
+  return { rows: ids.map(id => byId.get(idKey(id))).filter(row => row !== undefined), total, startIndex, plan };
 }
