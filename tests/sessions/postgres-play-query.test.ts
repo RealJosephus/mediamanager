@@ -431,7 +431,18 @@ test('postgres: remote play expansion preserves commands with bounded PostgreSQL
     assert.deepEqual(mix.slice(1), wire([ids.peer]));
     assert.deepEqual(((await play([ids.musicGenre], 'PlayInstantMix')) as { toSorted: () => unknown }).toSorted(), wire([ids.source, ids.peer]).toSorted());
     assert.deepEqual(((await play([ids.mixFolder], 'PlayInstantMix')) as { toSorted: () => unknown }).toSorted(), wire([ids.source, ids.peer]).toSorted());
-    assert.deepEqual(((await play([ids.musicView], 'PlayInstantMix')) as { toSorted: () => unknown }).toSorted(), wire([ids.source, ids.peer]).toSorted());
+    const visitView = runtime.library.visitItemList.bind(runtime.library);
+    let viewSelections = 0;
+    runtime.library.visitItemList = async (query, context, visit) => {
+      ++viewSelections;
+      assert.equal(Object.hasOwn(query, 'startindex'), false);
+      assert.equal(Object.hasOwn(query, 'limit'), false);
+      return visitView(query, context, visit);
+    };
+    try {
+      assert.deepEqual(((await play([ids.musicView], 'PlayInstantMix')) as { toSorted: () => unknown }).toSorted(), wire([ids.source, ids.peer]).toSorted());
+      assert.equal(viewSelections, 1);
+    } finally { runtime.library.visitItemList = visitView; }
     assert.deepEqual(await play([ids.first]), wire([ids.first, ids.special, ids.second]));
     assert.deepEqual(await play([ids.first], 'PlayShuffle'), wire([ids.first, ids.special, ids.second]));
     const shuffled = await play([ids.folder, ids.zulu, ids.first], 'PlayShuffle');

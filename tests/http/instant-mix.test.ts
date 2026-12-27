@@ -269,6 +269,23 @@ test('postgres: genre ID selectors match native LibraryManager and SQLite persis
     ItemValuesMap: probe.maps.map((row) => ({ ItemId: guid(row.ItemId), ItemValueId: guid(row.ItemValueId) })),
   });
   const observations: Array<{ name: unknown; direct: string[]; planned: string[]; lookups: string[] }> = [] as { name: string; direct: string[]; planned: string[]; lookups: string[]; }[];
+  await database.withConnection(async db => {
+    const lookups: string[] = [];
+    await assert.rejects(withMusicGenreSelector(db, {
+      async getMusicGenre(name) {
+        lookups.push(name);
+        if (name === 'Unavailable') throw Error('lookup unavailable');
+        return { Id: id(23) };
+      },
+    }, async append => {
+      await append(['Róck', 'Unavailable']);
+      await append(['Rock', 'New genre', 'UNAVAILABLE']);
+      throw Error('view traversal failed');
+    }, () => assert.fail('an incomplete traversal must never run the random selection')), /view traversal failed/);
+    assert.deepEqual(lookups, ['Róck', 'Unavailable', 'New genre']);
+    assert.deepEqual((await db.client.query(`SELECT relname FROM pg_class WHERE relnamespace = pg_my_temp_schema()
+      AND relname LIKE 'mm_mix_%'`)).rows, []);
+  });
   for (const sample of probe.observations) await t.test(sample.name, async () => {
     const expected = sample.ids.map(idKey).toSorted();
     await database.withConnection(async db => {
@@ -278,7 +295,7 @@ test('postgres: genre ID selectors match native LibraryManager and SQLite persis
       const lookups: string[] = [];
       const planned = await withMusicGenreSelector(db, { getMusicGenre: async name => {
         lookups.push(name); return { Id: name };
-      } }, [sample.genreIds], async genreIdsPlan => (await queryPostgresItemPage(db, query, { ...options, genreIdsPlan }))
+      } }, append => append(sample.genreIds), async genreIdsPlan => (await queryPostgresItemPage(db, query, { ...options, genreIdsPlan }))
         .rows.map(row => idKey(row.Id)).toSorted());
       observations.push({ name: sample.name, direct, planned, lookups });
       assert.deepEqual(direct, expected);

@@ -3,13 +3,15 @@ import { nativeTextBytes, decodeNativeTextBytes } from '../database/native-text.
 import { quoteIdentifier as q } from '../database/model.js';
 import { removeDiacritics } from '../sessions/user-data.js';
 import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
+import { withCleanup } from '../core/operation-failure.js';
 import { nonemptyId } from './records.js';
 import type { PostgresDatabase } from '../database/postgres.js';
 import type { ItemQuerySql } from '../database/postgres-item-query-contracts.js';
 import type { FolderWork } from './postgres-folder-contracts.js';
 
 type MusicGenrePage = readonly (string | null)[];
-type GenreNameSource = Iterable<MusicGenrePage, unknown, unknown> | AsyncIterable<MusicGenrePage, unknown, unknown>;
+export type AppendMusicGenres = (names: MusicGenrePage) => Promise<void>;
+type GenreNameSource = (append: AppendMusicGenres) => Promise<void>;
 type MusicGenreLibrary = { getMusicGenre(name: string): FolderWork<{ Id: string } | null | undefined> };
 type MusicGenreSelection = ItemQuerySql & { readonly emptyMatchesAll: true };
 
@@ -20,8 +22,8 @@ export async function withMusicGenreSelector<Result>(database: PostgresDatabase,
   select: (plan: MusicGenreSelection) => FolderWork<Result>) {
   const name = q('mm_mix_genres_' + randomUUID().replaceAll('-', ''));
   await database.client.query(`CREATE TEMP TABLE ${name} ("Key" bytea PRIMARY KEY, "Name" bytea, "GenreId" bytea)`);
-  try {
-    for await (const names of nameLists) for (let offset = 0; offset < names.length; offset += 128) {
+  const append: AppendMusicGenres = async names => {
+    for (let offset = 0; offset < names.length; offset += 128) {
       const first = new Map<string, string | null>();
       for (const entry of names.slice(offset, offset + 128)) {
         const key = ordinalIgnoreCaseKey(removeDiacritics(entry));
@@ -40,9 +42,12 @@ export async function withMusicGenreSelector<Result>(database: PostgresDatabase,
       if (keys.length) await database.client.query({ text: `UPDATE ${name} selected SET "GenreId" = value."Id"
         FROM unnest($1::bytea[], $2::bytea[]) value("Key", "Id") WHERE selected."Key" = value."Key"`, values: [keys.map(nativeTextBytes), ids.map(nativeTextBytes)] });
     }
+  };
+  return withCleanup(async () => {
+    await nameLists(append);
     return await select(Object.freeze({
       text: `SELECT "GenreId" AS "Id" FROM ${name} WHERE "GenreId" IS NOT NULL`,
       values: Object.freeze([]), emptyMatchesAll: true,
     }));
-  } finally { await database.client.query(`DROP TABLE ${name}`); }
+  }, [() => database.client.query(`DROP TABLE ${name}`)], 'Music genre selection cleanup failed.');
 }

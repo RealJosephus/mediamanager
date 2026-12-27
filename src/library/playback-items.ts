@@ -11,7 +11,7 @@ import { idKey, mapRecord, NAME_TYPES, nonemptyId, repositoryCleanName,
 import { postgresParentalRatingContext } from './parental-rating.js';
 import { postgresFolderMixGenres } from './postgres-mix-sources.js';
 import { yearNameSql } from './postgres-named-items-query.js';
-import { withMusicGenreSelector } from './music-mix-genres.js';
+import { withMusicGenreSelector, type AppendMusicGenres } from './music-mix-genres.js';
 import { failureProperty } from '../core/operation-failure.js';
 import { nativeItemDescriptor, nativeItemTypes } from './native-item-schema.js';
 import type { PostgresDatabase } from '../database/postgres.js';
@@ -28,7 +28,6 @@ type PlaybackPlanning<State extends PlaybackState> = { navigation?: Promise<Stat
 type FolderProjection = NativeItemEntity & { PhysicalLocations?: readonly (string | null)[] | null; PhysicalLocationsList?: readonly (string | null)[] | null };
 type PlayItem = Pick<NativeItemEntity, 'Id' | 'Type'>;
 type QueueEntry = PlayItem & Partial<Pick<NativeItemEntity, 'ParentId' | 'SeriesId'>>;
-type PageWindow = { audioOnly?: boolean; limit?: number; startIndex?: number };
 type RelationScope = { mode: 'direct' | 'recursive'; roots: readonly (string | null | undefined)[]; links?: 'none' | 'all'; includeTopParent?: boolean };
 type ExpansionOptions = {
   collectionRoots: ReadonlyMap<string, readonly string[]>;
@@ -42,7 +41,6 @@ export interface PlaybackQueryLibrary<State extends PlaybackState> {
   load(session: PostgresDatabase, user: PlaybackViewer, options: { includeUserData: false; baseRows: readonly object[] }): Work<State>;
   rootFolderPlan(state: State): Work<ItemQuerySql>;
   filterPlaybackItems<Item extends PlayItem>(session: PostgresDatabase, items: readonly Item[], user: PlaybackViewer): Work<readonly Item[]>;
-  getItemList(query: Readonly<Record<string, unknown>>, options: { user?: PlaybackViewer; checkParentAccess: false }): Work<readonly NativeItemEntity[]>;
   visitItemList(query: Readonly<Record<string, unknown>>, options: { user?: PlaybackViewer; checkParentAccess: false },
     visit: (items: readonly NativeItemEntity[]) => Promise<void>): Work<void>;
   getMusicGenre(name: string | null): Work<NativeItemEntity>;
@@ -406,7 +404,7 @@ export async function queryPostgresRelationalPlayPage<State extends PlaybackStat
   });
 }
 
-function userViewQuery(view: NativeItemEntity, { audioOnly = false, limit, startIndex }: PageWindow = {}) {
+function userViewQuery(view: NativeItemEntity, { audioOnly = false } = {}) {
   // SessionManager resolves the receiver without a standalone user gate;
   // the native view still applies its user-aware selection to every child.
   return {
@@ -422,8 +420,6 @@ function userViewQuery(view: NativeItemEntity, { audioOnly = false, limit, start
     fields: ['SortName'],
     enableimages: false,
     enableuserdata: false,
-    ...(limit === undefined ? {} : { limit }),
-    ...(startIndex === undefined ? {} : { startindex: startIndex }),
   };
 }
 
@@ -476,35 +472,30 @@ function relationalScopeQuery(database: PostgresDatabase, {
   };
 }
 
-async function* mixGenreLists<State extends PlaybackState>(database: PostgresDatabase, library: PlaybackQueryLibrary<State>,
-  item: NativeItemEntity, user: PlaybackViewer, planning: PlaybackPlanning<State>): AsyncGenerator<readonly (string | null)[]> {
+async function mixGenreLists<State extends PlaybackState>(database: PostgresDatabase, library: PlaybackQueryLibrary<State>,
+  item: NativeItemEntity, user: PlaybackViewer, planning: PlaybackPlanning<State>, append: AppendMusicGenres) {
   if (['Playlist', 'MusicAlbum', 'MusicArtist', 'Audio', 'AudioBook'].includes(item.Type)) {
-    yield item.Genres ?? [];
-    return;
+    return append(item.Genres ?? []);
   }
   if (!user) throw failure(item.Type === 'UserView' ? 500 : 400, 'Error processing request.');
   if (item.Type === 'UserView') {
-    let startIndex = 0;
-    while (true) {
-      const children = await library.getItemList(userViewQuery(item, { audioOnly: true, limit: 128, startIndex }),
-        { user, checkParentAccess: false });
-      for (const child of children) {
-        if (!['Audio', 'AudioBook'].includes(child.Type)) throw failure(500, 'Error processing request.');
-        yield child.Genres ?? [];
-      }
-      if (children.length < 128) break;
-      startIndex += children.length;
-    }
+    await library.visitItemList(userViewQuery(item, { audioOnly: true }), { user, checkParentAccess: false },
+      async children => {
+        for (const child of children) {
+          if (!['Audio', 'AudioBook'].includes(child.Type)) throw failure(500, 'Error processing request.');
+          await append(child.Genres ?? []);
+        }
+      });
   } else {
     planning.visibility ??= playbackVisibility(database, library, user, planning);
     const navigation = await playbackNavigation(database, library, user, planning);
     const collectionRoots = navigation.items.filter(folder => folder.Type === 'CollectionFolder')
       .map(folder => ({ Id: folder.Id, ids: resolvedPhysicalFolderIds(folder, navigation) }));
-    yield* postgresFolderMixGenres(database, item, {
+    for await (const genres of postgresFolderMixGenres(database, item, {
       user, visibility: await planning.visibility, collectionRoots, configuration: library.options.configuration,
-    });
+    })) await append(genres);
   }
-  yield item.Genres ?? [];
+  await append(item.Genres ?? []);
 }
 
 async function selectInstantMix<State extends PlaybackState>(database: PostgresDatabase, library: PlaybackQueryLibrary<State>,
@@ -523,7 +514,7 @@ async function selectInstantMix<State extends PlaybackState>(database: PostgresD
 
 export async function queryPostgresInstantMixGenres<State extends PlaybackState>(database: PostgresDatabase, library: PlaybackQueryLibrary<State>,
   genres: readonly (string | null)[], user: PlaybackViewer = null, planning: PlaybackPlanning<State> = {}) {
-  return withPlaybackPlanning(database, planning, () => withMusicGenreSelector(database, library, [genres],
+  return withPlaybackPlanning(database, planning, () => withMusicGenreSelector(database, library, append => append(genres),
     (genreIdsPlan: NonNullable<ItemQueryOptions['genreIdsPlan']>) => selectInstantMix(database, library, user, planning, { genreIdsPlan })));
 }
 
@@ -533,7 +524,7 @@ export async function queryPostgresInstantMix<State extends PlaybackState>(datab
   if (user && !(await library.filterPlaybackItems(database, [item], user)).length) return [];
   if (item.Type === 'MusicGenre') return selectInstantMix(database, library, user, planning, { genreIds: [item.Id] });
   if (!['Playlist', 'MusicAlbum', 'MusicArtist', 'Audio', 'AudioBook'].includes(item.Type) && !item.IsFolder) return [];
-  const mixed = await withMusicGenreSelector(database, library, mixGenreLists(database, library, item, user, planning),
+  const mixed = await withMusicGenreSelector(database, library, append => mixGenreLists(database, library, item, user, planning, append),
     (genreIdsPlan: NonNullable<ItemQueryOptions['genreIdsPlan']>) => selectInstantMix(database, library, user, planning, { genreIdsPlan }));
   return ['Audio', 'AudioBook'].includes(item.Type)
     ? [item, ...mixed.filter(entry => idKey(entry.Id) !== idKey(item.Id))] : mixed;
