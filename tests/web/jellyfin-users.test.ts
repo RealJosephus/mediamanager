@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fixturePackage } from '../plugins/fixture.ts';
 import { administrator } from './fixtures/dashboard/administrator.mts';
+import { installTitleIndex } from './fixtures/dashboard/title-index.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
 
@@ -93,18 +94,8 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   const movieId = media.item.Id;
   const directory = await mkdtemp(path.join(tmpdir(), 'jellyfin-index-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const plugin = await fixturePackage(directory, { id: 'alternate-title-index' });
-  // This alias is deliberately absent from the item's catalog metadata.
-  // The provider knows the ID even after the viewer loses library access.
-  const alias = 'cinnabar' + randomUUID().replaceAll('-', '').slice(0, 8);
-  await writeFile(path.join(plugin, 'index.js'), `export async function activate(context) {
-    await context.register('search', {
-      name: 'Alternate titles',
-      canSearch: query => query.searchTerm === ${JSON.stringify(alias)},
-      *search() { yield { ItemId: ${JSON.stringify(movieId)}, Score: 0.875 }; }
-    });
-  }`);
-  assert.equal((await fixture.application.plugins.install(plugin)).status, 'active');
+  const indexed = await installTitleIndex(fixture);
+  const alias = await indexed(media.name, movieId);
   const homeMovie = (tab: typeof page) => tab.locator('#indexPage .card[data-id="' + movieId + '"]').first();
   const post = (path: RegExp) => page.waitForResponse(response => {
     const url = new URL(response.url());
@@ -319,6 +310,7 @@ test('Jellyfin Web creates a restricted viewer, edits their profile and opens th
   assert.equal(await viewer.locator('#indexPage a[aria-label="' + media.libraryName + '"]').count(), 0);
   const searchAfter = await search('feature', false);
   const aliasAfter = await search(alias, false);
+  await indexed(media.name, movieId);
   check({ created: id, policy: expected, detail, movie: movieId, cacheReadback, remainingViews: remaining.length,
     searchBefore, searchAfter, aliasBefore, aliasAfter });
 });

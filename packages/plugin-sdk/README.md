@@ -185,6 +185,43 @@ between external results and built-in search. It projects the native item and
 hint responses itself. Search providers receive no database handles, session
 tokens, paths, policy records or authority to publish synthetic items.
 
+## Keeping a search index current
+
+Register a `libraryObserver` for catalog changes. A new activation starts with a reset after the plugin is admitted and the library is ready. This example indexes film titles. A search provider can return matching IDs from this map. The server still checks the current user's scope for each result.
+
+```js
+let titles = new Map();
+await context.register('libraryObserver', {
+  async onLibraryChanged(event, { read, signal }) {
+    const types = ['Movie'];
+    if (event.kind === 'reset') {
+      const next = new Map();
+      let afterId;
+      do {
+        const page = await read({ types, afterId, limit: 128 });
+        for (const item of page.items) next.set(item.id, item.name);
+        afterId = page.nextAfterId;
+      } while (afterId);
+      signal.throwIfAborted();
+      titles = next;
+      return;
+    }
+
+    const ids = [...new Set(event.changes.map(change => change.itemId))];
+    const page = await read({ ids, types });
+    signal.throwIfAborted();
+    for (const id of ids) titles.delete(id);
+    for (const item of page.items) titles.set(item.id, item.name);
+  }
+});
+```
+
+The callback runs outside the writing transaction. It receives ordered batches of at most 128 changes. Each change includes its kind (`added`, `updated` or `removed`), compact item ID, parent ID, item type and numeric update reason where available. Treat changes as invalidations. A read returns the current committed records, so an ID can already be gone or have a newer title. Replacing a batch by ID also removes stale entries after a type change.
+
+`read()` uses ascending item IDs and projects only identity, parent, type, name, original title, production year and external IDs. Supply one to 128 IDs for a direct lookup, or use `afterId` and a page size from 1 to 128. Both accept an optional list of item types. Await one page at a time inside the callback. Its signal aborts on return, retirement and shutdown. Reads have server-wide catalog visibility. Never expose the index directly to a user.
+
+Each observer runs independently. Slow observers receive a fresh reset if more than 512 changes accumulate. Reset reasons are `activation`, `overflow` and `failure`. Writes during a rebuild queue for a later batch. A failed incremental update requests a rebuild. If that rebuild fails, the next change triggers another repair. A re-enabled plugin always starts from the catalog again.
+
 ## Similar item providers
 
 Register a `PluginSimilarProvider` from `@mediamanager/plugin-sdk/plugin-context`. A local provider implements `getItems` and returns existing library items identified by `Id`. A remote provider implements `getReferences` and returns external identifiers. Configure its name in the library's similar item providers to enable remote lookup. The server resolves identifiers against the catalog and checks viewer access before returning results.

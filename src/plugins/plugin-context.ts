@@ -27,6 +27,8 @@ export type { PluginItemResolver, PluginResolvedItem, PluginResolverEntry, Plugi
   PluginResolverBatch, PluginResolverContext } from './item-resolver.js';
 export type { PluginAuthenticationProvider, PluginAccountIdentity, PluginPasswordResetAction, PluginPasswordResetProvider } from './account-provider.js';
 export type { PluginPlaybackEvent, PluginPlaybackObserver } from './playback-observer.js';
+export type { PluginLibraryChange, PluginLibraryContext, PluginLibraryItem, PluginLibraryNotification, PluginLibraryObserver,
+  PluginLibraryPage, PluginLibraryQuery } from './library-observer.js';
 
 type PluginAwaitable<T> = T | PromiseLike<T>;
 

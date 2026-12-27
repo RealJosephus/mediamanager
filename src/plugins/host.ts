@@ -24,6 +24,7 @@ import { scopedMemberLinks } from './member-links.js';
 import { activeSegmentServices } from './domain-capabilities.js';
 import { segmentProvider, SegmentProviderRegistry, type SegmentProviderActivation } from './segment-providers.js';
 import { hostedPlaybackObserver, type HostedPlaybackObserver } from './playback-observer.js';
+import { hostedLibraryObserver, type HostedLibraryObserver } from './library-observer.js';
 import { PluginPageRegistry } from './configuration-pages.js';
 import { hostedSimilarProvider } from './similar-provider.js';
 import { hostedSearchProvider, type HostedSearchProvider } from './search-provider.js';
@@ -63,6 +64,7 @@ type PluginExtensionKind = keyof PluginExtensionMap;
 type LiveSharing = NonNullable<OwnedLiveTvStream['sharing']>;
 const kinds: ReadonlySet<unknown> = new Set(Object.keys({
   authentication: true, passwordReset: true, recordingNfo: true, itemResolver: true, playbackObserver: true,
+  libraryObserver: true,
   metadata: true, similar: true, search: true, intro: true, mediaSegment: true, storage: true, task: true, route: true,
   configurationPage: true, context: true, tuner: true, listings: true, channel: true, lyric: true, subtitle: true,
 } satisfies Record<PluginExtensionKind, true>));
@@ -677,6 +679,7 @@ type PluginExtensions = Record<'similar', PluginFields> & {
   recordingNfo: HostedRecordingNfoProvider;
   itemResolver: HostedItemResolver;
   playbackObserver: HostedPlaybackObserver;
+  libraryObserver: HostedLibraryObserver;
   context: PluginMetadataContextProvider;
   metadata: MetadataExtension;
   intro: IntroProvider & PluginFields;
@@ -1094,6 +1097,8 @@ export class PluginHost {
             operation => scope.track(operation))
           : kind==='playbackObserver' ? hostedPlaybackObserver(id, value, scope.controller.signal, scope.admission.isAdmitted,
             operation => scope.track(operation), this.onError)
+          : kind==='libraryObserver' ? hostedLibraryObserver(value, scope.controller.signal, scope.admission.isAdmitted,
+            operation => scope.track(operation))
           : kind==='context' ? scope.metadataContext(value)
           : isExtensionKind(entry,'mediaSegment') ? scope.wrap(segmentProvider(entry.value),kind)
           : scope.wrap(value,kind);

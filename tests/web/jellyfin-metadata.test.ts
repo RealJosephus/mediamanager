@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { administrator } from './fixtures/dashboard/administrator.mts';
 import { installFilmCatalog } from './fixtures/dashboard/film-catalog.mts';
+import { installTitleIndex } from './fixtures/dashboard/title-index.mts';
 import { installCaptionSources } from './fixtures/dashboard/timed-text.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
@@ -94,6 +95,8 @@ test('Jellyfin Web edits a scanned movie and reopens its saved metadata, tags an
   assert.equal(films.length, 2);
   const film = films.find(row => row.Name === 'Web feature');
   assert.ok(film);
+  const indexed = await installTitleIndex(fixture);
+  await indexed(film.Name, film.Id);
   const itemPath = '/Items/' + film.Id;
   const details = page.locator('#itemDetailPage:visible');
   const paint = () => page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
@@ -222,6 +225,9 @@ test('Jellyfin Web edits a scanned movie and reopens its saved metadata, tags an
   await form.locator('.btnCancel').click();
   await form.waitFor({ state: 'hidden' });
   assert.equal(calls.filter(row => row.method === 'POST' && row.path === itemPath).length, 1);
+  step = 'verify the external search index after the edit';
+  await indexed(title, film.Id);
+  await indexed(film.Name, film.Id, false);
   check({ itemId: film.Id, name: title, tag, lock: result.LockData });
 });
 

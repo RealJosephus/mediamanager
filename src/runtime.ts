@@ -21,6 +21,8 @@ import { channelDisabled } from './database/live-tv-channel-preferences.js';
 import { guideChannelId } from './library/live-tv-guide-channel.js';
 import { idKey } from './library/records.js';
 import { observePlayback } from './plugins/playback-observer.js';
+import { observeLibrary } from './plugins/library-observer.js';
+import { catalogReader } from './library/catalog-reader.js';
 import { LiveTvGuideService } from './library/live-tv-guide-service.js';
 import { LiveTvGuideImages } from './library/live-tv-guide-images.js';
 import { LiveTvMediaSources } from './library/live-tv-media-sources.js';
@@ -1012,6 +1014,9 @@ export async function createRuntime(options: RuntimeOptions) {
       get configuration() { return currentConfiguration(); }, expandPath: library.options.expandPath, logger }),
     archives: metadata ? { open: bookArchives.openArchive } : undefined,
     mediaFrames: metadata && probe && applicationPaths.cachePath ? mediaFrames({ playback, probe, getConfiguration: currentConfiguration }) : undefined });
+  const libraryObservers = observeLibrary(library, catalogReader(store), logger.warn);
+  rollback.push(libraryObservers.close);
+  await plugins.bind('libraryObserver', libraryObservers.add);
   application = await createApplication({ ...services, get configuration() { return currentConfiguration(); },
     webClientUrl: environment?.MEDIAMANAGER_WEB_CLIENT_URL, onError });
   rollback.push(async () => { application.beginClose(); await application.drainRequests(); });
@@ -1081,6 +1086,7 @@ export async function createRuntime(options: RuntimeOptions) {
       const fallbackFontsClosing = attempt(() => fallbackFonts.close());
       application.webSockets?.beginClose();
       stopObservingPlayback();
+      libraryObservers.close();
       sessions.beginClose();
       // Stop detached view work before a user lookup can resume into a
       // closed channel provider. Foreground navigation drains with requests.
