@@ -141,7 +141,9 @@ test('Emby guide groups visible XMLTV programs by paged M3U channel and keeps Je
   assert.equal(future.Items[0].ChannelId, first.Channel.Id);
   assert.equal((await search('TvProgram', 'lat', '&IsKids=true')).TotalRecordCount, 1);
   assert.equal((await search('LiveTvProgram', 'lat', '&IsKids=false')).TotalRecordCount, 0);
-  assert.equal((await search('LiveTvProgram', 'lat', '&ExcludeItemTypes=TvProgram')).TotalRecordCount, 0);
+  const explicit = await search('LiveTvProgram,Movie', 'lat', '&ExcludeItemTypes=TvProgram');
+  assert.deepEqual(explicit.Items.map((item: Program) => item.Id), [first.Programs[1].Id]);
+  assert.equal(explicit.TotalRecordCount, 1);
   const stations = await search('TvChannel', 'zin');
   assert.equal(stations.TotalRecordCount, 1);
   assert.equal(stations.Items[0].Id, first.Channel.Id);
@@ -153,6 +155,10 @@ test('Emby guide groups visible XMLTV programs by paged M3U channel and keeps Je
         + '&ExcludeItemTypes=Season,Episode', { emby: false });
       assert.deepEqual(items.Items.map((item: Channel) => item.Id), expected);
       assert.equal(items.TotalRecordCount, expected.length);
+      const filtered = await json('/Users/' + reader.Id + '/Items?Recursive=true&Limit=1&SearchTerm=' + term
+        + '&ExcludeItemTypes=' + type, { emby: false });
+      assert.deepEqual(filtered.Items, []);
+      assert.equal(filtered.TotalRecordCount, 0);
       const hints = await json('/Search/Hints?SearchTerm=' + term + '&IncludeItemTypes=' + type + '&Limit=1', { emby: false });
       assert.deepEqual(hints.SearchHints.map((item: Channel) => item.Id), expected);
       assert.equal(hints.TotalRecordCount, expected.length);

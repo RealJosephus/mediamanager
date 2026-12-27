@@ -3640,8 +3640,10 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     // repository fallback when no provider returned matches.
     const excludedSearchRoots = homeSection ? this.#excludedSearchRoots(navigation, user, homeSection)
       : clrTrim(query.searchterm ?? '') ? this.#excludedSearchRoots(navigation, user) : undefined;
+    // Both SqlSearchProvider and the repository use exclusions only when
+    // there is no include list. Use the same rule to scope the TV view.
     const searchTv: ItemQueryOptions['liveTvSelection'] = !fromUserViewChildren && clrTrim(query.searchterm ?? '')
-      && ['livetvprogram', 'livetvchannel'].some(type => !excludedTypes.has(type) && (!groupTypes.length || groupTypes.includes(type)))
+      && ['livetvprogram', 'livetvchannel'].some(type => groupTypes.length ? groupTypes.includes(type) : !excludedTypes.has(type))
       ? { schema: db.controlSchema, key: 'TvItem', searchView: user ? null : undefined } : undefined;
     const searchVisibility = (source: LibraryItemVisibility | undefined) => source?.topParentIds && searchTv?.searchView
       ? { ...source, topParentIds: [...source.topParentIds, searchTv.searchView] } : source;
