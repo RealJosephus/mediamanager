@@ -150,6 +150,74 @@ test('a disconnect during route resolution drains the request without acquiring 
   } finally { release.resolve(); socket.destroy(); await handling; }
 });
 
+for (const stage of ['authentication', 'user', 'similar', 'detail', 'provider failure']) {
+  test(`item navigation disconnect during ${stage} preserves cancellation ownership`, { timeout: 15000 }, async t => {
+    const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<IncomingMessage>();
+    const id = 'f9b10000000000000000000000000001';
+    const errors: unknown[] = [], calls: string[] = [];
+    const providerFailure = new DOMException('The provider aborted its own operation.', 'AbortError');
+    let sourceSignal: AbortSignal | undefined;
+    async function pause(name: string) {
+      calls.push(name);
+      if (stage === name) { entered.resolve(); await release.promise; }
+    }
+    const application = await createTestApplication({
+      configuration: { UICulture: 'en-US', IsStartupWizardCompleted: true },
+      authentication: { authorize() {}, async authenticate() {
+        await pause('authentication');
+        return { IsAuthenticated: true, IsAdministrator: true, UserId: id };
+      } },
+      users: { async getUser() { await pause('user'); return { Id: id }; } },
+      library: {
+        async querySimilarItems(_input: unknown, { signal }: { signal: AbortSignal }) {
+          sourceSignal = signal;
+          await pause(stage === 'provider failure' ? stage : 'similar');
+          if (stage === 'provider failure') throw providerFailure;
+          signal.throwIfAborted();
+          return { Items: [], TotalRecordCount: 0 };
+        },
+        async getItemRecord() {
+          await pause('detail');
+          return { Id: id, Type: 'Movie' };
+        },
+        async getItem() { calls.push('projection'); return { Id: id }; },
+      },
+      onError: error => errors.push(error),
+    });
+    t.after(async () => {
+      release.resolve();
+      application.beginClose();
+      application.server.closeAllConnections();
+      await application.drainRequests();
+      if (application.server.listening) await new Promise<void>(resolve => application.server.close(() => resolve()));
+    });
+    application.server.once('request', (request, response) => response.once('close', () => closed.resolve(request)));
+    application.server.listen(0, '127.0.0.1');
+    await once(application.server, 'listening', { signal: t.signal });
+    const navigation = new AbortController();
+    const path = `/Items/${id}${stage === 'detail' ? '' : '/Similar'}`;
+    const pending = assert.rejects(fetch(`http://127.0.0.1:${listeningPort(application.server)}${path}`, {
+      signal: AbortSignal.any([navigation.signal, t.signal]),
+    }), { name: 'AbortError' });
+    await entered.promise;
+    navigation.abort();
+    await pending;
+    const request = await closed.promise;
+    release.resolve();
+    await application.drainRequests();
+    assert.equal(request.listenerCount('aborted'), 0);
+    if (stage === 'authentication') assert.deepEqual(calls, ['authentication']);
+    else if (stage === 'user') assert.deepEqual(calls, ['authentication', 'user']);
+    else {
+      assert.deepEqual(calls, ['authentication', 'user', stage]);
+      if (stage !== 'detail') assert.equal(sourceSignal?.aborted, true);
+    }
+    assert.equal(errors.length, stage === 'provider failure' ? 1 : 0);
+    if (stage === 'provider failure') assert.equal(errors[0], providerFailure);
+  });
+}
+
 for (const outcome of ['finish', 'disconnect', 'shutdown timeout']) test(`request drain honours ${outcome} under backpressure`, {
   timeout: 10000,
 }, async t => {

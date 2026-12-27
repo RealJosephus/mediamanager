@@ -802,17 +802,12 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       excludeArtistIds: commaGuids(context, 'excludeArtistIds'),
       limit: integer(context, 'limit'),
     };
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    context.request.once('aborted', abort);
-    context.signal?.addEventListener('abort', abort, {once:true});
     try {
-      if (context.request.aborted || context.signal?.aborted) abort();
-      controller.signal.throwIfAborted();
+      context.signal.throwIfAborted();
       const user = await optionalRequestUser(context);
-      controller.signal.throwIfAborted();
+      context.signal.throwIfAborted();
       const result = await library.querySimilarItems(input, { user, ...(context.embyClient && { embyClient: true }),
-        signal: controller.signal,
+        signal: context.signal,
         beforeProjection: () => requireSupportedDtoFields(input) });
       if (!context.embyClient || !result || typeof result !== 'object' || !('Items' in result)) return result;
       return embyLibraryPage({ Items: result.Items, TotalRecordCount: boolean(context, 'enableTotalRecordCount', true)
@@ -820,8 +815,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     } catch (error) {
       if (failureProperty(error, 'showsNotFound')) return new HttpResult(404);
       throw error;
-    } finally { context.request.removeListener('aborted', abort); context.signal?.removeEventListener('abort', abort); }
-  });
+    }
+  }, { abortOnDisconnect: true });
   const instantMix = async (context: UserContext, { genreName, queryId = false, playlistOnly = false }:
     { genreName?: string; queryId?: boolean; playlistOnly?: boolean } = {}) => {
     if (queryId && query(context, 'id') === '') throw new BindingError('id', "The value '' is invalid.");
@@ -1059,29 +1054,22 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       }
       const itemId = guid(context, 'itemId'), user = await requestUser(context, { required: false });
       if (!user) throw httpError(400, 'Error processing request.');
-        if (/^0{32}$/.test(itemId ?? '')) return await library.getRoot({ user });
-        const cancelled = new AbortController();
-        const abort = () => cancelled.abort();
-        context.request.once('aborted', abort);
-        context.request.socket.once('close', abort);
-        context.signal?.addEventListener('abort', abort, { once: true });
-        try {
-          if (context.request.aborted || context.request.socket.destroyed || context.signal?.aborted) abort();
-          const item = await library.getItemRecord(itemId, { user, ...(context.embyClient ? { embyClient: true } : {}) });
-          await refreshItemDetail(item, { metadata, signal: cancelled.signal, clock: library.clock, onError });
-          const dto = await library.getItem(itemId, { user, ...(context.embyClient ? { embyClient: true } : {}) });
-          if (context.embyClient && context.auth.IsAdministrator && services.liveTvManagement && itemId &&
-            failureProperty(dto, 'Type') === 'TvChannel' &&
-            commaStringValues(context.query, 'Fields').some(field => field.toLowerCase() === 'channelmappinginfo')) {
-            const { providerIds: _providers, ...assignment } = await services.liveTvManagement.detail(itemId, cancelled.signal);
-            if (dto && typeof dto === 'object') Object.assign(dto, assignment);
-          }
-          return context.embyClient ? await embyItemDetail(dto, services.mediaSegments, user, cancelled.signal) : dto;
-        } finally {
-          context.request.removeListener('aborted', abort);
-          context.request.socket.removeListener('close', abort);
-          context.signal?.removeEventListener('abort', abort);
-        }
+      const { signal } = context;
+      signal.throwIfAborted();
+      if (/^0{32}$/.test(itemId ?? '')) return await library.getRoot({ user });
+      const item = await library.getItemRecord(itemId, { user, ...(context.embyClient ? { embyClient: true } : {}) });
+      signal.throwIfAborted();
+      await refreshItemDetail(item, { metadata, signal, clock: library.clock, onError });
+      signal.throwIfAborted();
+      const dto = await library.getItem(itemId, { user, ...(context.embyClient ? { embyClient: true } : {}) });
+      signal.throwIfAborted();
+      if (context.embyClient && context.auth.IsAdministrator && services.liveTvManagement && itemId &&
+        failureProperty(dto, 'Type') === 'TvChannel' &&
+        commaStringValues(context.query, 'Fields').some(field => field.toLowerCase() === 'channelmappinginfo')) {
+        const { providerIds: _providers, ...assignment } = await services.liveTvManagement.detail(itemId, signal);
+        if (dto && typeof dto === 'object') Object.assign(dto, assignment);
+      }
+      return context.embyClient ? await embyItemDetail(dto, services.mediaSegments, user, signal) : dto;
     } catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
   }, { abortOnDisconnect: true });
   add('GET', ['/Items/{itemId}/Intros', '/Users/{userId}/Items/{itemId}/Intros'], async context => {

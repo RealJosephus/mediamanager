@@ -8,7 +8,7 @@ import type { UserSnapshot } from '../../src/users/user-contracts.js';
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { EventEmitter } from 'node:events';
+import { getEventListeners } from 'node:events';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { inspect } from 'node:util';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
@@ -952,7 +952,7 @@ test('Shows API oracle binds designated sources, real DLL execution, inputs and 
   assert.ok(nativeResult('isMissing false uses location rather than the repository virtual flag').items.includes('flagOnly'));
 });
 
-test('Similar route observes aborts during optional user lookup and always removes its listener', async t => {
+test('Similar route propagates the request cancellation reason before and during optional user lookup', async t => {
   let managerCalls = 0, providerCalls = 0, userCalls = 0;
   let enteredLookup: () => void, releaseLookup: () => void;
   const lookupEntered = new Promise<void>(resolve => { enteredLookup = resolve; });
@@ -977,36 +977,31 @@ test('Similar route observes aborts during optional user lookup and always remov
     }
   }, testDouble<Parameters<typeof registerDomainRoutes>[1]>({ configuration: {}, users, library }));
   assert.ok(handleSimilar);
-  const request: EventEmitter & { aborted?: boolean } = new EventEmitter();
-  request.aborted = false;
+  const cancellation = new AbortController();
   const context = testDouble<RouteContext>({
-    query: new URLSearchParams(), params: { itemId: ids.series }, request: testDouble<RouteContext['request']>(request),
+    query: new URLSearchParams(), params: { itemId: ids.series }, signal: cancellation.signal,
     auth: testDouble<RouteContext['auth']>({ UserId: ids.series, IsAdministrator: false }),
   });
   const pending = Promise.resolve(handleSimilar(context));
   await lookupEntered;
-  const cancellation = new AbortController(); cancellation.abort();
   const cancelled = (error: unknown) => {
-    assert.deepEqual(failureValue(error), failureValue(cancellation.signal.reason));
+    assert.equal(error, cancellation.signal.reason);
     t.diagnostic('actual Similar route cancellation ' + inspect(error, { depth: null }));
     return true;
   };
-  request.aborted = true;
-  request.emit('aborted');
+  cancellation.abort();
   releaseLookup!();
   await assert.rejects(pending, cancelled);
   assert.equal(managerCalls, 0);
   assert.equal(providerCalls, 0);
-  assert.equal(request.listenerCount('aborted'), 0);
+  assert.equal(getEventListeners(cancellation.signal, 'abort').length, 0);
 
-  const alreadyAborted: EventEmitter & { aborted?: boolean } = new EventEmitter();
-  alreadyAborted.aborted = true;
   const beforeUserCalls = userCalls;
-  await assert.rejects(Promise.resolve(handleSimilar({ ...context, request: testDouble<RouteContext['request']>(alreadyAborted) })), cancelled);
+  await assert.rejects(Promise.resolve(handleSimilar(context)), cancelled);
   assert.equal(userCalls, beforeUserCalls);
   assert.equal(managerCalls, 0);
   assert.equal(providerCalls, 0);
-  assert.equal(alreadyAborted.listenerCount('aborted'), 0);
+  assert.equal(getEventListeners(cancellation.signal, 'abort').length, 0);
 });
 
 test('PostgreSQL: Shows Upcoming, NextUp, Episodes, Seasons and Similar preserve native selection, paging, DTO and HTTP boundaries', {

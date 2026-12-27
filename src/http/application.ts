@@ -346,9 +346,11 @@ export async function createApplication(services?: ApplicationServices) {
       writeHead(status: unknown, headers: Readonly<Record<string, string>>): unknown;
     } = response;
     const bytes: { byteLength(body: unknown): number } = Buffer;
+    const requestAborted = () => disconnect?.abort();
     const responseComplete = () => {
       response.off('finish', responseComplete);
       response.off('close', responseComplete);
+      if (disconnect) request.off('aborted', requestAborted);
       pendingResponses.delete(response);
       if (!pendingResponses.size) clearTimeout(transportDeadline);
       if (!response.writableFinished) disconnect?.abort();
@@ -554,8 +556,11 @@ export async function createApplication(services?: ApplicationServices) {
         phase = 'action';
         let signal = shutdown.signal;
         if (route.abortOnDisconnect) {
+          // Keep the original reason through every layer. A request can be
+          // aborted before admission, or finish reading before its peer leaves.
           disconnect = new AbortController();
-          if (response.destroyed && !response.writableFinished) disconnect.abort();
+          if (request.aborted || ((response.destroyed || response.closed || request.socket.destroyed) && !response.writableFinished)) disconnect.abort();
+          else if (!response.writableFinished) request.once('aborted', requestAborted);
           signal = AbortSignal.any([signal, disconnect.signal]);
         }
         const result = await route.run({ request, requestInfo, url, query: url.searchParams, queryInput, params, auth, embyPath, embyClient, remoteEndPoint, body, signal });
