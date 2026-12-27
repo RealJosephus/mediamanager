@@ -63,6 +63,8 @@ interface PlaylistLibrary<State extends PlaylistState<State>> {
     channelAccess?: ChannelReadAccess;
   }): Work<State>;
   getItemList(query: PlaylistQuery, options: { user: PlaylistUser }): Work<readonly DtoItem[]>;
+  visitItemList(query: PlaylistQuery, options: { user: PlaylistUser },
+    visit: (items: readonly DtoItem[]) => Promise<void>): Work<void>;
   isItemVisible(item: DtoItem, user: PlaylistUser, state: State, options?: {
     skipRelatedNameCheck?: boolean;
     playlistVisibilityChecked?: boolean;
@@ -310,14 +312,16 @@ export class PlaylistService<State extends PlaylistState<State>> {
         return;
       } else if (knownNonPlayableTypes.has(item.Type)) return;
       else unsupported(`Playlist expansion for ${item.NativeType ?? item.Type} is not implemented.`);
-      for(let start=0;;){const page=await this.library.getItemList({...query,StartIndex:start,Limit:128},{user});
-      for (const child of page) {
-        if (directlyPlayableTypes.has(child.Type)) await add(child);
-        else if (!knownNonPlayableTypes.has(child.Type)) {
-          unsupported(`Playlist expansion for ${child.NativeType ?? child.Type} is not implemented.`);
+      // One ordered selection per input occurrence. Capture its children
+      // while their page owns the linked records, even across a rescan.
+      await this.library.visitItemList(query, { user }, async page => {
+        for (const child of page) {
+          if (directlyPlayableTypes.has(child.Type)) await add(child);
+          else if (!knownNonPlayableTypes.has(child.Type)) {
+            unsupported(`Playlist expansion for ${child.NativeType ?? child.Type} is not implemented.`);
+          }
         }
-      }
-      if(page.length<128)break;start+=page.length;}
+      });
       }finally{await localState.dispose({session:db});}
     });
     finishing=true;return await writer.finish();}catch(error){const errors=[error];

@@ -73,6 +73,20 @@ async function fixture(dialect: string, run: (arg: { database: PostgresDatabase;
   }
 }
 
+async function seedMusicFolder(database: PostgresDatabase, library: LibraryService) {
+  const roots = await database.rows('BaseItems');
+  const aggregate = roots.find(item => item.Type.endsWith('.AggregateFolder'));
+  const userRoot = await withFixtureState(library, database, state => {
+    const item = state.items.find(entry => entry.Type === 'UserRootFolder');
+    return { Id: item!.Id, Path: item!.Path };
+  });
+  await database.insert('BaseItems', { ...row(91, 'UserRootFolder', { IsFolder: true, Path: userRoot.Path }), Id: userRoot.Id });
+  await database.insert('BaseItems', row(4, 'Folder', { ParentId: aggregate!.Id, TopParentId: id(4), Path: 'Z:\\Music' }));
+  await database.insert('BaseItems', row(7, 'CollectionFolder', { ParentId: userRoot.Id, IsFolder: true,
+    Path: path.join(library.options.programDataPath!, 'root', 'default', 'Music'),
+    Data: JSON.stringify({ CollectionType: 'music', PhysicalFolderIds: [id(4)], PhysicalLocationsList: ['Z:\\Music'] }) }));
+}
+
 for (const dialect of ['postgres']) {
   const options = { skip: dialect === 'postgres' && !process.env.MEDIAMANAGER_TEST_POSTGRES };
   test(`${dialect}: playlist expansion matches native query arguments and duplicate order`, options, async () => fixture(dialect, async ({ database, library, playlists }) => {
@@ -80,15 +94,17 @@ for (const dialect of ['postgres']) {
       await database.insert('BaseItems', row(index, type));
     }
     const queries: Array<{ ParentId: string; Recursive: unknown; IsFolder: null | boolean; EnableTotalRecordCount: unknown; IncludeItemTypes: unknown; MediaTypes: unknown; ArtistIds: unknown; GenreIds: unknown; OrderBy: unknown }> = [];
-    library.getItemList = async (query: Readonly<Record<string, unknown>> | URLSearchParams | undefined) => {
+    library.visitItemList = async (query, _options, visit) => {
+      assert.equal(Object.hasOwn(query, 'StartIndex'), false);
+      assert.equal(Object.hasOwn(query, 'Limit'), false);
       queries.push({ ParentId: fixtureValue(query, "ParentId") ? idKey(fixtureValue(query, "ParentId")) : '0'.repeat(32), Recursive: fixtureValue(query, "Recursive"),
         IsFolder: parseQuery(query).isfolder ?? null, EnableTotalRecordCount: (fixtureValue(query, "EnableTotalRecordCount") as boolean | null | undefined) ?? true,
         IncludeItemTypes: fixtureValue(query, "IncludeItemTypes") ?? [], MediaTypes: fixtureValue(query, "MediaTypes") ?? [],
         ArtistIds: ((fixtureValue(query, "ArtistIds") as unknown[] | null | undefined) ?? []).map(idKey), GenreIds: ((fixtureValue(query, "GenreIds") as unknown[] | null | undefined) ?? []).map(idKey),
         OrderBy: ((fixtureValue(query, "SortBy") as Array<unknown> | null | undefined) ?? []).map((Key: unknown, index: unknown) => ({ Key, Direction: (fixtureValue(query!, "SortOrder") as Record<string, unknown>)[(index as string)] })) });
-      return withFixtureState(library, database, state => state.items
+      return withFixtureState(library, database, state => visit(state.items
         .filter(item => [idKey(id(2)), idKey(id(1)), idKey(id(3))].includes(idKey(item.Id)))
-        .sort((left, right) => [2, 1, 3].indexOf(Number(left.Id.slice(-12))) - [2, 1, 3].indexOf(Number(right.Id.slice(-12)))));
+        .sort((left, right) => [2, 1, 3].indexOf(Number(left.Id.slice(-12))) - [2, 1, 3].indexOf(Number(right.Id.slice(-12))))));
     };
     const created = await playlists.create({ name: 'Native expansion', user: testDouble<NonNullable<import('../../src/library/dto-contracts.js').DtoUser>>(owner), ids: [1, 3, 4, 5, 6, 1].map(id) });
     assert.deepEqual((await playlists.get(created.Id, { user: testDouble<NonNullable<import('../../src/library/dto-contracts.js').DtoUser>>(owner) })).ItemIds, native.results);
@@ -100,17 +116,7 @@ for (const dialect of ['postgres']) {
   }));
 
   test(`${dialect}: recursive playlists use persisted ancestors, artist roles, genre links and visible leaves`, options, async () => fixture(dialect, async ({ database, library, playlists }) => {
-    const roots = await database.rows('BaseItems');
-    const aggregate = roots.find((item) => item.Type.endsWith('.AggregateFolder'));
-    const userRoot = await withFixtureState(library, database, (state) => {
-      const item = (fixtureValue(state, "items")).find((item) => item.Type === 'UserRootFolder');
-      return { Id: item!.Id, Path: item!.Path };
-    });
-    await database.insert('BaseItems', { ...row(91, 'UserRootFolder', { IsFolder: true, Path: userRoot.Path }), Id: userRoot.Id });
-    await database.insert('BaseItems', row(4, 'Folder', { ParentId: aggregate!.Id, TopParentId: id(4), Path: 'Z:\\Music' }));
-    await database.insert('BaseItems', row(7, 'CollectionFolder', { ParentId: userRoot.Id, IsFolder: true,
-      Path: path.join(library.options.programDataPath!, 'root', 'default', 'Music'),
-      Data: JSON.stringify({ CollectionType: 'music', PhysicalFolderIds: [id(4)], PhysicalLocationsList: ['Z:\\Music'] }) }));
+    await seedMusicFolder(database, library);
     for (const [index, type, values] of [
       [1, 'Audio.Audio', { Album: 'Beta', Artists: 'Artist', AlbumArtists: 'Artist', SortName: 'b' }],
       [2, 'Audio.Audio', { Album: 'Alpha', Artists: 'Artist', AlbumArtists: 'Artist', SortName: 'a' }],
@@ -138,11 +144,62 @@ for (const dialect of ['postgres']) {
       'A recursive linked descendant query deduplicates the source playlist before the destination appends it.');
     assert.equal((await database.rows('BaseItems', { where: { Id: nativeGuid(created.Id) } }))[0].MediaType, 'Audio');
     const snapshot = await database.rows('LinkedChildren', { where: { ParentId: nativeGuid(created.Id) } });
-    const original = library.getItemList.bind(library);
-    library.getItemList = async (query: { GenreIds: unknown }) => { if (query.GenreIds) throw new Error('injected expansion failure'); return original(query); };
+    const original = library.visitItemList.bind(library);
+    library.visitItemList = async (query, context, visit) => {
+      if (Object.hasOwn(query, 'GenreIds')) throw new Error('injected expansion failure');
+      return original(query, context, visit);
+    };
     await assert.rejects(playlists.update(created.Id, { user: testDouble<NonNullable<import('../../src/library/dto-contracts.js').DtoUser>>(account), ids: [id(5), id(6)] }), /injected expansion failure/);
     assert.deepEqual(await database.rows('LinkedChildren', { where: { ParentId: nativeGuid(created.Id) } }), snapshot);
   }));
+
+  test('folder expansion holds one ordered selection and discards a failed later page', options, async () => fixture(dialect,
+    async ({ database, library, playlists }) => {
+      await seedMusicFolder(database, library);
+      const user = testDouble<NonNullable<import('../../src/library/dto-contracts.js').DtoUser>>(owner);
+      const tracks = Array.from({ length: 259 }, (_, index) => row(1000 + index, 'Audio.Audio',
+        { ParentId: id(4), TopParentId: id(4) }));
+      await database.insertBatch('BaseItems', tracks);
+      await database.insertBatch('AncestorIds', tracks.map(item => ({ ItemId: item.Id, ParentItemId: id(4) })));
+      const initial = await library.getItemList({ ParentId: id(4), Recursive: true, Filters: ['IsNotFolder'],
+        MediaTypes: ['Audio', 'Video'], EnableTotalRecordCount: false }, { user });
+      assert.equal(initial.length, tracks.length);
+      const expected = initial.map(item => idKey(item.Id));
+      const original = library.visitItemList.bind(library);
+      const sizes: number[] = [];
+      let failedPage = false, calls = 0;
+      library.visitItemList = async (query, context, visit) => {
+        ++calls;
+        return original(query, context, async items => {
+          sizes.push(items.length);
+          await visit(items);
+          if (calls === 1 && sizes.length === 1) {
+            const added = row(999, 'Audio.Audio', { ParentId: id(4), TopParentId: id(4), SortName: '000' });
+            await database.insert('BaseItems', added);
+            await database.insert('AncestorIds', { ItemId: added.Id, ParentItemId: id(4) });
+          }
+          if (failedPage && sizes.length === 2) throw Error('failed second page');
+        });
+      };
+      const created = await playlists.create({ name: 'Paged', user, ids: [id(4)], mediaType: 'Audio' });
+      assert.deepEqual(sizes, [128, 128, 3]);
+      assert.equal(calls, 1);
+      assert.deepEqual((await playlists.get(created.Id, { user })).ItemIds, expected);
+      const [stored] = await database.rows('BaseItems', { where: { Id: nativeGuid(created.Id) } });
+      const file = path.join(stored.Path as string, 'playlist.xml');
+      const xml = await readFile(file);
+      sizes.length = 0;
+      failedPage = true;
+      await assert.rejects(playlists.update(created.Id, { user, ids: [id(4)] }), /failed second page/);
+      assert.deepEqual(sizes, [128, 128]);
+      assert.deepEqual((await playlists.get(created.Id, { user })).ItemIds, expected);
+      assert.deepEqual(await readFile(file), xml);
+      library.visitItemList = original;
+      await playlists.update(created.Id, { user, ids: [id(4)] });
+      const after = (await playlists.get(created.Id, { user })).ItemIds;
+      assert.equal(after.length, tracks.length + 1);
+      assert.deepEqual(new Set(after), new Set([idKey(id(999)), ...expected]));
+    }));
 
   test(`${dialect}: user deletion ranks shares stably, preserves private sources and keeps public unshared playlists`, options, async () => fixture(dialect, async ({ database, playlists }) => {
     await database.insert('BaseItems', row(1, 'Audio.Audio'));
