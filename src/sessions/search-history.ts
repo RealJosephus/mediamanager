@@ -1,7 +1,7 @@
 import { nativeGuid, domainError } from '../users/native.js';
 import { isNotFound } from './user-data-contracts.js';
 import type { PostgresTableReader } from '../database/query-contracts.js';
-import type { DisplayPreferenceTables } from '../users/user-contracts.js';
+import type { DisplayPreferenceTables, UserSnapshot } from '../users/user-contracts.js';
 
 export const searchHistoryClient = 'emby-search-history';
 export const searchHistoryKey = 'DateLastSearched';
@@ -34,7 +34,7 @@ interface SearchHistoryDeleteDatabase {
 
 interface ClearSearchOptions<Database> {
   store: { transaction(operation: (database: Database) => Promise<void>): Promise<unknown> };
-  users: { loadUser(database: Database, userId: string): Promise<unknown> };
+  users: { loadUser(database: Database, userId: string): Promise<UserSnapshot | null> };
 }
 
 export async function markSearchedItems<User extends object, Item extends { Id: string }, Database extends SearchHistoryWriteDatabase>(
@@ -60,10 +60,12 @@ export async function markSearchedItems<User extends object, Item extends { Id: 
 }
 
 export async function clearSearchHistory<Database extends SearchHistoryDeleteDatabase>(
-  { store, users }: ClearSearchOptions<Database>, userId: string) {
+  { store, users }: ClearSearchOptions<Database>, userId: string, verify?: (owner: UserSnapshot | null) => Promise<void>) {
   const UserId = nativeGuid(userId);
   await store.transaction(async database => {
-    if (!await users.loadUser(database, UserId)) throw domainError(500, 'Object reference not set to an instance of an object.');
+    const owner = await users.loadUser(database, UserId);
+    await verify?.(owner);
+    if (!owner) throw domainError(500, 'Object reference not set to an instance of an object.');
     await database.deleteWhere('CustomItemDisplayPreferences', { UserId, Client: searchHistoryClient, Key: searchHistoryKey });
   });
 }

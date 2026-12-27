@@ -57,7 +57,6 @@ import { HttpMetrics } from './metrics.js';
 import { apiDocument, apiReference } from './api-docs.js';
 import { failureProperty } from '../core/operation-failure.js';
 import type { IncomingMessage, OutgoingHttpHeader, OutgoingHttpHeaders, ServerResponse } from 'node:http';
-import type { AuthorizationInfo } from '../core/authorization.js';
 import type { Localization } from '../core/i18n.js';
 import type { EncodingPaths } from '../core/encoding-paths.js';
 import type { ServerConfigurationValues } from '../core/server-configuration-store.js';
@@ -66,7 +65,7 @@ import type { NetworkConfiguration, NetworkService } from '../network/network-se
 import { isAuthorizationPolicy } from '../users/authentication-service.js';
 import { pluginRouteInput } from '../plugins/extension-inputs.js';
 import type { PluginRouteContext } from '../plugins/extension-contracts.js';
-import type { RouteAuthentication, RouteBodyBinder, RouteContext, RouteHandler, RouteOptions, RouteParameters,
+import type { ApplicationAuthentication, RouteAuthentication, RouteBodyBinder, RouteContext, RouteHandler, RouteOptions, RouteParameters,
   RoutePolicy, RoutePolicyContext, RoutePublicContext, RouteRegistrar } from './route-contracts.js';
 
 type ApplicationRequestServices = DomainRouteServices & Parameters<typeof registerClientNetworkRoutes>[1]
@@ -112,12 +111,6 @@ type ApplicationRequestServices = DomainRouteServices & Parameters<typeof regist
   & Parameters<typeof registerItemDeletionRoutes>[1]
   & Parameters<typeof registerMetadataEditorRoutes>[1];
 
-interface ApplicationAuthentication {
-  read(request: IncomingMessage): AuthorizationInfo;
-  authenticate(request: IncomingMessage, options?: { skipDeviceUpdate?: boolean }): RouteAuthentication | PromiseLike<RouteAuthentication>;
-  authorize(auth: RouteAuthentication, options: { policy: RoutePolicy; remoteEndPoint: string | null; startupWizardCompleted: boolean }): unknown;
-  isLocalNetwork(address: string | null): boolean;
-}
 export interface RouteExtension {
   method: string;
   path: string;

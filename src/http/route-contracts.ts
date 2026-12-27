@@ -47,6 +47,12 @@ export interface RouteContext<Body = unknown, QueryInput = unknown, Parameters e
 }
 
 export type RoutePolicy = string | readonly string[];
+export interface ApplicationAuthentication {
+  read(request: IncomingMessage): AuthorizationInfo;
+  authenticate(request: IncomingMessage, options?: { skipDeviceUpdate?: boolean }): RouteAuthentication | PromiseLike<RouteAuthentication>;
+  authorize(auth: RouteAuthentication, options: { policy: RoutePolicy; remoteEndPoint: string | null; startupWizardCompleted: boolean }): unknown;
+  isLocalNetwork(address: string | null): boolean;
+}
 export interface RouteBindingContext { embyClient: boolean; form?: boolean }
 export type RouteBodyBinder<Body> = (body: LosslessJsonValue, source: string, context: RouteBindingContext) => Body;
 export type RouteQueryBinder<QueryInput, Parameters extends RouteParameters = RouteParameters> = (query: URLSearchParams, params: Parameters) => QueryInput;

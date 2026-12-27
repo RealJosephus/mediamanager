@@ -80,7 +80,10 @@ async function setupSearchHistoryScenario(t: import('node:test').TestContext, sc
   const sourceToken = (await runtime!.authentication.login({ Username: source.Name, Pw: sourcePassword }, {
     Client: 'Emby Web', Device: 'Controlled browser', DeviceId: 'history-reader', Version: '1.0',
   })).AccessToken;
-  const request = async (route: string, { method = 'GET', body, token = sourceToken, jellyfin = false }: { method?: string; body?: { ToUserIds?: string[]; CopyOptions?: string[];  Ids?: unknown;  WasSearched?: string | boolean; }; token?: string; jellyfin?: boolean } = {}) => {
+  const request = async (route: string, { method = 'GET', body, token = sourceToken, jellyfin = false, ifMatch }: {
+    method?: string; body?: { ToUserIds?: string[]; CopyOptions?: string[]; Ids?: unknown; WasSearched?: string | boolean };
+    token?: string; jellyfin?: boolean; ifMatch?: string;
+  } = {}) => {
     const url = new URL(`http://127.0.0.1:${runtime!.networkHost.listeners.find((listener) => listener.scheme === 'http')!.port}/media/emby${route}`);
     if (body !== undefined) url.searchParams.set('reqformat', 'json');
     const started = performance.now(), observation = { kind: 'http', generation, route: url.pathname + url.search, method, body, client: jellyfin ? 'Jellyfin Web' : 'Emby Web' };
@@ -88,12 +91,13 @@ async function setupSearchHistoryScenario(t: import('node:test').TestContext, sc
     try {
       const response = await fetch(url, {
         signal: t.signal,
-        method, headers: { Accept: 'application/json', 'Content-Type': 'text/plain',
+        method, headers: { Accept: 'application/json', 'Content-Type': 'text/plain', ...(ifMatch && { 'If-Match': ifMatch }),
           Authorization: `${jellyfin ? 'MediaBrowser Client="Jellyfin Web"' : 'Emby Client="Emby Web"'}, Token="${token ?? ''}"` },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
       const bytes = Buffer.from(await response.arrayBuffer()), text = new TextDecoder().decode(bytes), type = response.headers.get('content-type');
-      const result = { status: response.status, type, text, body: type?.includes('json') && text ? JSON.parse(text) : undefined };
+      const result = { status: response.status, etag: response.headers.get('etag'), type, text,
+        body: type?.includes('json') && text ? JSON.parse(text) : undefined };
       journal.record({ ...observation, phase: 'settled', durationMs: performance.now() - started, ...result,
         bytes: bytes.toString('base64'), sha256: createHash('sha256').update(bytes).digest('hex') });
       return result;
@@ -265,6 +269,72 @@ test('Emby search history uses the current user and SQL filters, survives copyin
   assert.deepEqual(await runtime!.userData.get(source.Id, ids.a), playback);
   assert.equal((await historyRows(target.Id)).length, 4);
   assert.equal((await database.rows('CustomItemDisplayPreferences', { where: { UserId: sourceId, Client: 'another-client' } }))[0].Value, 'untouched');
+});
+
+test('conditional history clear rechecks the reviewed account and caller grant inside the writer', {
+  skip: !postgresTestConnectionString, timeout: 90000,
+}, async t => {
+  const { runtime, source, target, ids, adminToken, sourceToken, mark, clear, request, historyRows, playback } =
+    await setupSearchHistoryScenario(t, 'order');
+  assert.ok(runtime);
+  const review = async (token = sourceToken) => {
+    const response = await request('/Users/' + source.Id, { token, jellyfin: true });
+    assert.equal(response.status, 200);
+    assert.ok(response.etag);
+    return response.etag;
+  };
+  const reset = (ifMatch: string, token = sourceToken, userId = source.Id) =>
+    request('/Users/' + userId + '/RecentlySearched/Delete', { method: 'POST', token, jellyfin: true, ifMatch });
+  const race = async (tag: string, change: () => Promise<unknown>) => {
+    const store = runtime.store, transaction = store.transaction.bind(store);
+    const admitted = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    // Let authentication and route binding finish, then commit a real competing
+    // account edit before the reset obtains the writer.
+    store.transaction = (operation, options) => {
+      if (options?.readOnly) return transaction(operation, options);
+      store.transaction = transaction;
+      admitted.resolve();
+      return resume.promise.then(() => transaction(operation, options));
+    };
+    const pending = reset(tag);
+    try {
+      await Promise.race([admitted.promise, pending.then(result => assert.fail('Unexpected early response ' + result.status))]);
+      await change();
+    } finally {
+      store.transaction = transaction;
+      resume.resolve();
+    }
+    return (await pending).status;
+  };
+  assert.equal((await mark([ids.a, ids.b])).status, 204);
+  assert.equal((await mark([ids.c], true, { userId: target.Id, token: adminToken })).status, 204);
+  const original = await historyRows(source.Id), other = await historyRows(target.Id);
+  assert.equal(original.length, 2);
+  assert.equal(other.length, 1);
+  const tag = await review();
+  assert.equal((await reset('bad', sourceToken, target.Id)).status, 403);
+  assert.equal((await reset('bad')).status, 400);
+  assert.equal((await reset('W/' + tag)).status, 412);
+  assert.equal(await race(tag, () => runtime.users.updateUser(source.Id, { Name: 'Renamed reader' })), 412);
+  assert.deepEqual(await historyRows(source.Id), original);
+  const current = await review();
+  assert.notEqual(current, tag);
+  assert.equal((await reset(current)).status, 204);
+  assert.deepEqual(await historyRows(source.Id), []);
+
+  assert.equal((await mark([ids.a, ids.b])).status, 204);
+  const retained = await historyRows(source.Id);
+  const user = requireFixture(await runtime.users.getUser(source.Id), 'persisted test user');
+  assert.equal(await race(await review(), () => runtime.users.updatePolicy(source.Id,
+    { ...user.Policy, EnableUserPreferenceAccess: false })), 403);
+  assert.deepEqual(await historyRows(source.Id), retained);
+  assert.equal((await reset(await review(adminToken), adminToken)).status, 204);
+  assert.deepEqual(await historyRows(source.Id), []);
+  assert.equal((await mark([ids.a])).status, 204);
+  assert.equal((await clear()).status, 204);
+  assert.deepEqual(await historyRows(source.Id), []);
+  assert.deepEqual(await historyRows(target.Id), other);
+  assert.deepEqual(await runtime.userData.get(source.Id, ids.a), playback);
 });
 
 test('Emby search history preserves whole-second ties, distinct timestamp ordering and SQL pagination', {
