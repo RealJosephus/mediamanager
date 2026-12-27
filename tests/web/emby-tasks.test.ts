@@ -28,6 +28,17 @@ test('Emby Web runs and cancels an installed task, then manages its interval and
         });
       });
     });
+  // A rejected promise without an Error object loses its origin in pageerror.
+  // Observe Chromium's source locations without changing the hosted page.
+  const runtime = await page.context().newCDPSession(page);
+  runtime.on('Runtime.exceptionThrown', ({ exceptionDetails: error }) => {
+    const sources = error.stackTrace?.callFrames.slice(0, 8).map(frame => ({
+      script: frame.url.split(/[?#]/u)[0].split('/').pop(), line: frame.lineNumber, column: frame.columnNumber,
+    }));
+    t.diagnostic(JSON.stringify({ phase: progress.phase, type: error.exception?.type, sources,
+      line: error.lineNumber, column: error.columnNumber }));
+  });
+  await runtime.send('Runtime.enable');
   const task = page.locator('.listItem:visible').filter({ hasText: name });
   const trigger = page.locator('.listItem:visible:has(button[data-action="delete"])');
   inspectOnFailure(async () => t.diagnostic(JSON.stringify({
@@ -90,6 +101,7 @@ test('Emby Web runs and cancels an installed task, then manages its interval and
   assert.deepEqual((await read()).Triggers, [{ Type: 'IntervalTrigger', IntervalTicks: 72000000000, MaxRuntimeTicks: 54000000000 }]);
   progress.phase = 'remove trigger and verify both protocols';
   await trigger.locator('button[data-action="delete"]').click();
+  progress.phase = 'confirm trigger removal';
   const [removed] = await Promise.all([reply(triggers, 'POST'), page.locator('.btnOption[data-id="ok"]:visible').click()]);
   assert.equal(removed.status(), 204);
   assert.deepEqual(removed.request().postDataJSON(), []);
