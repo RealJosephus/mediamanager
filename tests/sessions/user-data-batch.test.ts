@@ -95,6 +95,7 @@ test('folder marking saves children in bounded pages and reports only the commit
   const spoolRoot = await mkdtemp(path.join(os.tmpdir(), 'mediamanager-played-folder-'));
   const linkedChildren = await openMetadataRelations(db, spoolRoot);
   const library = new LibraryService({ fileSystem: testFileSystem, store, linkedChildren, serverId: 'played-folder' });
+  const schema = quoteIdentifier(db.schemaName);
   try {
     const user = { ...fixtureRow(tableDefinition('Users')), Id: USER, InternalId: 1n, Username: 'Viewer', NormalizedUsername: 'VIEWER' };
     await db.insert('Users', user);
@@ -113,7 +114,6 @@ test('folder marking saves children in bounded pages and reports only the commit
       assert.equal(guidN(event.ChangeReferences?.[1]?.id), guidN(PARENT));
       events.push(guidN(event.Item.Id));
     });
-    const schema = quoteIdentifier(db.schemaName);
     await db.client.query(`CREATE SEQUENCE ${schema}.played_attempt`);
     await db.client.query(`CREATE FUNCTION ${schema}.fail_child() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN
@@ -139,7 +139,14 @@ test('folder marking saves children in bounded pages and reports only the commit
     assert.deepEqual(events.slice().sort(), ids.map(guidN).sort());
     assert.ok((await rows()).every(row => !row.Played && row.PlayCount === 0 && !row.LastPlayedDate));
   } finally {
-    await closeMetadataFixture({ before: [() => closeLibraryNavigation(library)], library, linkedChildren,
+    // Reopening a closed fixture verifies the original schema before dropping it.
+    // Remove every fault injection object even if the first assertion failed.
+    await closeMetadataFixture({ before: [
+      () => db.client.query(`DROP TRIGGER IF EXISTS fail_child ON ${schema}."UserData"`),
+      () => db.client.query(`DROP FUNCTION IF EXISTS ${schema}.fail_child()`),
+      () => db.client.query(`DROP SEQUENCE IF EXISTS ${schema}.played_attempt`),
+      () => closeLibraryNavigation(library),
+    ], library, linkedChildren,
       after: [() => store.close(), () => removeMetadataTestRoot(spoolRoot, 'mediamanager-played-folder-')] });
   }
 });

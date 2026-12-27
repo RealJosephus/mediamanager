@@ -53,8 +53,10 @@ test('provider lookup is private, scoped to the signed-in viewer and rejects an 
     },
     users: { async getUser() { return revoked ? null : user; } },
     library: {
-      async queryItems(input: URLSearchParams, options: { user: unknown; catalogIds?: CatalogIdentifiers }) {
+      async queryItems(input: unknown, options?: { user?: unknown; catalogIds?: CatalogIdentifiers }) {
         calls++;
+        assert.ok(input instanceof URLSearchParams);
+        assert.ok(options);
         assert.deepEqual(options.user, user);
         assert.deepEqual(options.catalogIds, [['tmdb', '45'], ['tvdb', '37']]);
         assert.equal(input.get('IncludeItemTypes'), 'Series');
