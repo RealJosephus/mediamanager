@@ -840,6 +840,47 @@ test('real PostgreSQL date boundaries compare native short and ISO strings witho
   }
 });
 
+test('repository media filters follow one linked edge and hierarchy matches before paging', {
+  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,
+}, async t => {
+  const postgres = await createPostgresTestDatabase(t, 'related_media_filters');
+  const ids = Array.from({ length: 7 }, (_, index) => `20260000-0000-0000-0000-00000000000${index}`);
+  const [film, folder, collection, primary, linkedOwner, container, trailer] = ids;
+  const properties = (index: number) => ({ SortName: String(index), IsFolder: true });
+  await postgres.insertBatch('BaseItems', [
+    item(film, 'Movies.Movie', { OfficialRating: 'PG-13', SortName: '0',
+      Data: JSON.stringify({ Video3DFormat: 'FullSideBySide', IsoType: 'BluRay', IsPlaceHolder: true }) }),
+    item(folder, 'Folder', properties(1)),
+    item(collection, 'Movies.BoxSet', properties(2)),
+    item(primary, 'Movies.Movie', { SortName: '3' }),
+    item(linkedOwner, 'Playlists.Playlist', properties(4)),
+    item(container, 'Folder', properties(5)),
+    item(trailer, 'Trailer', { SortName: '6', OwnerId: film, ExtraType: 2 }),
+  ]);
+  await postgres.insertBatch('AncestorIds', [
+    { ItemId: film, ParentItemId: folder }, { ItemId: collection, ParentItemId: container },
+  ]);
+  await postgres.insertBatch('LinkedChildren', [
+    { ParentId: collection, ChildId: film, ChildType: 0, SortOrder: 0 },
+    { ParentId: primary, ChildId: film, ChildType: 3, SortOrder: 0 },
+    { ParentId: linkedOwner, ChildId: collection, ChildType: 0, SortOrder: 0 },
+  ]);
+  const scope = { ids: ids.slice(0, 6), sortby: ['SortName'] };
+  for (const filter of [{ hasofficialrating: true }, { officialratings: ['PG-13'] }, { is3d: true },
+    { videotypes: ['BluRay'] }, { isplaceholder: true }, { hastrailer: true }]) {
+    const all = await queryPostgresItemPage(postgres, { ...scope, ...filter });
+    assert.deepEqual(all.rows.map(row => row.Id), [film, folder, collection, primary], JSON.stringify(filter));
+    const page = await queryPostgresItemPage(postgres, { ...scope, ...filter, startindex: 2, limit: 1 });
+    assert.deepEqual(page.rows.map(row => row.Id), [collection]);
+    assert.equal(page.total, 4);
+  }
+  for (const filter of [{ hasofficialrating: false }, { is3d: false }, { isplaceholder: false }, { hastrailer: false }]) {
+    const inverse = await queryPostgresItemPage(postgres, { ...scope, ...filter });
+    assert.deepEqual(inverse.rows.map(row => row.Id), [linkedOwner, container], JSON.stringify(filter));
+    assert.equal(inverse.total, 2);
+  }
+});
+
 test('real PostgreSQL repository parental-rating branches honor native HasParentalRating precedence', {
   skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,
 }, async t => {

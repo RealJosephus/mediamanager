@@ -1009,14 +1009,24 @@ function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
     const comparison = query.isunaired ? '>=' : '<';
     predicates.push(`i."PremiereDate" IS NOT NULL AND ${nativeDateKey('i."PremiereDate"')} ${comparison} ${bindDateKey(new Date().toISOString())}`);
   }
+  // FolderAwareFilterExtensions takes the union of direct matches, their
+  // ancestors, and their immediate link owners (including non-folder owners).
+  // It never follows another link or climbs up from a linked owner.
+  const itemOrDescendantMatches = (condition: (alias: string) => string) => `(${condition('i')}
+    OR EXISTS (SELECT 1 FROM ${ancestors} ancestry JOIN ${baseItems} descendant
+      ON ${normalizedId('descendant."Id"')} = ${normalizedId('ancestry."ItemId"')}
+      WHERE ${normalizedId('ancestry."ParentItemId"')} = ${normalizedId('i."Id"')} AND ${condition('descendant')})
+    OR EXISTS (SELECT 1 FROM ${links} relation JOIN ${baseItems} linked
+      ON ${normalizedId('linked."Id"')} = ${normalizedId('relation."ChildId"')}
+      WHERE ${normalizedId('relation."ParentId"')} = ${normalizedId('i."Id"')} AND ${condition('linked')}))`;
   if (query.hasofficialrating !== undefined) {
-    const expression = `(i."OfficialRating" IS NOT NULL AND i."OfficialRating" <> '') OR EXISTS (SELECT 1 FROM ${ancestors} rating_ancestor JOIN ${baseItems} rating_item ON ${nativeTextSql(database.schemaName).guidLower("rating_item.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("rating_ancestor.\"ItemId\"")} WHERE ${nativeTextSql(database.schemaName).guidLower("rating_ancestor.\"ParentItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND rating_item."OfficialRating" IS NOT NULL AND rating_item."OfficialRating" <> '')`;
-    predicates.push(query.hasofficialrating ? `(${expression})` : `NOT (${expression})`);
+    const expression = itemOrDescendantMatches(alias => `(${alias}."OfficialRating" IS NOT NULL AND ${alias}."OfficialRating" <> '')`);
+    predicates.push(query.hasofficialrating ? expression : `NOT ${expression}`);
   }
   if (query.officialratings?.length) {
     const ratings = bindNativeArray(query.officialratings, 'officialratings');
     predicates.push(memoryUserViewFilter ? `COALESCE(i."OfficialRating", ''::bytea) = ANY(${ratings})`
-      : `(i."OfficialRating" = ANY(${ratings}) OR EXISTS (SELECT 1 FROM ${ancestors} rating_ancestor JOIN ${baseItems} rating_item ON ${nativeTextSql(database.schemaName).guidLower("rating_item.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("rating_ancestor.\"ItemId\"")} WHERE ${nativeTextSql(database.schemaName).guidLower("rating_ancestor.\"ParentItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND rating_item."OfficialRating" = ANY(${ratings})))`);
+      : itemOrDescendantMatches(alias => `${alias}."OfficialRating" = ANY(${ratings})`));
   }
   if (memoryUserViewFilter && query.hasparentalrating !== undefined) {
     const hasRating = `(COALESCE(i."CustomRating", '') <> '' OR COALESCE(i."OfficialRating", '') <> '')`;
@@ -1186,15 +1196,19 @@ function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
     predicates.push(`i."IsVirtualItem" IS ${virtual ? 'TRUE' : 'FALSE'}`);
   }
 
-  const relatedDirectOrContainer = (directPredicate: string) => `(${directPredicate.replaceAll('item.', 'i.')} OR (i."IsFolder" IS TRUE AND (EXISTS (SELECT 1 FROM ${ancestors} media_ancestor JOIN ${baseItems} item ON ${nativeTextSql(database.schemaName).guidLower("item.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("media_ancestor.\"ItemId\"")} WHERE ${nativeTextSql(database.schemaName).guidLower("media_ancestor.\"ParentItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND ${directPredicate}) OR EXISTS (SELECT 1 FROM ${links} media_link JOIN ${baseItems} item ON ${nativeTextSql(database.schemaName).guidLower("item.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("media_link.\"ChildId\"")} WHERE ${nativeTextSql(database.schemaName).guidLower("media_link.\"ParentId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND ${directPredicate}))))`;
-  const hasDataMarker = (alias: string, value: string) => `COALESCE(position(${bind(nativeTextBytes(value))}::bytea IN ${alias}."Data"), 0) > 0`;
+  const hasDataMarker = (value: string) => {
+    const marker = bind(nativeTextBytes(value));
+    return (alias: string) => `COALESCE(position(${marker}::bytea IN ${alias}."Data"), 0) > 0`;
+  };
   if (query.is3d !== undefined) {
-    const expression = relatedDirectOrContainer(hasDataMarker('item', 'Video3DFormat'));
+    const expression = itemOrDescendantMatches(hasDataMarker('Video3DFormat'));
     predicates.push(query.is3d ? expression : `NOT ${expression}`);
   }
   if (query.videotypes?.length) {
     const patterns = query.videotypes.flatMap(value => [`"VideoType":"${value}"`, `"IsoType":"${value}"`]);
-    predicates.push(relatedDirectOrContainer(`EXISTS (SELECT 1 FROM unnest(${bind(patterns.map(nativeTextBytes))}::bytea[]) format_pattern("Value") WHERE position(format_pattern."Value" IN COALESCE(item."Data", '\\x'::bytea)) > 0)`));
+    const formats = bind(patterns.map(nativeTextBytes));
+    predicates.push(itemOrDescendantMatches(alias => `EXISTS (SELECT 1 FROM unnest(${formats}::bytea[]) format_pattern("Value")
+      WHERE position(format_pattern."Value" IN COALESCE(${alias}."Data", '\\x'::bytea)) > 0)`));
   }
   let streamFilterIndex = 0;
   const streamExists = (streamType: number, languages?: readonly string[]) => {
@@ -1283,9 +1297,8 @@ function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
   if (query.subtitlelanguages?.length) predicates.push(streamExists(2, query.subtitlelanguages));
   if (query.audiolanguages?.length) predicates.push(streamExists(0, query.audiolanguages));
 
-  const folderAwareBoolean = (directCondition: string) => `(${directCondition.replaceAll('candidate.', 'i.')} OR EXISTS (SELECT 1 FROM ${ancestors} boolean_ancestor JOIN ${baseItems} candidate ON ${nativeTextSql(database.schemaName).guidLower("candidate.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("boolean_ancestor.\"ItemId\"")} WHERE ${nativeTextSql(database.schemaName).guidLower("boolean_ancestor.\"ParentItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND ${directCondition}) OR EXISTS (SELECT 1 FROM ${links} boolean_link JOIN ${baseItems} candidate ON ${nativeTextSql(database.schemaName).guidLower("candidate.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("boolean_link.\"ChildId\"")} WHERE ${nativeTextSql(database.schemaName).guidLower("boolean_link.\"ParentId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND ${directCondition}))`;
   if (query.isplaceholder !== undefined) {
-    const expression = folderAwareBoolean(hasDataMarker('candidate', 'IsPlaceHolder":true'));
+    const expression = itemOrDescendantMatches(hasDataMarker('IsPlaceHolder":true'));
     predicates.push(query.isplaceholder ? expression : `NOT ${expression}`);
   }
   for (const [key, extraPredicate] of [
@@ -1297,10 +1310,8 @@ function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
     // Native WithPrimaryVersions promotes an extra owner that is an alternate
     // to that alternate's primary once, before folder-aware propagation.
     const ownedBy = (ownerId: string) => `(${normalizedId('extra."OwnerId"')} = ${normalizedId(ownerId)} OR EXISTS (SELECT 1 FROM ${baseItems} extra_version WHERE ${normalizedId('extra_version."Id"')} = ${normalizedId('extra."OwnerId"')} AND ${normalizedId('extra_version."PrimaryVersionId"')} = ${normalizedId(ownerId)}))`;
-    const owned = `EXISTS (SELECT 1 FROM ${baseItems} extra WHERE ${ownedBy('i."Id"')} AND ${extraPredicate})`;
-    const childOwned = `EXISTS (SELECT 1 FROM ${ancestors} extra_ancestor JOIN ${baseItems} extra ON ${ownedBy('extra_ancestor."ItemId"')} WHERE ${nativeTextSql(database.schemaName).guidLower("extra_ancestor.\"ParentItemId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND ${extraPredicate})`;
-    const linkedChildOwned = `EXISTS (SELECT 1 FROM ${links} extra_link JOIN ${baseItems} extra ON ${ownedBy('extra_link."ChildId"')} WHERE ${nativeTextSql(database.schemaName).guidLower("extra_link.\"ParentId\"")} = ${nativeTextSql(database.schemaName).guidLower("i.\"Id\"")} AND ${extraPredicate})`;
-    const expression = `(${owned} OR ${childOwned} OR ${linkedChildOwned})`;
+    const expression = itemOrDescendantMatches(alias =>
+      `EXISTS (SELECT 1 FROM ${baseItems} extra WHERE ${ownedBy(`${alias}."Id"`)} AND ${extraPredicate})`);
     predicates.push(query[key] ? expression : `NOT ${expression}`);
   }
 
