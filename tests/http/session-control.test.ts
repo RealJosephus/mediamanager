@@ -1220,6 +1220,25 @@ test('Emby Web session events and fallback polling follow only the selected cont
   assert.deepEqual(await remote.queue('Id=' + other.id), []);
   await runtime.users.updatePolicy(viewer.Id, { ...policy, EnableRemoteControlOfOtherUsers: true });
   assert.deepEqual(await remote.queue('Id=' + other.id), many);
+  assert.deepEqual((await remote.poll(other.id)).map(row => row.Id), [other.id]);
+  // The HTTP fallback was authenticated just before the permission changed.
+  // Hold back that account lookup until the new policy is committed.
+  const lookup = runtime.users.getUser.bind(runtime.users);
+  let revoked = false;
+  runtime.users.getUser = async id => {
+    const snapshot = await lookup(id);
+    if (snapshot?.Id.replaceAll('-', '').toLowerCase() === viewer.Id.replaceAll('-', '').toLowerCase()) {
+      runtime.users.getUser = lookup;
+      await runtime.users.updatePolicy(viewer.Id, policy);
+      revoked = true;
+    }
+    return snapshot;
+  };
+  try {
+    assert.deepEqual(await remote.poll(other.id), []);
+    assert.equal(revoked, true);
+  } finally { runtime.users.getUser = lookup; }
+  await runtime.users.updatePolicy(viewer.Id, { ...policy, EnableRemoteControlOfOtherUsers: true });
   const read = runtime.sessions.getSessions.bind(runtime.sessions);
   async function whileReading(change: () => Promise<unknown>) {
     let updated = false;

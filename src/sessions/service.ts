@@ -31,6 +31,8 @@ const parseStoredTimestampMs = (value: string | null | undefined) => {
 const HTTP_SESSION_IDLE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const MAX_CACHED_CAPABILITIES = 4096;
 const playbackEventNames = { start: 'PlaybackStart', progress: 'PlaybackProgress', stop: 'PlaybackStopped' } as const;
+const supportsRemoteControl = (session: SessionRecord) =>
+  session.Capabilities.SupportsMediaControl && session.Controllers.some(controller => controller.supportsMediaControl);
 interface PlaybackOptions {
   automated?: boolean;
   expectedGeneration?: number;
@@ -276,19 +278,20 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
   sendMessageToAdminSessions<Value>(messageType: string, data: MessageData<Value>) {
     const candidates = [...this.#sessions.values()].map(session => ({
       session,
-      userIds: [session.UserId, ...session.AdditionalUsers.map(user => user.UserId)]
-        .filter(id => id !== emptyGuid).map(guidN),
+      members: [session, ...session.AdditionalUsers].filter(member => member.UserId !== emptyGuid),
       controllers: [...session.Controllers]
     }));
-    const ids = new Map(candidates.flatMap(candidate => candidate.userIds).map(id => [id, id]));
-    const missing = [...ids.keys()].filter(id => !this.#users.has(id));
-    const permitted = ({ session, userIds }: typeof candidates[number]) =>
-      this.#sessions.get(session.Id) === session && userIds.some(id => {
-        const policy = this.#users.get(id)?.Policy;
-        return policy?.IsAdministrator && !policy.IsDisabled && this.#contains(session, id);
-      });
+    const ids = new Set(candidates.flatMap(candidate => candidate.members.map(member => guidN(member.UserId))));
+    const missing = [...ids].filter(id => !this.#users.has(id));
+    const permitted = (session: SessionRecord, member: SessionRecord['AdditionalUsers'][number]) => {
+      const policy = this.#users.get(guidN(member.UserId))?.Policy;
+      return this.#sessions.get(session.Id) === session && policy?.IsAdministrator && !policy.IsDisabled
+        && (session === member || session.AdditionalUsers.includes(member));
+    };
     const deliver = () => {
-      const targets = candidates.filter(permitted);
+      const targets = candidates.map(target => ({ ...target,
+        members: target.members.filter(member => permitted(target.session, member)),
+      })).filter(target => target.members.length);
       if (!targets.length) return Promise.resolve();
       let payload: unknown;
       try { payload = messageFactory(data) ? data() : data; }
@@ -296,7 +299,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
       return Promise.resolve(payload).then(value => {
         const messageId = randomUUID().replaceAll('-', '');
         // Building the payload can outlive a role or additional membership.
-        const controllers = targets.filter(permitted).flatMap(target =>
+        const controllers = targets.filter(target => target.members.some(member => permitted(target.session, member))).flatMap(target =>
           target.controllers.filter(controller => target.session.Controllers.includes(controller)));
         return this.#deliver(controllers, messageType, messageId, value);
       });
@@ -466,7 +469,10 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
   #dto(session: SessionRecord, { admin = true } = {}): SessionInfo {
     const { Controllers, FullNowPlayingItem, Tokens, PlaybackGeneration, LastReportedPositionTicks, ...dto } = session;
     dto.TranscodingInfo = this.playbackJobs?.getTranscodingInfo(session.DeviceId) ?? dto.TranscodingInfo;
-    const projected = cloneNativeValue({ ...dto, PlayableMediaTypes: session.Capabilities.PlayableMediaTypes, SupportedCommands: session.Capabilities.SupportedCommands, IsActive: Controllers.length === 0 || Controllers.some((controller) => controller.isActive()), SupportsMediaControl: session.Capabilities.SupportsMediaControl && Controllers.some((controller) => controller.supportsMediaControl), SupportsRemoteControl: session.Capabilities.SupportsMediaControl && Controllers.some((controller) => controller.supportsMediaControl) });
+    const control = supportsRemoteControl(session);
+    const projected = cloneNativeValue({ ...dto, PlayableMediaTypes: session.Capabilities.PlayableMediaTypes,
+      SupportedCommands: session.Capabilities.SupportedCommands, IsActive: Controllers.length === 0 || Controllers.some(controller => controller.isActive()),
+      SupportsMediaControl: control, SupportsRemoteControl: control });
     if (!admin) {
       if (projected.TranscodingInfo && 'HardwareAccelerationType' in projected.TranscodingInfo) {
         projected.TranscodingInfo.HardwareAccelerationType = 'none';
@@ -482,8 +488,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
   async getSessions(auth: SessionAuthentication, { deviceId, activeWithinSeconds, controllableByUserId, sessionId, isPlaying, includeAllSessionsIfAdmin }:
     { deviceId?: string | null; activeWithinSeconds?: number | null; controllableByUserId?: string | null;
       sessionId?: string | null; isPlaying?: boolean; includeAllSessionsIfAdmin?: boolean } = {}) {
-    const user = auth.User;
-    const admin = Boolean(auth.IsApiKey || user?.Policy?.IsAdministrator);
+    let user = auth.User;
     const target = sessionId && this.#sessions.get(sessionId);
     let result = sessionId ? target ? [target] : [] : [...this.#sessions.values()];
     if (deviceId) result = result.filter((session) => insensitive(session.DeviceId, deviceId));
@@ -492,17 +497,28 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     // select through the controllable directory, even for an administrator.
     if (sessionId && includeAllSessionsIfAdmin === false && !controllableByUserId) controllableByUserId = user?.Id;
     if (controllableByUserId && guidN(controllableByUserId) !== emptyGuid) {
+      if (!auth.IsApiKey && !user) return [];
+      const delegate = !auth.IsApiKey && user && !sameGuid(user.Id, controllableByUserId) ? user.Id : null;
+      if (delegate && !await this.#user(delegate)) return [];
       const controlled = await this.#user(controllableByUserId);
-      if (!controlled) return [];
-      if (target && this.#sessions.get(target.Id) !== target) return [];
-      result = result.filter((session) => this.#dto(session).SupportsRemoteControl);
+      if (!controlled || controlled.Policy?.IsDisabled) return [];
+      // The requester can lose remote control or administrator access during
+      // the account lookup. Use that same current grant for path redaction.
+      if (!auth.IsApiKey) {
+        user = delegate ? this.#users.get(guidN(delegate)) : controlled;
+        if (!user || user.Policy?.IsDisabled || delegate && !user.Policy?.IsAdministrator) return [];
+      }
+      result = result.filter(session => this.#sessions.get(session.Id) === session && supportsRemoteControl(session));
       if (!controlled.Policy?.EnableSharedDeviceControl) result = result.filter((session) => session.UserId !== emptyGuid);
       if (!auth.IsApiKey && !user?.Policy?.EnableRemoteControlOfOtherUsers) result = result.filter((session) => session.UserId === emptyGuid || this.#contains(session, user?.Id));
       if (!auth.IsApiKey) result = result.filter((session) => user && (!session.DeviceId?.trim() || user.Policy?.EnableAllDevices || user.Policy?.IsAdministrator || user.Policy?.EnabledDevices?.some((id) => insensitive(id, session.DeviceId)) || !session.Capabilities.SupportsPersistentIdentifier));
-    } else if (!admin || includeAllSessionsIfAdmin === false) result = result.filter((session) => session.UserId === emptyGuid || this.#contains(session, user?.Id));
+    } else if (!auth.IsApiKey && !user?.Policy?.IsAdministrator || includeAllSessionsIfAdmin === false) {
+      result = result.filter(session => session.UserId === emptyGuid || this.#contains(session, user?.Id));
+    }
     if (activeWithinSeconds != null && activeWithinSeconds > 0) result = result.filter((session) => new Date(session.LastActivityDate).valueOf() >= this.clock().valueOf() - activeWithinSeconds * 1000);
     result.sort((left, right) => Date.parse(right.LastActivityDate) - Date.parse(left.LastActivityDate));
-    return result.map((session) => this.#dto(session, { admin }));
+    const admin = Boolean(auth.IsApiKey || user?.Policy?.IsAdministrator);
+    return result.map(session => this.#dto(session, { admin }));
   }
   async #assertControl(target: SessionRecord, controllingId: string | null | undefined) {
     if (!controllingId) return;

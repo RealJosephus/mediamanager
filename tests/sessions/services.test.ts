@@ -419,6 +419,38 @@ test('session ownership, capability permissions, deterministic identity and devi
   } finally { await sessions.close(); db.close(); }
 });
 
+test('controllable session lists drop ended instances and recheck delegated access', async t => {
+  const db = await createPostgresTestDatabase(t, 'session_directory_grants');
+  const { sessions, users } = await services(db);
+  try {
+    const auth = { Client: 'App', DeviceId: 'cast-screen', Version: '1', User: await users.getUser(USER) };
+    const connect = async () => {
+      const session = await sessions.logActivity(auth);
+      sessions.attachController(session.Id, { isActive: () => true, supportsMediaControl: true, sendMessage() {} });
+      await sessions.reportCapabilities(session.Id, { SupportsMediaControl: true });
+      return session.Id;
+    };
+    const original = await connect();
+    const list = async (id: string) => (await sessions.getSessions(auth, { controllableByUserId: id })).map(session => session.Id);
+    assert.deepEqual(await list(USER), [original]);
+    const read = users.getUser;
+    users.getUser = async id => {
+      users.getUser = read;
+      const current = await read(id);
+      await sessions.endSession(original);
+      assert.equal(await connect(), original);
+      return current;
+    };
+    try { assert.deepEqual(await list(USER), []); }
+    finally { users.getUser = read; }
+    assert.deepEqual(await list(USER), [original]);
+    assert.deepEqual(await list(SECOND), [original]);
+    await users.setAdministrator(USER, false);
+    assert.deepEqual(await list(SECOND), []);
+    assert.deepEqual(await list(USER), [original]);
+  } finally { await sessions.close(); db.close(); }
+});
+
 test('native provider key order includes named and Unicode entities', async t => {
   const db = await createPostgresTestDatabase(t, 'sessions_keys');
   try {
@@ -549,10 +581,21 @@ test('admin session messages use current primary or additional-user policy and e
     await sessions.addUser(admin.session.Id, SECOND);
     await sessions.sendMessageToAdminSessions('RefreshProgress', async () => {
       await sessions.removeUser(admin.session.Id, SECOND);
+      await sessions.addUser(admin.session.Id, SECOND);
+      return { ItemId: ITEM, Progress: '85' };
+    });
+    assert.deepEqual(admin.messages, [], 'rejoining cannot recover an administrative payload from the previous membership');
+    await sessions.sendMessageToAdminSessions('RefreshProgress', async () => {
+      await sessions.removeUser(admin.session.Id, SECOND);
       return { ItemId: ITEM, Progress: '95' };
     });
     assert.deepEqual(admin.messages, [], 'detachment while producing a payload retires the shared grant');
-    assert.equal(reader.messages.length, 2);
+    assert.equal(reader.messages.length, 3);
+    await sessions.sendMessageToAdminSessions('RefreshProgress', async () => {
+      users.emit('UserLockedOut', { Id: SECOND, Policy: { IsAdministrator: true, IsDisabled: true } });
+      return { ItemId: ITEM, Progress: '100' };
+    });
+    assert.equal(reader.messages.length, 3, 'a lockout withdraws the cached administrator grant before dispatch');
   } finally { await sessions.close(); db.close(); }
 });
 
