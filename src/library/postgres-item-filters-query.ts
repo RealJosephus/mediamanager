@@ -8,6 +8,7 @@ import type { PostgresDatabase } from '../database/postgres.js';
 import type { ItemQueryScope, ItemQuerySql, ItemVisibility, PostgresItemQuery } from '../database/postgres-item-query-contracts.js';
 
 type ItemFilterOptions = {
+  signal?: AbortSignal;
   query?: PostgresItemQuery;
   streamQuery?: PostgresItemQuery;
   scope?: ItemQueryScope;
@@ -27,7 +28,7 @@ type EmbyFilterPage = Exclude<import('./query.js').EmbyFacetPage, { facet: 'tags
 
 /** Emby lists these values as separate name-only pages. Apply the media
  * predicates before DISTINCT, including the account's visibility plan. */
-export async function queryEmbyFilterPage(database: PostgresDatabase, plan: ItemQuerySql, page: EmbyFilterPage) {
+export async function queryEmbyFilterPage(database: PostgresDatabase, plan: ItemQuerySql, page: EmbyFilterPage, signal?: AbortSignal) {
   const sql = nativeTextSql(database.schemaName);
   const years = page.facet === 'years';
   const field = years ? 'item."ProductionYear"' : 'item."OfficialRating"';
@@ -47,7 +48,7 @@ export async function queryEmbyFilterPage(database: PostgresDatabase, plan: Item
     ), counts AS (SELECT ${count} AS total${page.enableTotalRecordCount ? ' FROM choices' : ''})
     SELECT value, CASE WHEN total > ${start} THEN total ELSE 0 END AS total
       FROM counts LEFT JOIN requested ON true ORDER BY value ${direction}`;
-  const { rows } = await database.client.query<{ value: Buffer | number | null; total: number }>(text, values);
+  const { rows } = await database.client.query<{ value: Buffer | number | null; total: number }>({ text, values, signal });
   return { Items: rows.flatMap(({ value }) => value == null ? [] : [{
     Name: Buffer.isBuffer(value) ? decodeNativeTextBytes(value) : String(value),
   }]), TotalRecordCount: rows[0]?.total ?? 0 };
@@ -56,7 +57,7 @@ export async function queryEmbyFilterPage(database: PostgresDatabase, plan: Item
 /** Aggregate facets over relational item scopes; only the final choices leave SQL. */
 export async function queryPostgresItemFilters(database: PostgresDatabase, {
   query = {}, streamQuery = query, scope = {}, userId, visibility,
-  legacy = false, includeLanguages = false, languageResolver,
+  legacy = false, includeLanguages = false, languageResolver, signal,
 }: ItemFilterOptions = {}) {
   const sql = nativeTextSql(database.schemaName);
   const table = (name: string) => `${q(database.schemaName)}.${q(name)}`;
@@ -69,7 +70,7 @@ export async function queryPostgresItemFilters(database: PostgresDatabase, {
     ctes.push(`${name} AS (${text})`);
   };
   const plan = (input: PostgresItemQuery, includeOwnedItems = false) => buildPostgresItemPageQuery(database, input, {
-    scope, userId, visibility, includeOwnedItems,
+    scope, userId, visibility, includeOwnedItems, omitTotal: true,
     nameAccessTypes: ['Person', 'Genre', 'MusicGenre', 'Studio', 'Year', 'MusicArtist']
       .filter(type => input.includeitemtypes?.includes(type)),
   });
@@ -106,7 +107,7 @@ export async function queryPostgresItemFilters(database: PostgresDatabase, {
       `language_names AS (SELECT ${sql.ordinalIgnoreCaseKey('alias')} AS key, name
         FROM unnest(${bind(languageResolver.aliases.map(nativeTextBytes))}::bytea[],
           ${bind(languageResolver.displayNames.map(nativeTextBytes))}::bytea[]) names(alias, name))`);
-      collation = await resolvePostgresSearchCollation(database, 'en-US');
+      collation = await resolvePostgresSearchCollation(database, 'en-US', { signal });
       facets.push(`SELECT CASE WHEN language."StreamType" = 0 THEN 'AudioLanguages' ELSE 'SubtitleLanguages' END,
         language.language, CASE WHEN names.name IS NULL THEN language.language
           ELSE names.name || convert_to(' (', 'UTF8') || language.language || convert_to(')', 'UTF8') END
@@ -118,7 +119,7 @@ export async function queryPostgresItemFilters(database: PostgresDatabase, {
         SELECT * FROM facets ORDER BY "Kind" COLLATE "C",
           CASE WHEN "Kind" = 'Years' THEN ${sql.projection('"Value"')}::integer END,
           ${collation ? `${sql.projection('"Name"')} COLLATE ${q(collation.schema)}.${q(collation.name)},` : ''}
-          "Value" NULLS FIRST`, values,
+          "Value" NULLS FIRST`, values, signal,
     })).rows;
     const textChoices: Record<TextFacet, (string | null)[]> = { Genres: [], Tags: [], OfficialRatings: [] };
     const languageChoices: Record<LanguageFacet, LanguageChoice[]> = { AudioLanguages: [], SubtitleLanguages: [] };

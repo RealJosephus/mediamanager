@@ -13,14 +13,14 @@ const countedTypes = Object.freeze({ Movie: 'MovieCount', Series: 'SeriesCount',
 const publicCounts = Object.values(countedTypes).filter(name => !['BoxSetCount', 'BookCount'].includes(name));
 type NamedValueKind = keyof typeof valueTypes;
 type NamedIdRow = { Id: Buffer };
-type NamedPageRow = { Id: Buffer | null; Total: bigint };
 type NamedAccessOptions = { kind?: string; scope?: ItemQueryScope; userId?: string | null; visibility?: ItemVisibility | null;
   excludedSearchRoots?: readonly string[];
   itemValueTypes?: readonly number[] };
 type NamedPageOptions = NamedAccessOptions & { mediaQuery?: PostgresItemQuery; nameQuery?: PostgresItemQuery;
   topParentIds?: readonly string[]; startIndex?: number; limit?: number; mediaItemIdsPlan?: ItemQuerySql | null;
   enableTotalRecordCount?: boolean };
-type NamedCountOptions = NamedAccessOptions & { ids?: readonly string[]; query?: PostgresItemQuery; includeEmpty?: boolean };
+type NamedCountOptions = NamedAccessOptions & { ids?: readonly string[]; query?: PostgresItemQuery; includeEmpty?: boolean;
+  signal?: AbortSignal };
 type NamedItemCounts = Record<string, number> & { ChildCount: number };
 type CountRow = NamedIdRow & Record<(typeof countedTypes)[keyof typeof countedTypes], bigint>;
 
@@ -87,16 +87,18 @@ export async function* postgresNamedItemSourcePages(database: PostgresDatabase, 
 export function buildPostgresNamedItemPlan(database: PostgresDatabase, {
   kind, mediaQuery = {}, nameQuery = {}, scope = {}, userId, visibility, excludedSearchRoots,
   topParentIds = [], startIndex = 0, limit, mediaItemIdsPlan,
-  itemValueTypes,
+  itemValueTypes, enableTotalRecordCount = true,
 }: NamedPageOptions = {}) {
   const nameKind = requireNamedValueKind(kind);
   const { sql, table, values, ctes, bind, append, same } = context(database);
-  append('media_ids', buildPostgresItemPageQuery(database, mediaQuery, { scope, userId, visibility, excludedSearchRoots, itemIdsPlan: mediaItemIdsPlan,
+  append('media_ids', buildPostgresItemPageQuery(database, mediaQuery, { scope, userId, visibility, excludedSearchRoots,
+    itemIdsPlan: mediaItemIdsPlan, omitTotal: true,
     nameAccessTypes: ['Person', 'Genre', 'MusicGenre', 'Studio', 'Year', 'MusicArtist']
       .filter(type => mediaQuery.includeitemtypes?.includes(type)) }));
   // Both sets enforce BlockedTags. Only media_ids also applies AllowedTags.
   append('name_ids', buildPostgresItemPageQuery(database, { ...nameQuery, includeitemtypes: [nameKind] }, {
-    userId, excludedSearchRoots, visibility: !visibility ? visibility : { ...visibility, allowedTags: [] }, includeOrdinal: true, repositoryFolderPlayback: true,
+    userId, excludedSearchRoots, visibility: !visibility ? visibility : { ...visibility, allowedTags: [] },
+    includeOrdinal: true, omitTotal: true, repositoryFolderPlayback: true,
   }));
   const types = bind(itemValueTypes === undefined ? valueTypes[nameKind] : itemValueTypes);
   const preferred = kind === 'MusicArtist'
@@ -114,27 +116,18 @@ export function buildPostgresNamedItemPlan(database: PostgresDatabase, {
   )`, 'representatives AS (SELECT * FROM candidates WHERE __representative = 1)',
   `page AS (SELECT "Id", __name_order FROM representatives ORDER BY __name_order
     ${limit === undefined || limit < 0 ? '' : `LIMIT ${bind(limit)}`} OFFSET ${bind(Math.max(startIndex, 0))})`);
+  const total = enableTotalRecordCount ? 'count(*) AS "TotalRecordCount" FROM representatives' : '0::bigint AS "TotalRecordCount"';
   return {
-    text: `WITH ${ctes.join(',\n')}, total AS (SELECT count(*) AS "Total" FROM representatives)
-      SELECT page."Id", total."Total" FROM total LEFT JOIN page ON TRUE ORDER BY page.__name_order`, values,
+    text: `WITH ${ctes.join(',\n')}, total AS (SELECT ${total})
+      SELECT page."Id", total."TotalRecordCount" FROM total LEFT JOIN page ON TRUE ORDER BY page.__name_order`,
+    values, startIndex, limit,
   };
-}
-
-export async function queryPostgresNamedItemPage(database: PostgresDatabase, options?: NamedPageOptions) {
-  const { enableTotalRecordCount = true, startIndex = 0 } = options ?? {};
-  const result = await database.client.query<NamedPageRow>(buildPostgresNamedItemPlan(database, options));
-  const ids = result.rows.filter(row => row.Id != null).map(row => decodeNativeTextBytes(row.Id));
-  const rows = ids.length ? await database.rows('BaseItems', { whereIn: { Id: ids } }) : [];
-  const byId = new Map(rows.map(row => [idKey(row.Id), row]));
-  const total = enableTotalRecordCount ? Number(result.rows[0]?.Total ?? 0) : 0;
-  if (!Number.isSafeInteger(total) || total < 0) throw new Error('PostgreSQL returned an invalid named item count.');
-  return { rows: ids.map(id => byId.get(idKey(id))).filter(row => row !== undefined), total, startIndex };
 }
 
 /** Count the selected names, including studio/genre inheritance to episodes. */
 export async function queryPostgresNamedItemCounts(database: PostgresDatabase, {
   kind, ids, query = {}, scope = {}, userId, visibility, itemValueTypes, excludedSearchRoots,
-  includeEmpty = false,
+  includeEmpty = false, signal,
 }: NamedCountOptions = {}) {
   if (!ids) throw new TypeError('Named item counts require item IDs.');
   const counts = new Map<string, NamedItemCounts>(includeEmpty ? ids.map(id => [idKey(id), {
@@ -148,7 +141,8 @@ export async function queryPostgresNamedItemCounts(database: PostgresDatabase, {
   const types = bind(countedValueTypes);
   // Both native count paths carry access scope without IncludeItemTypes;
   // the scalar related-kind restriction is a separate source predicate.
-  append('source_ids', buildPostgresItemPageQuery(database, query, { scope, userId, visibility, excludedSearchRoots, repositoryFolderPlayback: true }));
+  append('source_ids', buildPostgresItemPageQuery(database, query, { scope, userId, visibility, excludedSearchRoots,
+    omitTotal: true, repositoryFolderPlayback: true }));
   ctes.push(`requested AS (SELECT "Id", "CleanName" FROM ${table('BaseItems')}
       WHERE ${sql.guidKey('"Id"')} = ANY(${requested}::text[])
         ${includeEmpty ? '' : 'AND "CleanName" IS NOT NULL AND octet_length("CleanName") > 0'} )`,
@@ -169,7 +163,7 @@ export async function queryPostgresNamedItemCounts(database: PostgresDatabase, {
       ${Object.entries(countedTypes).map(([type, name]) =>
     `${int32(`count(*) FILTER (WHERE ${leaf(sql, 'counted')} = '${type}')`)} AS ${q(name)}`).join(',\n')}
       FROM requested LEFT JOIN counted ON ${same('counted.__name_id', 'requested."Id"')}
-      GROUP BY requested."Id" ${includeEmpty ? '' : 'HAVING count(counted."Id") > 0'}`, values,
+      GROUP BY requested."Id" ${includeEmpty ? '' : 'HAVING count(counted."Id") > 0'}`, values, signal,
   });
   for (const row of result.rows) {
     const values = Object.fromEntries(Object.values(countedTypes).map(name => [name, Number(row[name])] as const));

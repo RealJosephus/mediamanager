@@ -65,13 +65,15 @@ function decodeRows(name: string, rows: readonly PostgresRow[]): object[] {
 const normalizedGuid = (database: Pick<PersistenceDatabase, 'schemaName'>, expression: string) =>
   nativeTextSql(database.schemaName).guidKey(expression);
 
-export async function loadPostgresScopedUserData(database: ScopedUserDataDatabase, itemIds: readonly string[], userId?: string | null): Promise<UserDataRow[]> {
+export async function loadPostgresScopedUserData(database: ScopedUserDataDatabase, itemIds: readonly string[], userId?: string | null,
+  signal?: AbortSignal): Promise<UserDataRow[]> {
   if (!itemIds.length) return [];
-  if (userId == null) return database.rows('UserData', { whereIn: { ItemId: itemIds } });
-  const { rows } = await database.client.query(`SELECT * FROM ${postgresTable(database, 'UserData')}
+  if (userId == null) return database.rows('UserData', { whereIn: { ItemId: itemIds }, ...(signal && { signal }) });
+  const text = `SELECT * FROM ${postgresTable(database, 'UserData')}
     WHERE "ItemId"=ANY($1::bytea[]) AND ${normalizedGuid(database, '"UserId"')}=$2
-    ORDER BY "ItemId", "UserId", "CustomDataKey"`,
-  [itemIds.map(nativeTextBytes), String(userId).replaceAll('-', '').toLowerCase()]);
+    ORDER BY "ItemId", "UserId", "CustomDataKey"`;
+  const values = [itemIds.map(nativeTextBytes), String(userId).replaceAll('-', '').toLowerCase()];
+  const { rows } = await (signal ? database.client.query({ text, values, signal }) : database.client.query(text, values));
   return decodeRows('UserData', rows);
 }
 

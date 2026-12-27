@@ -78,10 +78,10 @@ export function buildSearchHintsPlan(db: PostgresDatabase, input: SearchHintInpu
   // Artist-only queries resolve names associated with the selected candidates.
   // Other searches project the candidates' own entities.
   const selected = artistOnly ? buildPostgresNamedItemPlan(db, {
-    kind: 'MusicArtist', mediaQuery: query, mediaItemIdsPlan: itemIdsPlan, excludedSearchRoots,
+    kind: 'MusicArtist', mediaQuery: query, mediaItemIdsPlan: itemIdsPlan, excludedSearchRoots, enableTotalRecordCount: false,
     scope: hasParent ? { ancestorId: input.parentId } : {}, ...access,
   }) : buildPostgresItemPageQuery(db, query, {
-    ...access, itemIdsPlan, playlistSharing,
+    ...access, itemIdsPlan, playlistSharing, omitTotal: true,
     groupByPresentationKey: Boolean(userId && (!include.size || [...include].some(type => presentationTypes.has(type)))),
   });
   const offset = candidates.values.length;

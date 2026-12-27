@@ -79,8 +79,8 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   querySeriesSeasons(input: DomainQuery, options: ProjectionOptions): unknown;
   querySimilarItems(input: DomainQuery, options: ProjectionOptions & { signal: AbortSignal; embyClient?: boolean }): unknown;
   queryInstantMix(input: DomainQuery, options: ProjectionOptions & { playlistOnly: boolean }): unknown;
-  queryItemFilters(input: DomainQuery, options: UserOptions & { legacy?: boolean }): unknown;
-  queryNamedItems(kind: string, input: DomainQuery, options: UserOptions & { autoMusicGenre?: boolean; itemValueTypes?: number[] }): unknown;
+  queryItemFilters(input: DomainQuery, options: UserOptions & { legacy?: boolean; signal: AbortSignal }): unknown;
+  queryNamedItems(kind: string, input: DomainQuery, options: UserOptions & { autoMusicGenre?: boolean; itemValueTypes?: number[]; signal: AbortSignal }): unknown;
   queryNamedPrefixes(kind: string, input: DomainQuery, options: UserOptions & { autoMusicGenre?: boolean; itemValueTypes?: number[]; signal: AbortSignal }): unknown;
   getStudioDto(name: string, options: UserOptions): unknown;
   queryPeople(input: PeopleQuery, options: UserOptions & { signal: AbortSignal }): unknown;
@@ -843,8 +843,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       includeItemTypes: commaEnums(context, 'includeItemTypes', itemKinds).map(String),
       mediaTypes: commaEnums(context, 'mediaTypes', mediaTypes).map(String),
     };
-    return library.queryItemFilters(input, { user: await optionalRequestUser(context), legacy: true });
-  });
+    return library.queryItemFilters(input, { user: await optionalRequestUser(context), legacy: true, signal: context.signal });
+  }, { abortOnDisconnect: true });
   add('GET', '/Items/Filters2', async context => {
     const input: Record<string, unknown> = {
       parentId: guid(context, 'parentId'),
@@ -854,8 +854,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     for (const name of ['isAiring', 'isMovie', 'isSports', 'isKids', 'isNews', 'isSeries']) {
       input[name] = boolean(context, name);
     }
-    return library.queryItemFilters(input, { user: await optionalRequestUser(context) });
-  });
+    return library.queryItemFilters(input, { user: await optionalRequestUser(context), signal: context.signal });
+  }, { abortOnDisconnect: true });
   add('GET', '/Studios', async context => {
     const input = {
       ...controllerDtoOptions(context),
@@ -872,9 +872,9 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     if (!context.embyClient && input.includeItemTypes.length && !input.fields.includes('ItemCounts')) input.fields.push('ItemCounts');
     const user = await optionalRequestUser(context);
     requireSupportedDtoFields(input, 'Studios', ['ItemCounts']);
-    const result = await library.queryNamedItems('Studio', input, { user });
+    const result = await library.queryNamedItems('Studio', input, { user, signal: context.signal });
     return context.embyClient ? embyNamedPage(result) : result;
-  });
+  }, { abortOnDisconnect: true });
   add('GET', '/Studios/{name}', async context => library.getStudioDto(namedDetailName(context, 'name'),
     { user: await optionalRequestUser(context) }));
   add('GET', '/Persons', async context => {
@@ -889,7 +889,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     input.isFavorite = boolean(context, 'isFavorite', favorite ? true : undefined);
     requireSupportedDtoFields(input, 'Persons', ['ItemCounts']);
     return library.queryPeople(input, { user: await optionalRequestUser(context), signal: context.signal });
-  });
+  }, { abortOnDisconnect: true });
   add('GET', '/Persons/{name}', async context => await library.getNamedItemDto('Person', namedDetailName(context, 'name'),
     { user: await optionalRequestUser(context) }) ?? notFound());
   const namedList = async (context: RouteContext, kind: string, { artist = false, albumArtists = false, autoMusicGenre = false,
@@ -928,15 +928,16 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const roles = context.embyClient && artist ? commaStringValues(context.query, 'artistType').map(role => role.toLowerCase()) : [];
     const itemValueTypes = albumArtists ? [1] : !roles.length ? [0]
       : ['artist', 'albumartist'].flatMap((role, type) => roles.includes(role) || roles.includes('all') ? [type] : []);
-    const options = { user, autoMusicGenre, ...(artist ? { itemValueTypes } : {}) };
-    if (prefixes) return library.queryNamedPrefixes(kind, input, { ...options, signal: context.signal });
+    const options = { user, autoMusicGenre, signal: context.signal, ...(artist ? { itemValueTypes } : {}) };
+    if (prefixes) return library.queryNamedPrefixes(kind, input, options);
     const result = await library.queryNamedItems(kind, input, options);
     return context.embyClient && !artist ? embyNamedPage(result) : result;
   };
-  add('GET', '/Genres', context => namedList(context, 'Genre', { autoMusicGenre: true }));
-  add('GET', '/MusicGenres', context => namedList(context, 'MusicGenre'));
-  add('GET', '/Artists', context => namedList(context, 'MusicArtist', { artist: true }));
-  add('GET', '/Artists/AlbumArtists', context => namedList(context, 'MusicArtist', { artist: true, albumArtists: true }));
+  add('GET', '/Genres', context => namedList(context, 'Genre', { autoMusicGenre: true }), { abortOnDisconnect: true });
+  add('GET', '/MusicGenres', context => namedList(context, 'MusicGenre'), { abortOnDisconnect: true });
+  add('GET', '/Artists', context => namedList(context, 'MusicArtist', { artist: true }), { abortOnDisconnect: true });
+  add('GET', '/Artists/AlbumArtists', context => namedList(context, 'MusicArtist', { artist: true, albumArtists: true }),
+    { abortOnDisconnect: true });
   for (const [route, kind] of [['Genres', 'Genre'], ['MusicGenres', 'MusicGenre'], ['Artists', 'MusicArtist']]) {
     add('GET', `/${route}/{name}`, async context => {
       if (context.embyClient && kind === 'MusicArtist' && context.params.name?.toLowerCase() === 'prefixes')
@@ -1032,7 +1033,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       input[flag] = boolean(context, flag, true);
     }
     return library.querySearchHints(input, { user: await optionalRequestUser(context), signal: context.signal });
-  });
+  }, { abortOnDisconnect: true });
   add('GET', '/Movies/Recommendations', async context => {
     const input = {
       fields: commaEnums(context, 'fields', controllerItemFields).filter(value => typeof value === 'string'),

@@ -164,7 +164,7 @@ export function buildPostgresSearchProviderPlan(database: Pick<SearchDatabase, '
     itemIdsPlan: { text: `SELECT source."Id" FROM ranked
       JOIN ${items} source ON ${sql.guidKey('source."Id"')} = ranked."Id"`, values: [] },
     userId, visibility, liveTvSelection: scope.liveTvSelection, excludedSearchRoots, nameAccessTypes, playlistSharing, includeOwnedItems: userId == null,
-    includeAlternateVersions: true, groupByPresentationKey: false, resumableMode: 'repository',
+    includeAlternateVersions: true, groupByPresentationKey: false, resumableMode: 'repository', omitTotal: true,
   });
   const values = [...access.values, scores.map(row => row.id), scores.map(row => row.score), scope.limit ?? 100];
   // Filter the bounded union before choosing the source. Hidden or missing
@@ -223,6 +223,7 @@ function builtInPlan(database: Pick<SearchDatabase, 'dialect' | 'schemaName'>, q
     // was itself matched; the outer query below implements the latter rule.
     includeAlternateVersions: userId == null,
     groupByPresentationKey: false,
+    omitTotal: true,
     nameAccessTypes,
     resumableMode: 'repository',
     playlistSharing,

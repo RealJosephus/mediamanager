@@ -255,12 +255,12 @@ async function projectedSegmentFlags(state: Pick<DtoState, 'db' | 'projectedSegm
   return flags;
 }
 
-async function prefetchImageRows(state: DtoState, items: readonly DtoItem[]) {
+async function prefetchImageRows(state: DtoState, items: readonly DtoItem[], signal?: AbortSignal) {
   const unique = uniqueItems(items), rowsByItem = relationMap(state, 'imageRowsByItem');
   const missing = unique.filter(item => !state.dtoRelations?.liveImageItems?.has(item) && !rowsByItem.has(idKey(item.Id)));
   if (!missing.length) return;
   for (const item of missing) rowsByItem.set(idKey(item.Id), []);
-  for (const row of await readNativeImageRows(state.db, missing.map(item => item.Id))) {
+  for (const row of await readNativeImageRows(state.db, missing.map(item => item.Id), signal)) {
     rowsByItem.get(idKey(row.ItemId))?.push(row);
   }
 }
@@ -739,17 +739,18 @@ export interface SearchHint {
   Album?: OptionalText;
   AlbumId?: string;
 }
-export async function projectSearchHints(items: readonly DtoItem[], state: DtoState, options: DtoOptions) {
+export async function projectSearchHints(items: readonly DtoItem[], state: DtoState, options: DtoOptions, signal?: AbortSignal) {
   const entries = items.map(item => {
     const parents: readonly DtoItem[] = parentChainForItem(item, state);
     return { item, parents };
   });
   const images = uniqueItems(entries.flatMap(({ item, parents }) => [item, ...parents]));
   for (let offset = 0; offset < images.length; offset += 128) {
-    await prefetchImageRows(state, images.slice(offset, offset + 128));
+    await prefetchImageRows(state, images.slice(offset, offset + 128), signal);
   }
   const output: SearchHint[] = [];
   for (const { item, parents } of entries) {
+    signal?.throwIfAborted();
     const id = dtoId(item.Id);
     const hint: SearchHint = { ItemId: id, Id: id, Name: item.Name, Type: publicItemKind(item), MediaType: item.MediaType,
       IndexNumber: item.IndexNumber, ParentIndexNumber: item.ParentIndexNumber, ProductionYear: item.ProductionYear,

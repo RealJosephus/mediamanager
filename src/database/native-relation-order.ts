@@ -188,17 +188,19 @@ export async function verifyPostgresRelationOrder(database: PostgresRelationClie
 /** Read a bounded item's native image sequence, independent of process state. */
 type NativeItemIds = readonly (string | NativeTextCell)[];
 
-export async function readNativeImageRows(database: NativeRelationDatabase, itemIds: NativeItemIds) {
-  return readNativeRelationRows(database, imageTable, itemIds);
+export async function readNativeImageRows(database: NativeRelationDatabase, itemIds: NativeItemIds, signal?: AbortSignal) {
+  return readNativeRelationRows(database, imageTable, itemIds, signal);
 }
 
-export async function readNativeTrailerRows(database: NativeRelationDatabase, itemIds: NativeItemIds) {
-  return readNativeRelationRows(database, trailerTable, itemIds);
+export async function readNativeTrailerRows(database: NativeRelationDatabase, itemIds: NativeItemIds, signal?: AbortSignal) {
+  return readNativeRelationRows(database, trailerTable, itemIds, signal);
 }
 
-function readNativeRelationRows(database: NativeRelationDatabase, name: typeof imageTable, itemIds: NativeItemIds): Promise<NativeImageRow[]>;
-function readNativeRelationRows(database: NativeRelationDatabase, name: typeof trailerTable, itemIds: NativeItemIds): Promise<NativeTrailerRow[]>;
-async function readNativeRelationRows(database: NativeRelationDatabase, name: typeof imageTable | typeof trailerTable, itemIds: NativeItemIds): Promise<object[]> {
+function readNativeRelationRows(database: NativeRelationDatabase, name: typeof imageTable, itemIds: NativeItemIds, signal?: AbortSignal): Promise<NativeImageRow[]>;
+function readNativeRelationRows(database: NativeRelationDatabase, name: typeof trailerTable, itemIds: NativeItemIds, signal?: AbortSignal): Promise<NativeTrailerRow[]>;
+async function readNativeRelationRows(database: NativeRelationDatabase, name: typeof imageTable | typeof trailerTable,
+  itemIds: NativeItemIds, signal?: AbortSignal): Promise<object[]> {
+  signal?.throwIfAborted();
   const { table, keys, order } = layout(name);
   const columns = tableDefinition(name).columns;
   if (!Array.isArray(itemIds)) throw new TypeError('Relation reads require item IDs.');
@@ -210,7 +212,7 @@ async function readNativeRelationRows(database: NativeRelationDatabase, name: ty
         JOIN ${q(database.controlSchema)}.${q(table)} sequence ON ${keys.map(([key, column]) => `sequence.${q(key)} = image.${q(column)}`).join(' AND ')}
         WHERE image."ItemId" = ANY($1::bytea[])
         ORDER BY ${order.map(column => `image.${q(column)}`).join(', ')}, sequence.position`,
-      values: [itemIds.map(nativeTextBytes)],
+      values: [itemIds.map(nativeTextBytes)], ...(signal && { signal }),
     });
     return result.rows.map(row => decode(row, 'postgres', columns));
   }

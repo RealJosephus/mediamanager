@@ -107,12 +107,12 @@ function tagSelection(db: PostgresDatabase, plan: ItemQuerySql, page: EmbyTagPag
     WHERE ${conditions.join(' AND ')}`, values };
 }
 
-export async function queryEmbyTagPrefixes(db: PostgresDatabase, plan: ItemQuerySql, page: EmbyTagPage) {
+export async function queryEmbyTagPrefixes(db: PostgresDatabase, plan: ItemQuerySql, page: EmbyTagPage, signal?: AbortSignal) {
   const selection = tagSelection(db, plan, page);
-  return selection ? queryNamePrefixes(db, selection) : [];
+  return selection ? queryNamePrefixes(db, selection, signal) : [];
 }
 
-export async function queryEmbyTags(db: PostgresDatabase, plan: ItemQuerySql, page: EmbyTagPage) {
+export async function queryEmbyTags(db: PostgresDatabase, plan: ItemQuerySql, page: EmbyTagPage, signal?: AbortSignal) {
   const selection = tagSelection(db, plan, page);
   if (!selection) return { Items: [], TotalRecordCount: 0 };
   const { values } = selection;
@@ -130,7 +130,7 @@ export async function queryEmbyTags(db: PostgresDatabase, plan: ItemQuerySql, pa
     ), counts AS (SELECT ${count ? 'count(*)::integer AS total FROM labels' : '0::integer AS total'})
     SELECT id, name, CASE WHEN total > ${start} THEN total ELSE 0 END AS total
     FROM counts LEFT JOIN requested ON true ORDER BY ${order}`;
-  const { rows } = await db.client.query<{ id: Buffer | null; name: Buffer | null; total: number }>(text, values);
+  const { rows } = await db.client.query<{ id: Buffer | null; name: Buffer | null; total: number }>({ text, values, signal });
   const items = rows.flatMap(({ id, name }) => id && name ? [pair({ id, name })] : []);
   return { Items: items, TotalRecordCount: unpaged ? items.length : rows[0]?.total ?? 0 };
 }

@@ -137,6 +137,8 @@ export interface ItemQueryOptions {
   countByType?: boolean;
   groupByPresentationKey?: boolean;
   includeOrdinal?: boolean;
+  /** A containing query owns the total and reads only this selection's rows. */
+  omitTotal?: boolean;
   nameAccessTypes?: readonly string[];
   requireRelatedNameAccess?: boolean;
   searchScores?: readonly { id: string; score: number }[] | null;

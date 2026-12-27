@@ -50,7 +50,7 @@ export function visitPostgresPeople(database: PostgresDatabase, input: PeopleDis
     const { topParentIds, ...access } = visibility ?? {};
     const accessible = buildPostgresItemPageQuery(database, {}, {
       userId, scope: { topParentIds }, visibility: access, excludedSearchRoots,
-      includeOwnedItems: true, includeAlternateVersions: true, includePlaceholderRows: true,
+      includeOwnedItems: true, includeAlternateVersions: true, includePlaceholderRows: true, omitTotal: true,
     });
     ctes.push(`accessible AS (${accessible.text})`);
     values.push(...accessible.values);

@@ -214,6 +214,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   countByType = false,
   groupByPresentationKey = false,
   includeOrdinal = false,
+  omitTotal = false,
   nameAccessTypes = [],
   requireRelatedNameAccess = false,
   searchScores = null,
@@ -2448,7 +2449,7 @@ export function buildPostgresItemPageQuery(database: ItemQueryDatabase, query: P
   // and adjacency paths intact: they can contribute comparison failures or
   // change the counted set. Share ordinary eligibility between count and
   // page so expensive native predicates are evaluated only once per item.
-  const countBeforeOrdering = resumableMode === 'repository' && !nativeItemsPlan && !useMemoryInsertion && !query.adjacentto;
+  const countBeforeOrdering = !omitTotal && resumableMode === 'repository' && !nativeItemsPlan && !useMemoryInsertion && !query.adjacentto;
   const selectedMaterialization = countBeforeOrdering ? 'MATERIALIZED ' : '';
   ctes.push(postCollapsePredicates.length
     ? `selected AS ${selectedMaterialization}(SELECT i.* FROM collapsed i WHERE ${postCollapsePredicates.join('\n    AND ')})`
@@ -2528,7 +2529,8 @@ SELECT "Type", count(*)::integer AS "Count" FROM selected GROUP BY "Type"`, valu
     ctes.push(`anchor AS (SELECT __ordinal FROM ordered_base WHERE replace(${nativeTextSql(database.schemaName).guidLower("\"Id\"")}, '-', '') = ${adjacentId} LIMIT 1)`);
     ctes.push('ordered AS (SELECT ordered_base.* FROM ordered_base CROSS JOIN anchor WHERE ordered_base.__ordinal BETWEEN greatest(anchor.__ordinal - 1, 1) AND anchor.__ordinal + 1)');
   } else ctes.push('ordered AS (SELECT * FROM ordered_base)');
-  ctes.push(`total AS (SELECT count(*)::bigint AS "TotalRecordCount" FROM ${countBeforeOrdering ? 'selected' : 'ordered'})`);
+  ctes.push(omitTotal ? 'total AS (SELECT 0::bigint AS "TotalRecordCount")'
+    : `total AS (SELECT count(*)::bigint AS "TotalRecordCount" FROM ${countBeforeOrdering ? 'selected' : 'ordered'})`);
   const pageGate = countBeforeOrdering && startIndex > 0
     ? ` WHERE (SELECT "TotalRecordCount" FROM total) > ${bind(startIndex)}` : '';
   ctes.push(`page AS (SELECT "Id"${nativeItemsPlan ? ', "__SlotKey"' : ''}, __ordinal FROM ordered${pageGate} ORDER BY __ordinal${pagination})`);
@@ -2563,7 +2565,9 @@ async function hydrateItemPage(session: PostgresDatabase, selected: readonly Ite
   const ordered: NativeItemRow[] = [];
   for (let offset = 0; offset < slots.length; offset += itemPageSize) {
     const ids = slots.slice(offset, offset + itemPageSize).map(value => value.id);
-    const rows = ids.length ? await session.rows('BaseItems', { whereIn: { Id: ids } }) : [];
+    const rows = ids.length ? await session.rows('BaseItems', {
+      whereIn: { Id: ids }, ...(options.signal && { signal: options.signal }),
+    }) : [];
     const byId = new Map(rows.map(row => [String(row.Id).toLowerCase(), row]));
     for (const id of ids) {
       const row = byId.get(id.toLowerCase());

@@ -1426,7 +1426,7 @@ export class PostgresDatabase implements DomainConnection<PostgresDatabase>, Dom
     options?: PostgresRowsOptions & ConsumerOptions): Promise<PostgresRow[]>;
   async rows(name: string, {
     where = {}, whereIn = {}, whereAny = {}, whereNotNull = [], columns, orderBy, limit, offset = 0,
-    after, consumer = 'runtime'
+    after, consumer = 'runtime', signal
   }: PostgresRowsOptions & ConsumerOptions = {}): Promise<object[]> {
     const table = tableDefinition(name);
     validateRowPagination(limit, offset);
@@ -1497,7 +1497,8 @@ export class PostgresDatabase implements DomainConnection<PostgresDatabase>, Dom
       args.push(limit ?? null, offset);
       sql += ` LIMIT $${args.length - 1} OFFSET $${args.length}`;
     }
-    return (await this.client.query(sql, args)).rows.map(row => decodeRow(row, selected, consumer));
+    const result = await (signal ? this.client.query({ text: sql, values: args, signal }) : this.client.query(sql, args));
+    return result.rows.map(row => decodeRow(row, selected, consumer));
   }
   insert<Table extends PostgresRuntimeTable>(name: Table, values: PostgresRow,
     options?: RuntimeConsumerOptions): Promise<PostgresRuntimeTables[Table]>;

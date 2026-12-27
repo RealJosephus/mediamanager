@@ -79,7 +79,7 @@ import { liveTvChannelTagPlan, visitPostgresRecommendedPrograms, visitPostgresPr
 import { queryPostgresProgramRecordingInfo, queryPostgresSeriesTimerProgramFilter } from './postgres-live-tv-state-query.js';
 import { queryPostgresRecordingFolderSources, orderPostgresRecordingFolders, createPostgresRecordingQuery } from './postgres-live-tv-recordings-query.js';
 import { recordingSourceVisibleWithoutUser, recordingFoldersMissingUser } from './live-tv-recording-folders-access.js';
-import { buildPostgresNamedItemPlan, postgresNamedItemSourcePages, queryPostgresNamedItemPage, queryPostgresNamedItemCounts, queryPostgresNamedSlug } from './postgres-named-items-query.js';
+import { buildPostgresNamedItemPlan, postgresNamedItemSourcePages, queryPostgresNamedItemCounts, queryPostgresNamedSlug } from './postgres-named-items-query.js';
 import { visitPostgresPeople } from './postgres-people-query.js';
 import type { PeopleDiscoveryInput } from './postgres-people-query.js';
 import { visitPostgresMovieRecommendations } from './postgres-movie-recommendations.js';
@@ -275,6 +275,7 @@ type LibraryStateDraft = BaseLibraryState & Partial<Omit<LibraryQueryState, keyo
 };
 export interface LibraryLoadOptions {
   baseRows?: readonly object[];
+  signal?: AbortSignal;
   includeUserData?: boolean;
   includeFolderLinks?: boolean;
   includeLinkGraph?: boolean;
@@ -289,7 +290,7 @@ interface LibraryOperationScope {
   channelAccess?: ChannelAdmission;
 }
 type UserQueryOptions = { user?: LibraryUser | null };
-type NamedSelectionOptions = UserQueryOptions & { autoMusicGenre?: boolean; itemValueTypes?: readonly number[] };
+type NamedSelectionOptions = UserRequestOptions & { autoMusicGenre?: boolean; itemValueTypes?: readonly number[] };
 type ItemDtoRequestOptions = UserQueryOptions & Omit<DtoQuery, 'fields' | 'enableimagetypes'> & {
   embyClient?: boolean;
   fields?: string | DtoQuery['fields'];
@@ -792,7 +793,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }, { signal, readOnly: true, lockTimeoutMs: 250 });
   }
 
-  async load(db: PostgresDatabase, user: LibraryUser | null | undefined, { includeUserData = true, baseRows,
+  async load(db: PostgresDatabase, user: LibraryUser | null | undefined, { includeUserData = true, baseRows, signal,
     includeFolderLinks = false, includeLinkGraph = true, channelAccess, expandPath = this.options.expandPath }: LibraryLoadOptions = {}): Promise<LibraryQueryState> {
     if (baseRows === undefined) throw new TypeError('LibraryService.load requires SQL-scoped baseRows.');
     if (!this.options.userRoot && this.options.programDataPath) {
@@ -806,7 +807,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }
     const loadUserData = Boolean(user && includeUserData);
     const state: LibraryStateDraft = await loadLibrary<PostgresDatabase>(db, { ...this.options, expandPath }, {
-      baseRows, includeFolderLinks, includeLinkGraph, includeUserData: loadUserData, userId: user?.Id,
+      baseRows, includeFolderLinks, includeLinkGraph, includeUserData: loadUserData, userId: user?.Id, signal,
     });
     state.library = this;
     const storedRoot = userRootItem(state);
@@ -1120,21 +1121,21 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   }
 
   async #loadPostgresItemState(db: PostgresDatabase, ids: readonly string[], user: LibraryUser | null | undefined,
-    { includeUserData = true, includeFolderStats = true, navigationRows = [] }:
-      { includeUserData?: boolean; includeFolderStats?: boolean; navigationRows?: readonly NativeItemRow[] } = {}): Promise<LibraryQueryState> {
-    const loaded = await loadPostgresItemGraph(db, ids);
+    { includeUserData = true, includeFolderStats = true, navigationRows = [], signal }:
+      { includeUserData?: boolean; includeFolderStats?: boolean; navigationRows?: readonly NativeItemRow[]; signal?: AbortSignal } = {}): Promise<LibraryQueryState> {
+    const loaded = await loadPostgresItemGraph(db, ids, { signal });
     const requestedIds = new Set(ids.map(idKey));
     const hasRequestedFolder = loaded.some(row => requestedIds.has(idKey(row.Id)) && row.IsFolder === true);
     const restrictFolders = user?.Policy?.EnableAllFolders !== true || Boolean(user?.Policy?.BlockedMediaFolders?.length);
     if (user && includeUserData && includeFolderStats && hasRequestedFolder && !navigationRows.length && restrictFolders) {
-      navigationRows = await loadPostgresNavigationRows(db);
+      navigationRows = await loadPostgresNavigationRows(db, undefined, { signal });
     }
     const graphRows = [...new Map([...navigationRows, ...loaded].map(row => [idKey(row.Id), row])).values()];
     const itemRows = graphRows.filter(row => requestedIds.has(idKey(row.Id)));
-    const state = await this.load(db, user, { includeUserData, baseRows: graphRows });
+    const state = await this.load(db, user, { includeUserData, baseRows: graphRows, signal });
     if (user && includeUserData && includeFolderStats) {
       state.folderStats = await this.#folderStats(db,
-        itemRows.filter(row => row.IsFolder === true).map(row => row.Id), user, state);
+        itemRows.filter(row => row.IsFolder === true).map(row => row.Id), user, state, { signal });
     }
     return state;
   }
@@ -1655,8 +1656,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
 
   async #filterPostgresStandalonePage<Item extends RatedItem>(db: PostgresDatabase, items: readonly Item[], user: LibraryUser | null | undefined, state: LibraryQueryState, {
     skipRelatedNameCheck = false,
-    checkStandaloneParents = false,
-  }: Pick<VisibilityCheckOptions, "skipRelatedNameCheck" | "checkStandaloneParents"> = {}): Promise<readonly Item[]> {
+    checkStandaloneParents = false, signal,
+  }: Pick<VisibilityCheckOptions, "skipRelatedNameCheck" | "checkStandaloneParents"> & { signal?: AbortSignal } = {}): Promise<readonly Item[]> {
+    signal?.throwIfAborted();
     if (!user || !items.length) return items;
     if (checkStandaloneParents) return this.#filterPostgresStandaloneBatch(db, items, user, state);
     const boxSetIds = items.filter(item => item.Type === 'BoxSet').map(item => item.Id);
@@ -1677,7 +1679,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         const batch = candidates.slice(offset, offset + 128);
         const page = await queryPostgresItemPage(db, { ids: batch.map(item => item.Id) }, {
           scope: { ids: batch.map(item => item.Id) },
-          userId: user.Id,
+          userId: user.Id, signal, omitTotal: true,
           includeOwnedItems: true,
           includeAlternateVersions: true,
           resumableMode: 'memory',
@@ -1845,7 +1847,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     let result: { Items: { Name: string; Id?: string }[]; TotalRecordCount: number } = { Items: [], TotalRecordCount: 0 };
     await this.#queryItems(media, { user, signal, isApiKey, embyClient: true, aggregateFacets: true }, async (db, plan) => {
       if (tags && !tags.matches) return;
-      result = page.facet === 'tags' ? await queryEmbyTags(db, plan, page) : await queryEmbyFilterPage(db, plan, page);
+      result = page.facet === 'tags' ? await queryEmbyTags(db, plan, page, signal) : await queryEmbyFilterPage(db, plan, page, signal);
     });
     return result;
   }
@@ -1861,7 +1863,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }
     let result: NamePrefix[] = [];
     await this.#queryItems(filters, { user, signal, isApiKey, embyClient: true, aggregateFacets: Boolean(tags) }, async (db, plan) => {
-      result = page ? await queryEmbyTagPrefixes(db, plan, page) : await queryItemNamePrefixes(db, plan);
+      result = page ? await queryEmbyTagPrefixes(db, plan, page, signal) : await queryItemNamePrefixes(db, plan, signal);
     });
     return result;
   }
@@ -1875,13 +1877,13 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const type = `substring(${nativeTextSql(db.schemaName).projection('item."Type"')} from '[^.]+$')`;
       const parameters = [...plan.values, page.startIndex, page.limit ?? null];
       const direction = page.descending ? 'DESC' : 'ASC';
-      const rows = await db.client.query<{ name: string | null; hits: number; total: number }>(`WITH matches AS (${plan.text}),
+      const rows = await db.client.query<{ name: string | null; hits: number; total: number }>({ text: `WITH matches AS (${plan.text}),
         counts AS (SELECT CASE ${type} WHEN 'LiveTvProgram' THEN 'Program' WHEN 'LiveTvChannel' THEN 'TvChannel'
             WHEN 'PlaylistsFolder' THEN 'ManualPlaylistsFolder' ELSE ${type} END AS name, count(*)::int AS hits
           FROM matches JOIN "BaseItems" item ON item."Id" = matches."Id" GROUP BY 1)
         SELECT name, hits, total FROM (SELECT count(*)::int AS total FROM counts) totals
         LEFT JOIN (SELECT * FROM counts ORDER BY name ${direction} OFFSET $${parameters.length - 1} LIMIT $${parameters.length}) page ON true
-        ORDER BY name ${direction}`, parameters);
+        ORDER BY name ${direction}`, values: parameters, signal });
       for (const { name, hits, total } of rows.rows) {
         result.TotalRecordCount = total;
         if (name) result.Items.push({ Name: name, Count: hits });
@@ -1921,7 +1923,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
 
   async getLiveTvView({ user = null, includeChannelTags = false, signal }: ItemQueryRequestOptions & { includeChannelTags?: boolean } = {}) {
     return this.#runWithStates(async db => {
-      const state = await this.load(db, user, { baseRows: await loadPostgresNavigationRows(db) });
+      const state = await this.load(db, user, { baseRows: await loadPostgresNavigationRows(db, undefined, { signal }), signal });
       const root = await this.userViews.global('livetv', this.options.localization?.text('HeaderLiveTV') ?? 'Live TV', db, state);
       const options = dtoOptions({}, true);
       await this.#prefetchPostgresDtos([root], state, user, options);
@@ -1931,7 +1933,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const plan = liveTvChannelTagPlan(db, {}, {
         rootId: root.Id, userId: user?.Id, visibility: await this.#channelVisibility(state, user),
       });
-      const tags = await queryEmbyTags(db, plan, { facet: 'tags', startIndex: 0, limit: 1, descending: false, enableTotalRecordCount: false });
+      const tags = await queryEmbyTags(db, plan, { facet: 'tags', startIndex: 0, limit: 1, descending: false, enableTotalRecordCount: false }, signal);
       return { view, hasChannelTags: tags.Items.length > 0 };
     }, { signal });
   }
@@ -1941,9 +1943,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return visibility;
   }
 
-  async #liveTvScope(db: PostgresDatabase, user: LibraryUser | null) {
-    const navigationRows = await loadPostgresNavigationRows(db);
-    const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows });
+  async #liveTvScope(db: PostgresDatabase, user: LibraryUser | null, signal?: AbortSignal) {
+    const navigationRows = await loadPostgresNavigationRows(db, undefined, { signal });
+    const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows, signal });
     const root = await this.userViews.global('livetv', this.options.localization?.text('HeaderLiveTV') ?? 'Live TV', db, navigation);
     return { navigationRows, rootId: root.Id, userId: user?.Id, visibility: await this.#channelVisibility(navigation, user) };
   }
@@ -1955,9 +1957,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   async queryLiveTvChannelTags(input: LiveTvItemsInput, { user = null, signal }: ItemQueryRequestOptions,
     page: EmbyTagPage, prefixes = false) {
     return this.#runWithStates(async db => {
-      const plan = liveTvChannelTagPlan(db, input, await this.#liveTvScope(db, user));
-      if (prefixes) return await queryEmbyTagPrefixes(db, plan, page);
-      return queryEmbyTags(db, plan, page);
+      const plan = liveTvChannelTagPlan(db, input, await this.#liveTvScope(db, user, signal));
+      if (prefixes) return await queryEmbyTagPrefixes(db, plan, page, signal);
+      return queryEmbyTags(db, plan, page, signal);
     }, { signal });
   }
 
@@ -2334,10 +2336,10 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   }
 
   async #namedQueryContext(db: PostgresDatabase, user: LibraryUser | null | undefined, parentId?: string | null,
-    searchTerm?: string | null): Promise<NamedQueryContext> {
-    const requested = parentId === undefined ? [] : await loadPostgresRowsByIds(db, [parentId]);
-    const navigation = await loadPostgresPageGraph(db, requested, await loadPostgresNavigationRows(db, parentId));
-    const state = await this.load(db, user, { includeUserData: false, baseRows: navigation });
+    searchTerm?: string | null, signal?: AbortSignal): Promise<NamedQueryContext> {
+    const requested = parentId === undefined ? [] : await loadPostgresRowsByIds(db, [parentId], { signal });
+    const navigation = await loadPostgresPageGraph(db, requested, await loadPostgresNavigationRows(db, parentId, { signal }), { signal });
+    const state = await this.load(db, user, { includeUserData: false, baseRows: navigation, signal });
     const requestedItem = parentId === undefined ? null : state.byId.get(idKey(parentId));
     if (parentId !== undefined && (!nonemptyId(parentId) || !requestedItem)) throw libraryError(400, 'Error processing request.');
     const rootFolders = await this.navigationChildren(state, user);
@@ -2371,10 +2373,10 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   }
 
   async #filterQueryContext(db: PostgresDatabase, user: LibraryUser | null | undefined,
-    input: { parentId?: string | null; recursive?: boolean }, legacy: boolean) {
-    const requested = input.parentId === undefined ? [] : await loadPostgresRowsByIds(db, [input.parentId]);
-    const navigation = await loadPostgresPageGraph(db, requested, await loadPostgresNavigationRows(db, input.parentId));
-    const state = await this.load(db, user, { includeUserData: false, baseRows: navigation });
+    input: { parentId?: string | null; recursive?: boolean }, legacy: boolean, signal?: AbortSignal) {
+    const requested = input.parentId === undefined ? [] : await loadPostgresRowsByIds(db, [input.parentId], { signal });
+    const navigation = await loadPostgresPageGraph(db, requested, await loadPostgresNavigationRows(db, input.parentId, { signal }), { signal });
+    const state = await this.load(db, user, { includeUserData: false, baseRows: navigation, signal });
     let parent;
     if (input.parentId !== undefined) {
       if (!nonemptyId(input.parentId)) throw libraryError(400, 'Error processing request.');
@@ -2460,11 +2462,12 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   }
 
   async querySearchHints(input: SearchHintInput, { user = null, signal }: UserRequestOptions = {}) {
+    signal?.throwIfAborted();
     const parameters = searchHintParameters(input);
     const externalScores = parameters ? await this.#externalSearch(parameters.provider, user, signal) : undefined;
     return this.#runWithStates(async db => {
-      const navigationRows = await loadPostgresNavigationRows(db, input.parentId);
-      const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows });
+      const navigationRows = await loadPostgresNavigationRows(db, input.parentId, { signal });
+      const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows, signal });
       const visibility = user ? await this.#postgresUserViewVisibility(navigation, user) : undefined;
       const plan = buildSearchHintsPlan(db, input, {
         userId: user?.Id,
@@ -2477,11 +2480,12 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       if (!plan) return { SearchHints, TotalRecordCount: 0 };
       const { total } = await visitPostgresItemPlanPages(db, plan, { signal }, async page => {
         if (!page.rows.length) return;
-        const baseRows = await loadPostgresPageGraph(db, page.rows, navigationRows);
-        const state = await this.load(db, user, { baseRows, includeUserData: false });
+        const baseRows = await loadPostgresPageGraph(db, page.rows, navigationRows, { signal });
+        const state = await this.load(db, user, { baseRows, includeUserData: false, signal });
         await withCleanup(async () => {
+          signal?.throwIfAborted();
           const items = page.rows.map(row => state.byId.get(idKey(row.Id))).filter(hasItem);
-          SearchHints.push(...await projectSearchHints(items, state, this.options));
+          SearchHints.push(...await projectSearchHints(items, state, this.options, signal));
         }, [() => state.dispose({ session: db })], 'Search hint page cleanup failed.');
       });
       return { SearchHints, TotalRecordCount: total };
@@ -2559,13 +2563,13 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }, { channelViews: true, channelItems: requestsItemField(input, 'CanDelete'), signal });
   }
 
-  async queryItemFilters(input: ItemFacetsInput = {}, { user = null, legacy = false }: UserQueryOptions & { legacy?: boolean } = {}) {
+  async queryItemFilters(input: ItemFacetsInput = {}, { user = null, legacy = false, signal }: UserRequestOptions & { legacy?: boolean } = {}) {
     const types = input.includeItemTypes ?? [];
     const bypassParent = types.length === 1 && ['Trailer', 'Program'].includes(types[0]);
     if (legacy && bypassParent) return { Genres: [], Tags: [], OfficialRatings: [], Years: [] };
     return this.#runWithStates(async db => {
       const context = await this.#filterQueryContext(db, user,
-        bypassParent ? { ...input, parentId: undefined } : input, legacy);
+        bypassParent ? { ...input, parentId: undefined } : input, legacy, signal);
       if (context.empty) return { Genres: [], Tags: [], OfficialRatings: [], Years: [],
         ...(!legacy && { AudioLanguages: [], SubtitleLanguages: [] }) };
       const query: PostgresItemQuery = { includeitemtypes: types };
@@ -2578,25 +2582,32 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         streamQuery.includeitemtypes = [...types, 'Episode'];
       }
       const facets = await queryPostgresItemFilters(db, { query, streamQuery, ...context, userId: user?.Id,
-        legacy, includeLanguages: types.some(type => ['Movie', 'Series', 'Season', 'Episode'].includes(type)),
+        legacy, signal, includeLanguages: types.some(type => ['Movie', 'Series', 'Season', 'Episode'].includes(type)),
         languageResolver: loadLocalizationData().languageResolverData() });
       if (legacy) return facets;
       const kind = types.length === 1 && ['MusicAlbum', 'MusicVideo', 'MusicArtist', 'Audio'].includes(types[0])
         ? 'MusicGenre' : 'Genre';
-      const genres = await queryPostgresNamedItemPage(db, { kind, mediaQuery: query, ...context, userId: user?.Id });
-      return { Genres: genres.rows.map(row => ({ Name: row.Name ?? '', Id: idKey(row.Id) })), ...facets };
-    }, { channelViews: Boolean(user) });
+      const plan = buildPostgresNamedItemPlan(db, { kind, mediaQuery: query, ...context, userId: user?.Id,
+        enableTotalRecordCount: false });
+      const Genres: { Name: string; Id: string }[] = [];
+      await visitPostgresItemPlanPages(db, plan, { signal }, page => {
+        for (const row of page.rows) Genres.push({ Name: row.Name ?? '', Id: idKey(row.Id) });
+      });
+      return { Genres, ...facets };
+    }, { channelViews: Boolean(user), signal });
   }
 
   async #namedSelection(db: PostgresDatabase, kind: string, input: NamedDiscoveryRequest,
-    { user = null, autoMusicGenre, itemValueTypes }: NamedSelectionOptions) {
-    const context = await this.#namedQueryContext(db, user, input.parentId, input.searchTerm);
+    { user = null, autoMusicGenre, itemValueTypes, signal }: NamedSelectionOptions) {
+    signal?.throwIfAborted();
+    const context = await this.#namedQueryContext(db, user, input.parentId, input.searchTerm, signal);
     if (autoMusicGenre && context.musicGenreParent) kind = 'MusicGenre';
     const extra = { ...input.namedQuery };
     if (extra.ids?.length === 0) return null;
     if (extra.studios?.length) {
       const ids = [];
       for (const name of extra.studios) {
+        signal?.throwIfAborted();
         try { ids.push((await this.getStudio(name)).Id); } catch { /* A failed native selector is dropped. */ }
       }
       extra.studioids = ids;
@@ -2622,39 +2633,49 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   async queryNamedPrefixes(kind: string, input: NamedDiscoveryRequest, options: NamedSelectionOptions & { signal: AbortSignal }) {
     return this.#runWithStates(async db => {
       const selection = await this.#namedSelection(db, kind, input, options);
-      return selection ? await queryItemNamePrefixes(db, buildPostgresNamedItemPlan(db, selection)) : [];
+      return selection ? await queryItemNamePrefixes(db, buildPostgresNamedItemPlan(db, {
+        ...selection, enableTotalRecordCount: false,
+      }), options.signal) : [];
     }, { channelViews: Boolean(options.user), signal: options.signal });
   }
 
   async queryNamedItems(requestedKind: string, input: NamedDiscoveryRequest = {}, selectionOptions: NamedSelectionOptions = {}) {
-    const { user = null } = selectionOptions;
+    const { user = null, signal } = selectionOptions;
     return this.#runWithStates(async db => {
       const selection = await this.#namedSelection(db, requestedKind, input, selectionOptions);
       if (!selection) return { Items: [], TotalRecordCount: 0, StartIndex: input.startIndex ?? 0 };
       const { kind, mediaQuery, nameQuery, ...context } = selection;
-      const page = await queryPostgresNamedItemPage(db, { ...selection,
+      const plan = buildPostgresNamedItemPlan(db, { ...selection,
         startIndex: input.startIndex ?? 0, limit: input.limit, enableTotalRecordCount: input.enableTotalRecordCount !== false });
-      const state = await this.load(db, user, { baseRows: await loadPostgresPageGraph(db, page.rows, context.navigation) });
       // Named-query counts have their own scope and inheritance rules, so this
       // controller projects them after the ordinary DTO fields.
       const includeCounts = input.fields?.some(field => field.toLowerCase() === 'itemcounts');
       const options = dtoOptions({ ...input,
         fields: input.fields?.filter(field => field.toLowerCase() !== 'itemcounts') });
-      const items = page.rows.map(row => state.byId.get(idKey(row.Id))).filter(hasItem);
-      await this.#prefetchPostgresDtos(items, state, user, options);
-      const counts = includeCounts ? await queryPostgresNamedItemCounts(db, {
-        kind, ids: items.map(item => item.Id), query: { excludeitemtypes: mediaQuery.excludeitemtypes,
-          mediatypes: mediaQuery.mediatypes, ...(nameQuery.isplayed === undefined ? {} : { isplayed: nameQuery.isplayed }) },
-        ...context,
-      }) : new Map();
-      const dtos = [];
-      for (const item of items) {
-        const dto = await projectItem(item, state, user, options, this.options);
-        if (counts.has(idKey(item.Id))) Object.assign(dto, counts.get(idKey(item.Id)));
-        dtos.push(dto);
-      }
-      return { Items: dtos, TotalRecordCount: page.total, StartIndex: page.startIndex };
-    }, { channelViews: Boolean(user) });
+      const Items: ItemDto[] = [];
+      const { total, startIndex } = await visitPostgresItemPlanPages(db, plan, { signal }, async page => {
+        if (!page.rows.length) return;
+        const baseRows = await loadPostgresPageGraph(db, page.rows, context.navigation, { signal });
+        const state = await this.load(db, user, { baseRows, signal });
+        await withCleanup(async () => {
+          signal?.throwIfAborted();
+          const items = page.rows.map(row => state.byId.get(idKey(row.Id))).filter(hasItem);
+          await this.#prefetchPostgresDtos(items, state, user, options);
+          const counts = includeCounts ? await queryPostgresNamedItemCounts(db, {
+            kind, ids: items.map(item => item.Id), query: { excludeitemtypes: mediaQuery.excludeitemtypes,
+              mediatypes: mediaQuery.mediatypes, ...(nameQuery.isplayed === undefined ? {} : { isplayed: nameQuery.isplayed }) },
+            ...context, signal,
+          }) : new Map();
+          for (const item of items) {
+            signal?.throwIfAborted();
+            const dto = await projectItem(item, state, user, options, this.options);
+            if (counts.has(idKey(item.Id))) Object.assign(dto, counts.get(idKey(item.Id)));
+            Items.push(dto);
+          }
+        }, [() => state.dispose({ session: db })], 'Named item page cleanup failed.');
+      });
+      return { Items, TotalRecordCount: total, StartIndex: startIndex };
+    }, { channelViews: Boolean(user), signal });
   }
 
   async getStudioDto(name: string, { user = null }: UserQueryOptions = {}) {
@@ -2663,8 +2684,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
 
   queryPeople(input: PeopleDiscoveryInput & DtoQuery & { fields: readonly string[] }, { user = null, signal }: UserRequestOptions = {}) {
     return this.#runWithStates(async db => {
-      const navigationRows = await loadPostgresNavigationRows(db);
-      const navigation = await this.load(db, user, { baseRows: navigationRows, includeUserData: false });
+      const navigationRows = await loadPostgresNavigationRows(db, undefined, { signal });
+      const navigation = await this.load(db, user, { baseRows: navigationRows, includeUserData: false, signal });
       const policy = user?.Policy;
       const restricted = policy && (policy.EnableAllFolders !== true || policy.BlockedMediaFolders?.length
         || (user.MaxParentalRatingScore ?? policy.MaxParentalRatingScore ?? policy.MaxParentalRating) != null
@@ -2681,12 +2702,15 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       }, async names => {
         if (!names.length) return;
         const ids = names.map(name => nativePersonIdentity(name, this.options).Id);
-        const state = await this.#loadPostgresItemState(db, ids, user, { navigationRows });
+        const state = await this.#loadPostgresItemState(db, ids, user, { navigationRows, signal });
         await withCleanup(async () => {
           const items = ids.map(id => state.byId.get(idKey(id))).filter(hasItem).filter(item => item.Type === 'Person');
-          const visible = await this.#filterPostgresStandalonePage(db, items, user, state, { skipRelatedNameCheck: true });
+          const visible = await this.#filterPostgresStandalonePage(db, items, user, state, { skipRelatedNameCheck: true, signal });
           await this.#prefetchPostgresDtos(visible, state, user, options);
-          for (const item of visible) Items.push(await projectItem(item, state, user, options, this.options));
+          for (const item of visible) {
+            signal?.throwIfAborted();
+            Items.push(await projectItem(item, state, user, options, this.options));
+          }
         }, [() => state.dispose({ session: db })], 'People query page cleanup failed.');
       });
       return { Items, TotalRecordCount: total, StartIndex: startIndex };
@@ -3565,9 +3589,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     if (requestedParentRow) {
       // Parent authorization for linked containers depends on their bounded
       // linked/ancestor graph, not merely the navigation entity itself.
-      navigationRows = await loadPostgresPageGraph(db, [requestedParentRow], navigationRows);
+      navigationRows = await loadPostgresPageGraph(db, [requestedParentRow], navigationRows, { signal });
     }
-    const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows });
+    const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows, signal });
     const suppliedParent = query.parentid ? navigation.byId.get(idKey(query.parentid)) : undefined;
     // A saved link can outlive the target or its sharing policy. Check the
     // same snapshot used for member paging before dispatch can select a root.
@@ -4119,8 +4143,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     const Items: (NativeItemEntity | ItemDto)[] = [];
     const { total, startIndex } = await visitPostgresItemPlanPages(db, pagePlan, postgresQueryOptions, async page => {
       signal?.throwIfAborted();
-      const graphRows = await loadPostgresPageGraph(db, page.rows, navigationRows);
-      const state = await this.load(db, user, { baseRows: graphRows });
+      const graphRows = await loadPostgresPageGraph(db, page.rows, navigationRows, { signal });
+      const state = await this.load(db, user, { baseRows: graphRows, signal });
       await withCleanup(async () => {
         const items: NativeItemEntity[] = [];
         const entryIds = new Map<string, string[]>();
@@ -4146,14 +4170,14 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
           }
         } else items.push(...page.rows.map(row => state.byId.get(idKey(row.Id))).filter(hasItem));
         state.folderStats = await this.#folderStats(db,
-          items.filter(item => item.IsFolder).map(item => item.Id), user, state);
+          items.filter(item => item.IsFolder).map(item => item.Id), user, state, { signal });
         if (!options) {
           if (visitNativePage) await visitNativePage(items);
           else Items.push(...items);
           return;
         }
         const projectionItems = searchScores && user
-          ? await this.#filterPostgresStandalonePage(db, items, user, state, { skipRelatedNameCheck: true })
+          ? await this.#filterPostgresStandalonePage(db, items, user, state, { skipRelatedNameCheck: true, signal })
           : items;
         await this.#prefetchPostgresDtos(projectionItems, state, user, options);
         const linked: ItemDto[] = [];

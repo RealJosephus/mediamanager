@@ -17,6 +17,7 @@ export type PostgresExchangeRow<Runtime> = { [Column in keyof Runtime]: Exchange
 
 export type PostgresRow = Record<string, unknown>;
 export interface PostgresRowsOptions<Column extends string = string, Field extends Column = Column> {
+  signal?: AbortSignal;
   where?: Readonly<Partial<Record<Column, unknown>>>;
   whereIn?: PostgresValueLists<Column>;
   whereAny?: PostgresValueLists<Column>;
