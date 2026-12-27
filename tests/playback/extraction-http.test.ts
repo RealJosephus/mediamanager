@@ -4,7 +4,7 @@ import type { ObservationVariants } from '../helpers/observation-variants.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -19,7 +19,9 @@ import { createTestRuntime } from '../helpers/runtime.ts';
 import { createPlaybackState } from './runtime-state.ts';
 import { probeStreamRow } from '../../src/library/probe-service.js';
 import { extractionFixture } from './extraction-fixture.ts';
+import { bitmapCue } from './bitmap-cue.ts';
 import reference from './fixtures/extraction-reference.json' with { type: 'json' };
+import graphical from './fixtures/graphical-subtitle-reference.json' with { type: 'json' };
 import remux from './fixtures/remux-reference.json' with { type: 'json' };
 import errors from './fixtures/extraction-errors.json' with { type: 'json' };
 import libraryFixture from '../library/fixtures/reference-media.json' with { type: 'json' };
@@ -165,9 +167,82 @@ test('real embedded extraction, attachment MVC errors and controller disconnect 
   }
 });
 
-test('one playing MKV delivers overlapping SubRip and ASS tracks concurrently without changing the reported primary', {
-  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES, timeout: 90000,
-}, async t => {
+type Pair = 'text' | 'pgs' | 'mixed';
+
+async function pairedMovie(root: string, pair: Pair) {
+  const movie = remux.sources[0];
+  const video = path.join(root, 'video.mkv'), file = path.join(root, 'paired.mkv');
+  await writeFile(video, Buffer.from(movie.media, 'base64'));
+  const inputs = ['-nostdin', '-v', 'error', '-copyts', '-i', video];
+  let formats: string[], streams;
+  if (pair === 'text') {
+    // Keep the original packets and cue times. The extraction fixture alone has
+    // no video stream and would not exercise video PlaybackInfo negotiation.
+    const captions = path.join(root, 'captions.mkv');
+    await writeFile(captions, Buffer.from(reference.sources[0].media, 'base64'));
+    inputs.push('-i', captions);
+    formats = ['srt', 'ass'];
+    streams = source.MediaStreams.filter(stream => stream.Type === 'Subtitle');
+  } else {
+    const first = path.join(root, 'first.sup'), second = path.join(root, pair === 'pgs' ? 'second.sup' : 'vobsub.mks');
+    await writeFile(first, bitmapCue(80, 45000, 180000));
+    inputs.push('-f', 'sup', '-i', first);
+    if (pair === 'pgs') {
+      // Both graphics are visible at 1.5 s, with distinct positions and lifetimes.
+      await writeFile(second, bitmapCue(160, 67500, 198000));
+      inputs.push('-f', 'sup');
+    } else {
+      const sample = graphical.sources.find(value => value.name === 'vobsub.mks');
+      assert.ok(sample);
+      await writeFile(second, Buffer.from(sample.media, 'base64'));
+    }
+    inputs.push('-i', second);
+    formats = ['pgssub', pair === 'pgs' ? 'pgssub' : 'dvdsub'];
+    streams = formats.map((Codec, index) => ({ Type: 'Subtitle', Codec, Width: 720, Height: 480,
+      IsDefault: !index, IsForced: false, IsExternal: false, IsTextSubtitleStream: false, SupportsExternalStream: true, TimeBase: '1/1000' }));
+  }
+  execFileSync(validationExecutable('ffmpeg'), [...inputs, '-map', '0:v:0', '-map', '0:a:0', '-map', '1:s:0', '-map',
+    pair === 'text' ? '1:s:1' : '2:s:0', '-c', 'copy', '-avoid_negative_ts', 'disabled', file], { windowsHide: true });
+  return { bytes: await readFile(file), formats, streams: [...movie.source.MediaStreams.slice(0, 2), ...streams],
+    duration: BigInt(movie.source.RunTimeTicks) };
+}
+
+// Matroska does not carry the original SUP decoder timestamps. Preserve every
+// presentation timestamp and complete segment, including the bitmap and clear.
+function pgsSegments(bytes: Buffer) {
+  const segments = [];
+  for (let offset = 0; offset < bytes.length;) {
+    assert.equal(bytes.toString('ascii', offset, offset + 2), 'PG');
+    const end = offset + 13 + bytes.readUInt16BE(offset + 11);
+    assert.ok(end <= bytes.length);
+    segments.push({ pts: bytes.readUInt32BE(offset + 2), segment: bytes.subarray(offset + 10, end) });
+    offset = end;
+  }
+  return segments;
+}
+
+function checkVobSub(bytes: Buffer) {
+  const expected = graphical.outputs.find(entry => entry.source === 'vobsub.mks')?.packetProjection;
+  assert.ok(expected);
+  const actual = JSON.parse(execFileSync(validationExecutable('ffprobe'), [
+    '-v', 'error', '-show_packets', '-show_streams', '-show_data_hash', 'sha256',
+    '-show_entries', 'stream=codec_name,width,height:packet=pts,dts,size,data_hash', '-of', 'json', '-i', 'pipe:0',
+  ], { input: bytes, windowsHide: true, encoding: 'utf8' }));
+  assert.equal(actual.streams.length, 1);
+  const { codec_name, width, height } = actual.streams[0];
+  assert.deepEqual({ codec_name, width, height }, { codec_name: 'dvd_subtitle', width: 720, height: 480 });
+  assert.deepEqual(actual.packets, expected.packets.map(({ pts, dts, size, data_hash }) => ({ pts, dts, size, data_hash })));
+}
+
+const pairOptions = { skip: !process.env.MEDIAMANAGER_TEST_POSTGRES, timeout: 90000 };
+test('one playing MKV delivers overlapping SubRip and ASS tracks concurrently without changing the reported primary',
+  pairOptions, t => playPair(t, 'text'));
+test('one playing MKV preserves independent PGS pictures, timestamps and validators on two concurrent SUP deliveries',
+  pairOptions, t => playPair(t, 'pgs'));
+test('one playing MKV delivers concurrent PGS and VobSub as independent SUP and Matroska subtitle resources',
+  pairOptions, t => playPair(t, 'mixed'));
+
+async function playPair(t: import('node:test').TestContext, pair: Pair) {
   const state = await createPlaybackState();
   let fixture: Awaited<ReturnType<typeof extractionFixture>> | undefined, database: PostgresDatabase | undefined;
   let runtime: Awaited<ReturnType<typeof createTestRuntime>> | undefined;
@@ -182,23 +257,12 @@ test('one playing MKV delivers overlapping SubRip and ASS tracks concurrently wi
     if (failures.length) throw new AggregateError(failures, 'Dual subtitle HTTP fixture cleanup failed.');
   });
 
-  // Keep the original packets and cue times. The extraction fixture alone has
-  // no video stream and would not exercise video PlaybackInfo negotiation.
-  const movie = remux.sources[0];
-  const video = path.join(state.root, 'video.mkv'), captions = path.join(state.root, 'captions.mkv');
-  const file = path.join(state.root, 'paired.mkv');
-  await writeFile(video, Buffer.from(movie.media, 'base64'));
-  await writeFile(captions, Buffer.from(reference.sources[0].media, 'base64'));
-  execFileSync(validationExecutable('ffmpeg'), ['-nostdin', '-v', 'error', '-copyts', '-i', video, '-i', captions,
-    '-map', '0:v:0', '-map', '0:a:0', '-map', '1:s:0', '-map', '1:s:1', '-c', 'copy', '-avoid_negative_ts', 'disabled', file],
-  { windowsHide: true });
-  const bytes = await readFile(file);
+  const { bytes, formats, streams, duration } = await pairedMovie(state.root, pair);
   fixture = await extractionFixture({ '/media.mkv': bytes });
   database = await createPostgresTestDatabase(null, 'dual_subtitles');
   await seedLibrary(database);
-  await database.update('BaseItems', { Id: itemId }, { Path: source.Path, RunTimeTicks: BigInt(movie.source.RunTimeTicks),
+  await database.update('BaseItems', { Id: itemId }, { Path: source.Path, RunTimeTicks: duration,
     Size: BigInt(bytes.length), Data: JSON.stringify({ VideoType: 'VideoFile', Container: 'mkv', HasSubtitles: true, Size: bytes.length }) });
-  const streams = [...movie.source.MediaStreams.slice(0, 2), ...source.MediaStreams.filter(stream => stream.Type === 'Subtitle')];
   for (const [Index, stream] of streams.entries()) {
     await database.insert('MediaStreamInfos', probeStreamRow(itemId, { ...stream, Index }));
   }
@@ -224,17 +288,20 @@ test('one playing MKV delivers overlapping SubRip and ASS tracks concurrently wi
     MediaSourceId: id, SubtitleStreamIndex: 2, EnableDirectPlay: true, EnableDirectStream: false, EnableTranscoding: false,
     DeviceProfile: { MaxStreamingBitrate: 100000000,
       DirectPlayProfiles: [{ Type: 'Video', Container: 'mkv', VideoCodec: 'h264', AudioCodec: 'aac' }],
-      SubtitleProfiles: [{ Format: 'srt', Method: 'External' }, { Format: 'ass', Method: 'External' }] },
+      SubtitleProfiles: [...new Set(formats)].map(Format => ({ Format, Method: 'External',
+        ...(Format === 'dvdsub' ? { Container: 'mks' } : {}) })) },
   });
   assert.equal(playback.status, 200);
   const { MediaSources, PlaySessionId } = await playback.json();
   assert.equal(MediaSources.length, 1);
   const media = MediaSources[0];
   assert.equal(media.Id, id);
+  assert.equal(media.SupportsDirectPlay, true);
+  assert.ok(!media.TranscodingUrl);
   assert.equal(media.DefaultSubtitleStreamIndex, 2);
   const tracks = media.MediaStreams.filter((stream: { Type: string }) => stream.Type === 'Subtitle');
   assert.equal(tracks.length, 2);
-  const urls = ['srt', 'ass'].map((format, ordinal) => {
+  const urls = formats.map((format, ordinal) => {
     const track = tracks[ordinal];
     assert.equal(track.Index, ordinal + 2);
     assert.equal(track.IsExternal, false);
@@ -245,6 +312,16 @@ test('one playing MKV delivers overlapping SubRip and ASS tracks concurrently wi
     assert.equal(url.searchParams.get('ApiKey'), AccessToken);
     return url;
   });
+  const before = fixture.requests.length;
+  await Promise.all(urls.map(async signed => {
+    const anonymous = new URL(signed);
+    anonymous.searchParams.delete('ApiKey');
+    const response = await fetch(anonymous, { signal: t.signal, headers: { Range: 'bytes=0-7' } });
+    assert.equal(response.status, 401);
+    await response.arrayBuffer();
+  }));
+  assert.equal(fixture.requests.length, before, 'An unauthenticated range must not reach either media reader.');
+  assert.deepEqual(selections, []);
   const playing = { ItemId: id, MediaSourceId: id, PlaySessionId, SubtitleStreamIndex: 2, PositionTicks: 15000000,
     AudioStreamIndex: 1, CanSeek: true, IsPaused: true, PlayMethod: 'DirectPlay' };
   assert.equal((await post('/Sessions/Playing', playing)).status, 204);
@@ -287,7 +364,8 @@ test('one playing MKV delivers overlapping SubRip and ASS tracks concurrently wi
   const read = async (url: URL) => {
     const response = await fetch(url, { signal: t.signal });
     assert.equal(response.status, 200, url.pathname);
-    return { type: response.headers.get('content-type'), text: (await response.text()).replaceAll('\r\n', '\n') };
+    return { type: response.headers.get('content-type'), tag: response.headers.get('etag'),
+      bytes: Buffer.from(await response.arrayBuffer()) };
   };
   const pending = urls.map(read);
   try {
@@ -303,26 +381,60 @@ test('one playing MKV delivers overlapping SubRip and ASS tracks concurrently wi
     await Promise.allSettled(pending);
     fixture.adapter.openRead = original;
   }
-  const [srt, ass] = await Promise.all(pending);
+  const [first, second] = await Promise.all(pending);
   await runtime.playback.drainSubtitlePreparations();
   assert.equal(held, closed);
-  assert.equal(srt.type, 'application/x-subrip');
-  assert.equal(ass.type, 'text/x-ssa');
-  assert.match(srt.text, /00:00:01,000 --> 00:00:02,500\nEmbedded 中文 & <i>first<\/i>/u);
-  assert.match(srt.text, /00:00:03,000 --> 00:00:04,000\nSecond/u);
-  assert.match(ass.text, /^Dialogue: 0,0:00:01\.00,0:00:03\.00,Default,,0,0,0,,ASS text$/mu);
-  assert.doesNotMatch(ass.text, /Embedded 中文/u);
-  assert.doesNotMatch(srt.text, /ASS text/u);
+  if (pair === 'text') {
+    const srt = first.bytes.toString('utf8').replaceAll('\r\n', '\n');
+    const ass = second.bytes.toString('utf8').replaceAll('\r\n', '\n');
+    assert.equal(first.type, 'application/x-subrip');
+    assert.equal(second.type, 'text/x-ssa');
+    assert.match(srt, /00:00:01,000 --> 00:00:02,500\nEmbedded 中文 & <i>first<\/i>/u);
+    assert.match(srt, /00:00:03,000 --> 00:00:04,000\nSecond/u);
+    assert.match(ass, /^Dialogue: 0,0:00:01\.00,0:00:03\.00,Default,,0,0,0,,ASS text$/mu);
+    assert.doesNotMatch(ass, /Embedded 中文/u);
+    assert.doesNotMatch(srt, /ASS text/u);
+  } else {
+    assert.equal(first.type, 'application/octet-stream');
+    assert.deepEqual(pgsSegments(first.bytes), pgsSegments(bitmapCue(80, 45000, 180000)));
+    if (pair === 'pgs') {
+      assert.equal(second.type, first.type);
+      assert.deepEqual(pgsSegments(second.bytes), pgsSegments(bitmapCue(160, 67500, 198000)));
+    } else {
+      assert.equal(second.type, 'video/x-matroska');
+      checkVobSub(second.bytes);
+    }
+    assert.notEqual(first.tag, second.tag);
+    await Promise.all([first, second].map(async (track, index) => {
+      const tag = '"' + createHash('sha256').update(track.bytes).digest('hex') + '"';
+      assert.equal(track.tag, tag);
+      const other = index === 0 ? second : first;
+      assert.ok(other.tag);
+      const range = (validator: string) => fetch(urls[index], { signal: t.signal,
+        headers: { Range: 'bytes=8-47', 'If-Range': validator } });
+      const [own, stale] = await Promise.all([range(tag), range(other.tag)]);
+      assert.equal(own.status, 206);
+      assert.equal(own.headers.get('etag'), tag);
+      assert.equal(own.headers.get('content-range'), 'bytes 8-47/' + track.bytes.length);
+      assert.deepEqual(Buffer.from(await own.arrayBuffer()), track.bytes.subarray(8, 48));
+      assert.equal(stale.status, 200);
+      assert.equal(stale.headers.get('etag'), tag);
+      assert.equal(stale.headers.has('content-range'), false);
+      assert.deepEqual(Buffer.from(await stale.arrayBuffer()), track.bytes);
+    }));
+  }
   await checkSession(2);
   await checkSelections(2);
   // Switching the reported primary is independent of request and cache order.
   assert.equal((await post('/Sessions/Playing/Progress', { ...playing, SubtitleStreamIndex: 3 })).status, 204);
-  assert.deepEqual(await Promise.all(urls.toReversed().map(read)), [ass, srt]);
+  assert.deepEqual(await Promise.all(urls.toReversed().map(read)), [second, first]);
   assert.deepEqual(selections.toSorted(), ['0:2', '0:3']);
   await checkSession(3);
   await checkSelections(3);
   assert.equal((await post('/Sessions/Playing/Stopped', { ItemId: id, MediaSourceId: id, PlaySessionId, PositionTicks: 15000000 })).status, 204);
   assert.equal(fixture.requests.some(request => request.authorization), false);
   assert.deepEqual(errors, []);
-  t.diagnostic(JSON.stringify({ streams: selections, overlapTicks: [10000000, 25000000], primary: [2, 3], closed }));
-});
+  t.diagnostic(JSON.stringify({ streams: selections, formats, positionTicks: playing.PositionTicks,
+    overlapTicks: pair === 'text' ? [10000000, 25000000] : pair === 'pgs' ? [7500000, 20000000] : undefined,
+    lengths: [first.bytes.length, second.bytes.length], primary: [2, 3], closed }));
+}
