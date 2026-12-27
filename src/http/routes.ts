@@ -26,6 +26,7 @@ import { AUTHENTICATION_PROVIDER } from '../users/native.js';
 import { isPluginAuthentication } from '../plugins/account-provider.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { itemFields, itemImageTypes, type DtoQuery } from '../library/dto.js';
+import { catalogProviders, type CatalogIdentifiers } from '../library/catalog-match.js';
 import { itemFilterNames, parseQuery, type EmbyFacetPage, type EmbyTagPage } from '../library/query.js';
 import { embyTextResponse } from './client-protocol.js';
 import { controllerItemFields } from './item-fields.js';
@@ -57,7 +58,7 @@ interface ItemQueryResult { StartIndex?: number; TotalRecordCount: number }
 type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Parameters<typeof registerSuggestionsRoutes>[1]['library'] & {
   clock?: () => Date;
   queryItems(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; embyClient: boolean; signal: AbortSignal;
-    sessionQueue?: readonly { id: string; occurrence: string }[] }): PromiseLike<ItemQueryResult>;
+    catalogIds?: CatalogIdentifiers; sessionQueue?: readonly { id: string; occurrence: string }[] }): PromiseLike<ItemQueryResult>;
   queryItemTypes(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; signal: AbortSignal }, page: ReturnType<typeof embyListOptions>): PromiseLike<ItemQueryResult>;
   queryItemPrefixes(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; signal: AbortSignal }, page?: EmbyTagPage): unknown;
   queryEmbyFacets(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; signal: AbortSignal }, page: EmbyFacetPage): PromiseLike<ItemQueryResult>;
@@ -506,6 +507,43 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   add('GET', '/ItemTypes', async context => library.queryItemTypes(itemQuery(context), {
     user: await requestUser(context, { required: false, currentEmbyUser: true }), isApiKey: context.auth.IsApiKey, signal: context.signal,
   }, embyListOptions(context.query)), { abortOnDisconnect: true });
+  // An on-demand discovery lookup never sends a localized title to a search
+  // provider and cannot be used to browse a different account's catalog.
+  add('GET', '/Users/Me/Items/ByProviderIds', async context => {
+    const user = context.auth.User;
+    if (context.auth.IsApiKey || !user || user.Policy.IsDisabled || user.Policy.EnableMediaPlayback === false) {
+      throw httpError(403, 'A playback account is required.');
+    }
+    const seen = new Set<string>();
+    for (const [name] of context.query) {
+      const key = name.toLowerCase();
+      if (seen.has(key) || !['domain', 'startindex', 'limit', ...catalogProviders].includes(key)) {
+        throw new BindingError(name, 'Unexpected or repeated catalog parameter.');
+      }
+      seen.add(key);
+    }
+    const type = query(context, 'domain');
+    if (type !== 'movie' && type !== 'series') throw new BindingError('Domain', 'Expected movie or series.');
+    const catalogIds: CatalogIdentifiers = catalogProviders.flatMap(key => {
+      const value = query(context, key)?.trim();
+      if (value === undefined) return [];
+      if (!value || value.length > 256 || /[\x00-\x1f\x7f]/u.test(value)) throw new BindingError(key, 'Invalid catalog identifier.');
+      return [[key, value] as const];
+    });
+    if (!catalogIds.length) throw new BindingError('ProviderIds', 'At least one identifier is required.');
+    const start = integer(context, 'StartIndex', 0), limit = integer(context, 'Limit', 40);
+    if (start < 0 || limit < 1 || limit > 100) throw httpError(400, 'Invalid catalog page.');
+    const result = await library.queryItems(new URLSearchParams({
+      IncludeItemTypes: type === 'movie' ? 'Movie' : 'Series', Recursive: 'true', CollapseBoxSetItems: 'false',
+      IsMissing: 'false', ...(type === 'movie' && { IsPlaceHolder: 'false' }),
+      EnableImages: 'false', EnableUserData: 'false', Fields: 'ProviderIds',
+      SortBy: 'PremiereDate,SortName', SortOrder: 'Descending,Ascending', StartIndex: String(start), Limit: String(limit),
+    }), { user, embyClient: false, signal: context.signal, catalogIds });
+    const latest = await users.getUser(user.Id);
+    if (!latest || !isDeepStrictEqual(latest.Policy, user.Policy)) throw httpError(403, 'The account policy changed.');
+    return new HttpResult(200, result, { headers: { 'Cache-Control': 'private, no-store' } });
+  }, { abortOnDisconnect: true });
+
   add('GET', ['/Items', '/Users/{userId}/Items'], async context => {
     try {
       const input = itemQuery(context);

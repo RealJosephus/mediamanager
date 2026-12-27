@@ -96,6 +96,7 @@ import { queryPostgresUserViewChildPresence } from './postgres-user-views-query.
 import { channelCatalogRange, createPostgresChannelFeatureQuery, createPostgresChannelCatalog, orderPostgresChannelProviders } from './postgres-channel-query.js';
 import { createPostgresChannelItemsQuery, createPostgresStaleChannelItemQuery } from './postgres-channel-items-query.js';
 import { itemSearchLimit, queryPostgresSearch, resolvePostgresSearchCollation } from './postgres-search-provider.js';
+import { catalogMatchPlan, type CatalogIdentifiers } from './catalog-match.js';
 import { buildSearchHintsPlan, searchHintParameters } from './search-hints.js';
 import { collectExternalSearch, type ExternalCandidates } from './external-search.js';
 import type { HostedSearchProvider } from '../plugins/search-provider.js';
@@ -371,6 +372,7 @@ interface HomeSectionOptions {
 }
 type ItemQueryRequestOptions = UserRequestOptions & {
   isApiKey?: boolean; fromUserViewChildren?: boolean; embyClient?: boolean;
+  catalogIds?: CatalogIdentifiers;
   sessionQueue?: readonly { id: string; occurrence: string }[];
   homeSection?: HomeSectionOptions;
   aggregateFacets?: boolean;
@@ -1825,8 +1827,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return selected;
   }
 
-  async queryItems(input: RequestQuery = {}, { user = null, isApiKey = false, fromUserViewChildren = false, embyClient = false, homeSection, sessionQueue, signal }: ItemQueryRequestOptions = {}) {
-    return this.#queryItems<never>(input, { user, isApiKey, fromUserViewChildren, embyClient, homeSection, sessionQueue, signal }, true);
+  async queryItems(input: RequestQuery = {}, { user = null, isApiKey = false, fromUserViewChildren = false, embyClient = false,
+    homeSection, sessionQueue, signal, catalogIds }: ItemQueryRequestOptions = {}) {
+    return this.#queryItems<never>(input, { user, isApiKey, fromUserViewChildren, embyClient, homeSection, sessionQueue, signal, catalogIds }, true);
   }
 
   async queryEmbyFacets(input: URLSearchParams, { user, signal, isApiKey }: ItemQueryRequestOptions, page: EmbyFacetPage) {
@@ -3491,20 +3494,20 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
 
   async #queryItems<Result>(input: RequestQuery, {
     user = null, isApiKey = false, fromUserViewChildren = false, playedFolderScope = null, checkParentAccess = true,
-    embyClient = false, aggregateFacets = false, homeSection, sessionQueue, signal,
+    embyClient = false, aggregateFacets = false, homeSection, sessionQueue, signal, catalogIds,
   }: ItemQueryRequestOptions, project: boolean | PageProjection<Result>) {
     const query = resolveOfficialRatingRanges(parseQuery(input, { allowNegativePaging: true, embyClient }), this.options.configuration);
-    const searchSignal = typeof project === 'function' || homeSection || sessionQueue || clrTrim(query.searchterm ?? '') ? signal : undefined;
+    const searchSignal = typeof project === 'function' || homeSection || sessionQueue || catalogIds || clrTrim(query.searchterm ?? '') ? signal : undefined;
     const externalScores = !fromUserViewChildren && clrTrim(query.searchterm ?? '')
       ? await this.#externalSearch({ ...query, limit: itemSearchLimit(query) }, user, searchSignal) : undefined;
     return this.#runWithStates(db => this.#queryItemsPostgres(db, query,
       { user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateFacets, homeSection,
-        project, signal: searchSignal, externalScores, sessionQueue }),
+        project, signal: searchSignal, externalScores, sessionQueue, catalogIds }),
     { signal: searchSignal, channelViews: Boolean(user), channelItems: project === true && requestsItemField(query, 'CanDelete') });
   }
   async #queryItemsPostgres<Result>(db: PostgresDatabase,
     query: ReturnType<typeof resolveOfficialRatingRanges> & Pick<PostgresItemQuery, 'artistcleannames'>, {
-    user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateFacets, homeSection, project, signal, externalScores, sessionQueue,
+    user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateFacets, homeSection, project, signal, externalScores, sessionQueue, catalogIds,
   }: ItemQueryExecutionOptions<Result>) {
     const projectToMedia = embyClient && query.projecttomedia === true;
     delete query.projecttomedia;
@@ -3971,6 +3974,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     const postgresQueryOptions: ItemQueryOptions & { countByType?: false } = {
       signal,
       scope,
+      ...(catalogIds && { itemIdsPlan: catalogMatchPlan(db.schemaName, catalogIds) }),
       liveTvSelection: searchTv ?? (tvRoot || groupTypes.some(type => type === 'livetvchannel' || type === 'livetvprogram')
         ? { schema: db.controlSchema, key: 'TvItem' } : undefined),
       playlistMembers,
