@@ -40,12 +40,21 @@ function makeProxy(ports: Set<number>, secure: boolean) {
   const server = secure ? createSecureServer({ cert, key }) : createServer();
   const requests: Tunnel[] = [];
   const tunnels = new Set<Duplex>();
-  const proxy = { server, requests, tunnels, reject: false };
+  const proxy = { server, requests, tunnels, reject: false, hold: false, handshake: Promise.withResolvers<Duplex>() };
   server.on('connect', (request, downstream, head) => {
     requests.push({ target: request.url, auth: request.headers['proxy-authorization'] });
     const port = Number(/^(?:127\.0\.0\.1|8\.8\.8\.8):(\d+)$/u.exec(request.url ?? '')?.[1]);
     if (proxy.reject || !ports.has(port)) {
       downstream.end('HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
+    if (proxy.hold) {
+      tunnels.add(downstream);
+      downstream.on('error', () => downstream.destroy());
+      downstream.on('end', () => downstream.destroy());
+      downstream.on('close', () => tunnels.delete(downstream));
+      downstream.once('data', () => proxy.handshake.resolve(downstream));
+      downstream.write('HTTP/1.1 200 Connection Established\r\n\r\n');
       return;
     }
     const upstream = connect(port, '127.0.0.1');
@@ -73,11 +82,15 @@ async function network(t: TestContext) {
   const trusted = getCACertificates('default');
   setDefaultCACertificates([...trusted, cert.toString('utf8')]);
   const arrivals: { url?: string; host?: string; auth?: string; proxy?: string; range?: string }[] = [];
+  const resume = Promise.withResolvers<void>();
   const handle: RequestListener = (request, response) => {
     const { host, authorization: auth, range } = request.headers;
     arrivals.push({ url: request.url, host, auth, proxy: request.headers['proxy-authorization'], range });
     if (request.url === '/redirect') {
       response.writeHead(302, { Location: 'http://127.0.0.1/private' }).end();
+    } else if (request.url === '/slow') {
+      response.writeHead(200, { 'Content-Length': '5' }).write('me');
+      void resume.promise.then(() => response.end('dia'));
     } else if (request.url === '/stream.m3u8') {
       response.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' })
         .end('#EXTM3U\n#EXTINF:2,\nsegment.ts\n#EXT-X-ENDLIST\n');
@@ -91,6 +104,7 @@ async function network(t: TestContext) {
   const stores: OutboundProxyStore[] = [];
   t.after(async () => {
     try {
+      resume.resolve();
       for (const store of stores) await store.close();
       for (const proxy of [httpProxy, httpsProxy]) for (const socket of proxy.tunnels) socket.destroy();
       for (const server of [plain, secure, httpProxy.server, httpsProxy.server]) {
@@ -115,7 +129,7 @@ async function network(t: TestContext) {
     return store;
   };
   const manual = { Mode: 'manual', Bypass: [], Url: gateway, Credentials: credentials };
-  return { root, arrivals, http, https, httpPort, httpsPort, httpProxy, httpsProxy, gateway, secureGateway, open, manual };
+  return { root, arrivals, http, https, httpPort, httpsPort, httpProxy, httpsProxy, gateway, secureGateway, open, manual, resume };
 }
 
 test('system, direct and manual select distinct pools and do not alter unrelated fetch clients', async t => {
@@ -158,6 +172,55 @@ test('system, direct and manual select distinct pools and do not alter unrelated
   await restored.save({ Mode: 'direct' });
   assert.equal(await restored.run(() => read(f.http)), 'media');
   assert.equal(f.httpProxy.requests.length, 4);
+});
+
+test('switching gateways drains an active body while new requests use the new pool', async t => {
+  const f = await network(t);
+  const store = await f.open('stream');
+  await store.save(f.manual);
+  const body = await store.run(() => fetch(f.http + '/slow', { signal: t.signal }));
+  await store.save({ Mode: 'manual', Url: f.secureGateway, Bypass: [] });
+  assert.equal(await store.run(async () => (await fetch(f.http, { signal: t.signal })).text()), 'media');
+  assert.deepEqual(f.httpProxy.requests, [{ target: new URL(f.http).host, auth: authorization }]);
+  assert.deepEqual(f.httpsProxy.requests, [{ target: new URL(f.http).host, auth: undefined }]);
+  f.resume.resolve();
+  assert.equal(await body.text(), 'media');
+  assert.ok(f.arrivals.every(item => !item.proxy));
+});
+
+test('a proxy authentication rejection is final across all approved DNS answers', async t => {
+  const f = await network(t);
+  const store = await f.open('rejection');
+  await store.save(f.manual);
+  f.httpProxy.reject = true;
+  await assert.rejects(store.run(() => safeOutboundFetch('http://provider.example:' + f.httpPort, {
+    signal: t.signal, lookup: () => ['8.8.8.8', '8.8.4.4']
+  })));
+  assert.deepEqual(f.httpProxy.requests, [{ target: '8.8.8.8:' + f.httpPort, auth: authorization }]);
+  assert.deepEqual(f.arrivals, []);
+});
+
+test('cancelling an approved fetch during the destination TLS handshake closes the CONNECT socket', { timeout: 15000 }, async t => {
+  const f = await network(t);
+  const store = await f.open('handshake');
+  await store.save(f.manual);
+  f.httpProxy.hold = true;
+  const controller = new AbortController();
+  const request = store.run(() => safeOutboundFetch('https://provider.example:' + f.httpsPort, {
+    signal: controller.signal, lookup: () => ['8.8.8.8']
+  }));
+  const rejected = assert.rejects(request, { name: 'AbortError' });
+  const peer = await f.httpProxy.handshake.promise;
+  const closed = new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Aborted CONNECT tunnel remained open.')), 3000);
+    peer.once('close', () => { clearTimeout(timer); resolve(); });
+  });
+  controller.abort();
+  await Promise.all([rejected, closed]);
+  assert.equal(f.httpProxy.tunnels.size, 0);
+  assert.deepEqual(f.arrivals, []);
+  f.httpProxy.hold = false;
+  assert.equal(await store.run(async () => (await fetch(f.https, { signal: t.signal })).text()), 'media');
 });
 
 test('approved DNS stays pinned through CONNECT and redirects and TLS are still verified', async t => {

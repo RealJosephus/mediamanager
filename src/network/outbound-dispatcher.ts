@@ -40,6 +40,8 @@ function addresses(hostname: string, lookup?: LookupFunction | null) {
   });
 }
 
+class ProxyRejected extends Error {}
+
 function tunnel(endpoint: ProxyEndpoint, address: string, port: number, signal: AbortSignal) {
   return new Promise<Socket>((resolve, reject) => {
     const authority = (isIP(address) === 6 ? '[' + address + ']' : address) + ':' + port;
@@ -49,16 +51,20 @@ function tunnel(endpoint: ProxyEndpoint, address: string, port: number, signal: 
       headers: { Host: authority, ...(endpoint.authorization && { 'Proxy-Authorization': endpoint.authorization }) }
     });
     const failed = () => reject(new Error('Outbound proxy connection failed.'));
+    const refused = (status?: number) => {
+      if (status === 407) reject(new ProxyRejected('Outbound proxy authentication failed.'));
+      else failed();
+    };
     req.once('error', failed);
     req.once('connect', (response, socket, extra) => {
       if (response.statusCode !== 200 || extra.length || signal.aborted || !(socket instanceof Socket)) {
         socket.destroy();
-        failed();
+        refused(response.statusCode);
         return;
       }
       resolve(socket);
     });
-    req.once('response', response => { response.destroy(); failed(); });
+    req.once('response', response => { response.destroy(); refused(response.statusCode); });
     req.end();
   });
 }
@@ -76,27 +82,48 @@ function connector(select: ReturnType<typeof outboundSelector>, lifetime: AbortS
     if (!proxy) return direct(options, callback);
     const endpoint = proxy;
     const deadline = AbortSignal.any([lifetime, AbortSignal.timeout(10000), ...(signal ? [signal] : [])]);
+    // CONNECT detaches the socket from ClientRequest. Keep cancellation
+    // active until the destination handshake has handed the socket over.
+    let handshake: Socket | undefined;
+    let settled = false;
+    const finish: buildConnector.Callback = (...result) => {
+      if (settled) {
+        result[1]?.destroy();
+        return;
+      }
+      settled = true;
+      deadline.removeEventListener('abort', cancel);
+      if (result[0]) handshake?.destroy();
+      callback(...result);
+    };
+    const cancel = () => finish(new Error('Outbound proxy connection cancelled.'), null);
+    if (deadline.aborted) return cancel();
+    deadline.addEventListener('abort', cancel, { once: true });
     const open = async () => {
       const candidates = await addresses(hostname, lookup);
       for (const address of candidates) {
         deadline.throwIfAborted();
         try { return await tunnel(endpoint, address, port, deadline); }
-        catch { /* A permitted DNS answer may not be reachable from this proxy. */ }
+        catch (error) {
+          // A different address can fix reachability, never proxy credentials.
+          if (error instanceof ProxyRejected) throw error;
+        }
       }
       throw new Error('Outbound proxy connection failed.');
     };
     void open().then(socket => {
-      if (deadline.aborted) {
+      if (settled) {
         socket.destroy();
-        callback(new Error('Outbound proxy connection cancelled.'), null);
       } else if (options.protocol === 'https:') {
         // The tunnel goes to the approved address. SNI and certificate
         // verification still identify the original destination.
-        tls({ ...options, hostname, httpSocket: socket }, callback);
+        handshake = socket;
+        try { tls({ ...options, hostname, httpSocket: socket }, finish); }
+        catch { finish(new Error('Outbound TLS connection failed.'), null); }
       } else {
-        callback(null, socket);
+        finish(null, socket);
       }
-    }, () => callback(new Error('Outbound proxy connection failed.'), null));
+    }, () => finish(new Error('Outbound proxy connection failed.'), null));
   };
 }
 
