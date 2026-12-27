@@ -227,7 +227,17 @@ test('Jellyfin Web publishes a scoped XMLTV guide, finds live results and edits 
     assert.equal(Number(await post.inputValue()) * 60, original.PostPaddingSeconds);
     await pre.fill('3');
     await post.fill('8');
-    const [change] = await Promise.all([waitFor(timerPath, 'POST'), editor.locator('.btnCancel').click()]);
+    // The editor submits on "closing". Its final "close" event follows the
+    // dialog's history.back(), which must finish before reloading the detail.
+    const closed = await editor.evaluateHandle(dialog => {
+      const state = { done: false };
+      dialog.addEventListener('close', () => { state.done = true; }, { once: true });
+      return state;
+    });
+    const [change] = await Promise.all([waitFor(timerPath, 'POST'), editor.locator('.btnCancel').click(),
+      page.waitForFunction(state => state.done, closed)]);
+    await closed.dispose();
+    await editor.waitFor({ state: 'hidden' });
     assert.equal(change.status(), 204);
     assert.equal(change.request().postDataJSON().ExternalId, original.ExternalId);
     const saved = await read(timerPath);
