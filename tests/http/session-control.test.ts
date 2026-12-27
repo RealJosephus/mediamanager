@@ -84,6 +84,81 @@ test('remote playback commands and socket lifecycle reproduce the actual native 
   } finally { await runtime.close(); }
 });
 
+test('a queued cast cannot cross a receiver or sender sign-in or a revoked playback grant', { timeout: 90000 }, async t => {
+  const { runtime, origin, user } = await setup();
+  t.after(() => runtime.close());
+  let sender = await controlledSession(runtime, 'cast-sender');
+  let receiver = await controlledSession(runtime, 'cast-receiver');
+  const cast = async () => {
+    const response = await fetch(origin + '/Sessions/' + receiver.login.SessionInfo.Id +
+      '/Playing?playCommand=PlayNow&itemIds=' + movie().Id, { method: 'POST', signal: t.signal, headers: {
+      Authorization: 'MediaBrowser Client="UserViewPlaybackTest", Device="Device", DeviceId="cast-sender", Version="1.0", Token="' +
+        sender.login.AccessToken + '"',
+    } });
+    await response.body?.cancel();
+    return response.status;
+  };
+  const duringSelection = async (change: () => Promise<void>) => {
+    const filter = runtime.library.filterPlaybackItems.bind(runtime.library);
+    const selected = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    runtime.library.filterPlaybackItems = async (db, items, viewer) => {
+      const visible = await filter(db, items, viewer);
+      runtime.library.filterPlaybackItems = filter;
+      selected.resolve();
+      await resume.promise;
+      return visible;
+    };
+    const pending = cast();
+    try {
+      await Promise.race([selected.promise, pending.then(status => assert.fail('Unexpected early response ' + status))]);
+      await change();
+    } finally {
+      runtime.library.filterPlaybackItems = filter;
+      resume.resolve();
+    }
+    return pending;
+  };
+  const original = receiver;
+  assert.equal(await duringSelection(async () => {
+    await runtime.sessions.endSession(receiver.login.SessionInfo.Id);
+    receiver = await controlledSession(runtime, 'cast-receiver');
+    assert.equal(receiver.login.SessionInfo.Id, original.login.SessionInfo.Id);
+  }), 404);
+  assert.equal(await duringSelection(async () => {
+    const previous = sender.login.SessionInfo.Id;
+    await runtime.sessions.endSession(previous);
+    sender = await controlledSession(runtime, 'cast-sender');
+    assert.equal(sender.login.SessionInfo.Id, previous);
+  }), 404);
+  const { Policy } = requireFixture(await runtime.users.getUser(user.Id), 'persisted test user');
+  assert.equal(await duringSelection(async () => {
+    await runtime.users.updatePolicy(user.Id, { ...Policy, EnableMediaPlayback: false });
+  }), 403);
+  assert.equal((await cast()), 400);
+  assert.deepEqual(original.messages.filter(message => message.messageType === 'Play'), []);
+  assert.deepEqual(receiver.messages.filter(message => message.messageType === 'Play'), []);
+  await runtime.users.updatePolicy(user.Id, Policy);
+  assert.equal(await cast(), 204);
+  assert.deepEqual(receiver.messages.filter(message => message.messageType === 'Play').map(message => message.data.ItemIds),
+    [[movie().Id.replaceAll('-', '')]]);
+
+  const viewing = () => runtime.sessions.reportViewing(receiver.login.SessionInfo.Id, movie().Id,
+    { controllingSessionId: sender.login.SessionInfo.Id });
+  const dto = runtime.library.getItemDto.bind(runtime.library);
+  runtime.library.getItemDto = async (...args) => {
+    const snapshot = await dto(...args);
+    runtime.library.getItemDto = dto;
+    await runtime.users.updatePolicy(user.Id, { ...Policy, EnableAllFolders: false, EnabledFolders: [] });
+    return snapshot;
+  };
+  try { await assert.rejects(viewing(), { status: 403 }); }
+  finally { runtime.library.getItemDto = dto; }
+  assert.equal(runtime.sessions.getSession(receiver.login.SessionInfo.Id).NowViewingItem, null);
+  await runtime.users.updatePolicy(user.Id, Policy);
+  await viewing();
+  assert.equal(fixtureValue(runtime.sessions.getSession(receiver.login.SessionInfo.Id).NowViewingItem, 'Id'), movie().Id.replaceAll('-', ''));
+});
+
 test('remote play and browse query binding matches the recorded native required and comma-collection branches', async () => {
   const { runtime, origin } = await setup();
   try {

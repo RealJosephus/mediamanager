@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { md5Guid } from '../core/identity.js';
 import { operationFailure } from '../core/operation-failure.js';
 import { cloneNativeValue } from '../core/json.js';
@@ -137,6 +138,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     this.onError = onError;
     users?.on?.('UserCreated', this.#cacheUser);
     users?.on?.('UserUpdated', this.#cacheUser);
+    users?.on?.('UserLockedOut', this.#cacheUser);
     users?.on?.('UserDeleted', this.#forgetUser);
   }
   get configuration() { const { configuration = {} } = this.options; return configuration; }
@@ -329,39 +331,60 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     }
     return this.sendCommand(sessionId, 'Playstate', command, { controllingSessionId, signal });
   }
-  async sendPlay(sessionId: string, data: PlayCommand, { controllingSessionId, signal }: SessionControlOptions = {}) {
+  async #withControlledSelection<Result>(sessionId: string, controllingSessionId: string | null | undefined,
+    select: (user: SessionUser | null) => Promise<Result>,
+    apply: (session: SessionRecord, controller: SessionRecord | undefined, result: Result) => void | PromiseLike<void>) {
     const target = this.#session(sessionId);
+    const controller = controllingSessionId ? this.#session(controllingSessionId) : undefined;
     await this.#assertControl(target, controllingSessionId);
     const user = target.UserId !== emptyGuid ? await this.#user(target.UserId) : null;
-    const mixing = data.PlayCommand === 'PlayInstantMix';
-    const shuffle = data.PlayCommand === 'PlayShuffle';
-    const items: readonly UserDataItem[] = await this.store.run(db => expandPostgresPlayItems(db, this.library, data.ItemIds, {
-      user,
-      mixing,
-      shuffle,
-      enableNextEpisodeAutoPlay: Boolean(user?.EnableNextEpisodeAutoPlay),
-    }));
-    if (user && items.length) {
-      if (user.Policy == null) throw new TypeError(`Cannot read properties of ${user.Policy} (reading 'EnableMediaPlayback')`);
-      if (!user.Policy.EnableMediaPlayback) throw failure(400, `${user.Username} is not allowed to play media.`);
+    if (target.UserId !== emptyGuid && (!user || user.Policy?.IsDisabled)) throw failure(403, 'Forbidden');
+    const result = await select(user ?? null);
+
+    // Both endpoints can sign out and back in with the same stable session id
+    // during a library read. Keep the command bound to the original pair.
+    await this.#assertControl(target, controllingSessionId);
+    for (const endpoint of [target, controller]) {
+      if (endpoint && this.#sessions.get(endpoint.Id) !== endpoint) throw failure(404, `Session ${endpoint.Id} not found.`);
     }
-    const command = cloneNativeValue(data);
-    command.ItemIds = items.map(item => guidN(item.Id));
-    if (mixing || shuffle) command.PlayCommand = 'PlayNow';
-    if (controllingSessionId) {
-      const userId = this.#session(controllingSessionId).UserId;
-      if (userId !== emptyGuid) command.ControllingUserId = userId;
+    // UserUpdated replaces the cached snapshot synchronously. A queue built
+    // with an earlier visibility grant cannot be delivered under a new one.
+    if (user) {
+      const current = this.#users.get(guidN(user.Id));
+      if (!current || current.Policy?.IsDisabled || !isDeepStrictEqual(user.Policy, current.Policy)) throw failure(403, 'Forbidden');
     }
-    return this.sendCommand(sessionId, 'Play', command, { controllingSessionId, signal });
+    await apply(target, controller, result);
+  }
+  async sendPlay(sessionId: string, data: PlayCommand, { controllingSessionId, signal }: SessionControlOptions = {}) {
+    return this.#withControlledSelection(sessionId, controllingSessionId, async user => {
+      const mixing = data.PlayCommand === 'PlayInstantMix';
+      const shuffle = data.PlayCommand === 'PlayShuffle';
+      const items: readonly UserDataItem[] = await this.store.run(db => expandPostgresPlayItems(db, this.library, data.ItemIds, {
+        user,
+        mixing,
+        shuffle,
+        enableNextEpisodeAutoPlay: Boolean(user?.EnableNextEpisodeAutoPlay),
+      }));
+      if (user && items.length) {
+        if (user.Policy == null) throw new TypeError(`Cannot read properties of ${user.Policy} (reading 'EnableMediaPlayback')`);
+        if (!user.Policy.EnableMediaPlayback) throw failure(400, `${user.Username} is not allowed to play media.`);
+      }
+      const command = cloneNativeValue(data);
+      command.ItemIds = items.map(item => guidN(item.Id));
+      if (mixing || shuffle) command.PlayCommand = 'PlayNow';
+      return command;
+    }, (session, controller, command) => {
+      if (controller && controller.UserId !== emptyGuid) command.ControllingUserId = controller.UserId;
+      return this.#deliver([...session.Controllers], 'Play', randomUUID().replaceAll('-', ''), command, { signal });
+    });
   }
   async reportViewing(sessionId: string, itemId: string, { controllingSessionId }: SessionControlOptions = {}) {
-    const session = this.#session(sessionId);
-    await this.#assertControl(session, controllingSessionId);
-    const user = session.UserId !== emptyGuid ? await this.#user(session.UserId) : null;
-    let item;
-    try { item = await this.library.getItemRecord(itemId, { user }); }
-    catch (error) { if (!isNotFound(error)) throw error; }
-    session.NowViewingItem = item ? await this.library.getItemDto(item, { user, fields: nowPlayingFields, enableUserData: false }) : null;
+    return this.#withControlledSelection(sessionId, controllingSessionId, async user => {
+      let item;
+      try { item = await this.library.getItemRecord(itemId, { user }); }
+      catch (error) { if (!isNotFound(error)) throw error; }
+      return item ? this.library.getItemDto(item, { user, fields: nowPlayingFields, enableUserData: false }) : null;
+    }, (session, _controller, item) => { session.NowViewingItem = item; });
   }
   async logActivity(auth: SessionAuthentication, { remoteEndPoint = null }: { remoteEndPoint?: string | null } = {}) {
     return this.#run(async () => {
@@ -774,6 +797,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     await this.#tail;
     this.users?.off?.('UserCreated', this.#cacheUser);
     this.users?.off?.('UserUpdated', this.#cacheUser);
+    this.users?.off?.('UserLockedOut', this.#cacheUser);
     this.users?.off?.('UserDeleted', this.#forgetUser);
     this.#sessions.clear();
     this.#capabilities.clear();

@@ -179,7 +179,7 @@ export interface SessionUserData {
   playback(user: SessionUser, item: UserDataItem, phase: PlaybackPhase, report: SessionPlaybackReport): Promise<boolean>;
 }
 
-type UserEvent = 'UserCreated' | 'UserUpdated' | 'UserDeleted';
+type UserEvent = 'UserCreated' | 'UserUpdated' | 'UserLockedOut' | 'UserDeleted';
 type UserEventListener = (user: SessionUser | null | undefined) => void;
 export interface SessionUserAccess {
   getUser(id: string): Promise<SessionUser | null | undefined>;
