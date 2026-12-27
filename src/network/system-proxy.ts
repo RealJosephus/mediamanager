@@ -64,17 +64,37 @@ export function macProxySettings(output: string): SystemProxy {
   return { http: read('HTTP'), https: read('HTTPS'), bypass };
 }
 
+// GSettings prints GVariant strings with either quote style. Keep escaped
+// delimiters and non-ASCII credentials intact without evaluating shell syntax.
+function gvariantString(text: string | undefined) {
+  if (!text || text.length < 2 || !/^['"]/.test(text) || text[0] !== text.at(-1)) return;
+  const escapes: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', a: '\x07', v: '\v' };
+  return text.slice(1, -1).replace(/\\(u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|.)/gu,
+    (_, code: string) => code.length > 1 ? String.fromCodePoint(parseInt(code.slice(1), 16)) : escapes[code] ?? code);
+}
+
 export function gnomeProxySettings(output: string): SystemProxy | undefined {
   const entries = new Map<string, string>();
   for (const line of output.split(/\r?\n/)) {
     const match = /^org\.gnome\.system\.proxy(\.https?)? ([a-z-]+) (.*)$/.exec(line);
-    if (match) entries.set((match[1]?.slice(1) ?? '') + ':' + match[2], match[3].replace(/^'|'$/g, ''));
+    if (match) entries.set((match[1]?.slice(1) ?? '') + ':' + match[2], match[3]);
   }
-  if (entries.get(':mode') !== 'manual') return;
-  const read = (key: string) => endpoint(entries.get(key + ':host'), entries.get(key + ':port'));
-  const http = read('http');
+  if (gvariantString(entries.get(':mode')) !== 'manual') return;
+  const read = (key: string) => endpoint(gvariantString(entries.get(key + ':host')), entries.get(key + ':port'));
+  let http = read('http');
+  if (http && entries.get('http:use-authentication') === 'true') {
+    const user = gvariantString(entries.get('http:authentication-user'));
+    const password = gvariantString(entries.get('http:authentication-password'));
+    if (user && password !== undefined) {
+      const url = new URL(http);
+      url.username = encodeURIComponent(user);
+      url.password = encodeURIComponent(password);
+      http = url.href;
+    }
+  }
   return { http, https: entries.get(':use-same-proxy') === 'true' ? http : read('https'),
-    bypass: [...(entries.get(':ignore-hosts') ?? '').matchAll(/'([^']+)'/g)].map(match => match[1]) };
+    bypass: [...(entries.get(':ignore-hosts') ?? '').matchAll(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/gu)]
+      .map(match => gvariantString(match[0]) ?? '').filter(Boolean) };
 }
 
 const execute = promisify(execFile);
@@ -97,7 +117,8 @@ async function readDesktop(env: ProxyEnvironment): Promise<SystemProxy | undefin
  * back to system mode. A service's explicit environment takes precedence.
  * Never issue WPAD requests or execute a remotely supplied PAC script. */
 export async function systemProxyEnvironment(env: ProxyEnvironment, discover = readDesktop): Promise<ProxyEnvironment> {
-  if ([env.http_proxy, env.HTTP_PROXY, env.https_proxy, env.HTTPS_PROXY].some(value => value !== undefined)) return env;
+  if ([env.http_proxy, env.HTTP_PROXY, env.https_proxy, env.HTTPS_PROXY, env.all_proxy, env.ALL_PROXY]
+    .some(value => value !== undefined)) return env;
   const desktop = await discover(env);
   if (!desktop?.http && !desktop?.https) return env;
   return { http_proxy: desktop.http ?? '', https_proxy: desktop.https ?? '',

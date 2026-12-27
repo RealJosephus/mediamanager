@@ -42,6 +42,34 @@ test('macOS and GNOME snapshots retain addresses and bypass patterns without fet
   assert.equal(await systemProxyEnvironment(disabled, async () => assert.fail('Unexpected discovery')), disabled);
 });
 
+test('system routing honors protocol overrides and the all-protocol fallback without discovering the desktop', async () => {
+  const env = await systemProxyEnvironment({ ALL_PROXY: 'https://all.example', no_proxy: '.home.test' },
+    async () => assert.fail('Unexpected discovery'));
+  const route = outboundSelector(initialOutboundSettings(), { ...env, http_proxy: 'http://clear.example' });
+  assert.equal(route('http:', 'public.example', 80)?.origin, 'http://clear.example');
+  assert.equal(route('https:', 'public.example', 443)?.origin, 'https://all.example');
+  assert.equal(route('https:', 'box.home.test', 443), undefined);
+  const unsupported = outboundSelector(initialOutboundSettings(), { all_proxy: 'file:///local' });
+  assert.throws(() => unsupported('http:', 'example.org', 80), /Invalid outbound proxy environment/);
+});
+
+test('GNOME credentials stay with the selected HTTP endpoint across GVariant and URL escaping', async () => {
+  const output = [
+    "org.gnome.system.proxy mode 'manual'", 'org.gnome.system.proxy.http use-authentication true',
+    "org.gnome.system.proxy.http host 'edge.test'", 'org.gnome.system.proxy.http port 9118',
+    "org.gnome.system.proxy.http authentication-user 'u@ser'",
+    'org.gnome.system.proxy.http authentication-password "p\'\\\\@#%: \\u0040"',
+    "org.gnome.system.proxy.https host 'separate.test'", 'org.gnome.system.proxy.https port 9012',
+    "org.gnome.system.proxy ignore-hosts ['localhost', \"*.home.test\"]",
+  ].join('\n');
+  const env = await systemProxyEnvironment({}, async () => gnomeProxySettings(output));
+  const route = outboundSelector(initialOutboundSettings(), env);
+  const auth = 'Basic ' + Buffer.from("u@ser:p'\\@#%: @").toString('base64');
+  assert.deepEqual(route('http:', 'public.example', 80), { origin: 'http://edge.test:9118', authorization: auth });
+  assert.deepEqual(route('https:', 'public.example', 443), { origin: 'http://separate.test:9012', authorization: undefined });
+  assert.equal(route('http:', 'box.home.test', 80), undefined);
+});
+
 test('the current platform returns a usable system snapshot even on a headless agent', async () => {
   const settings = await systemProxyEnvironment({});
   assert.equal(typeof outboundSelector(initialOutboundSettings(), settings), 'function');

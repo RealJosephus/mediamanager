@@ -116,8 +116,9 @@ export function parseOutboundSettings(input: unknown, previous: OutboundSettings
 export function outboundSelector(settings: OutboundSettings, env: ProxyEnvironment) {
   const manual = settings.Mode === 'manual';
   const endpoint = { origin: settings.Url, authorization: authorization(settings.Credentials) };
-  const http = env.http_proxy ?? env.HTTP_PROXY;
-  const https = env.https_proxy ?? env.HTTPS_PROXY ?? http;
+  const all = env.all_proxy ?? env.ALL_PROXY;
+  const http = env.http_proxy ?? env.HTTP_PROXY ?? all;
+  const https = env.https_proxy ?? env.HTTPS_PROXY ?? all ?? http;
   const exclusions = (env.no_proxy ?? env.NO_PROXY ?? '').split(/[\s,]+/u).filter(Boolean);
   const rules = manual ? settings.Bypass.map(bypassRule) : exclusions.flatMap(value => {
     try { return [systemBypassRule(value) ?? bypassRule(value)]; } catch { return []; }
