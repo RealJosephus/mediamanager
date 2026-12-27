@@ -10,6 +10,7 @@ gh workflow run ci.yml --ref main -f platform=all -f native_reference=true -f na
 
 | Client scenario | Evidence to check |
 | --- | --- |
+| Playback restrictions | Jellyfin Web can browse and favorite a movie while playback is disabled. The original viewer sees a dashboard grant on the next authenticated read. A second device decodes the film and reports the same item on start and stop. |
 | Account administration | Create a viewer in Jellyfin Web, select a single library, rename the viewer and change download, transcoding, bitrate and session limits. Compare both profile requests with a fresh server read. Sign in from a new browser context and open a scanned film as the viewer. [User test](jellyfin-users.test.ts) |
 | Device sign-in | Request a code in a new browser, approve the displayed code for a different viewer, confirm the receiving device and account, and sign out. Verify that the grant is revoked while the approving administrator remains signed in. [Quick Connect test](jellyfin-quick-connect.test.ts) |
 | Jellyfin login and preferences | Follow the server redirect, sign in, save a preference, read the PostgreSQL row and reload after the client cache expires. Verify Brazilian Portuguese audio and Simplified Chinese subtitles, then select Traditional Chinese and reload. [Preference test](jellyfin-web.test.ts) |
