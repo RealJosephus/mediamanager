@@ -73,7 +73,7 @@ export function isRefreshProgressItem<Item extends RefreshItem>(item: Item | nul
 function folderProgress(folder: CollectionFolder, active: ActiveProgress) {
   const ids = notificationItemType(folder) === 'CollectionFolder'
     ? folder.PhysicalFolderIds ?? []
-    : [folder.Id];
+    : folder.Id ? [folder.Id] : [];
   return activeFolderProgress(ids, id => active.get(idKey(id))) ?? 0;
 }
 

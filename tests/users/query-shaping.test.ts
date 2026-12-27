@@ -134,7 +134,7 @@ test('user rename and deletion checks are indexed or bounded even with a large l
   };
   const users = new UserService({ store: storeFor(database), serverId: 'a'.repeat(32) });
   users.loadUser = async () => testDouble<NonNullable<import('../../src/users/user-contracts.js').UserSnapshot>>(({ Id: userId, Username: 'Original', RowVersion: 0n, Policy: { IsAdministrator: true } }));
-  users.updateConfiguration = async () => {};
+  users.updateConfiguration = async () => assert.fail('A conflicting rename must never update preferences.');
   users.getUser = async () => testDouble<NonNullable<import('../../src/users/user-contracts.js').UserSnapshot>>(({ Id: userId }));
 
   await assert.rejects(users.updateUser(userId, { Name: 'Taken', Configuration: {} }), /already exists/u);
