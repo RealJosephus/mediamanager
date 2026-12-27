@@ -441,7 +441,9 @@ export function createWebSocketServer(options: WebSocketOptions) {
         if (!current.IsApiKey || current.Token !== auth.Token) { socket.close(1008, 'API key revoked'); return; }
         if (!isOpen(socket)) return;
       }
-      while (!auth.IsApiKey && auth.User && authenticatedUserRevision !== userRevision) {
+      // Recheck on both sides of logActivity. A second policy change during
+      // authentication must not be overwritten by the older response.
+      const refreshUser = async (id: string) => {
         authenticatedUserRevision = userRevision;
         let current: RouteAuthentication;
         try { current = await authentication.authenticate(request); }
@@ -449,12 +451,16 @@ export function createWebSocketServer(options: WebSocketOptions) {
           const status = failureProperty(error, 'status');
           if (status !== 401 && status !== 403) throw error;
           socket.close(1008, 'User access changed');
-          return;
+          return false;
         }
-        if (!isOpen(socket)) return;
+        if (!isOpen(socket)) return false;
+        if (authenticatedUserRevision !== userRevision) return true;
         updateConnectionUser(connection, current.IsAuthenticated && !current.IsApiKey && current.User
-          && sameGuid(current.User.Id, auth.User.Id) ? current.User : null);
-        if (!isOpen(socket)) return;
+          && sameGuid(current.User.Id, id) ? current.User : null);
+        return isOpen(socket);
+      };
+      while (!auth.IsApiKey && auth.User && authenticatedUserRevision !== userRevision) {
+        if (!await refreshUser(auth.User.Id)) return;
       }
       const session = await sessions.logActivity(connection.auth, { remoteEndPoint });
       // Runtime shutdown owns SessionService cleanup. An ordinary disconnect,
@@ -464,20 +470,8 @@ export function createWebSocketServer(options: WebSocketOptions) {
         if (socket.readyState !== WebSocket.CLOSED) socket.close(1000, 'System Shutdown');
         return;
       }
-      if (!auth.IsApiKey && auth.User && authenticatedUserRevision !== userRevision) {
-        authenticatedUserRevision = userRevision;
-        let current: RouteAuthentication;
-        try { current = await authentication.authenticate(request); }
-        catch (error) {
-          const status = failureProperty(error, 'status');
-          if (status !== 401 && status !== 403) throw error;
-          socket.close(1008, 'User access changed');
-          return;
-        }
-        if (!isOpen(socket)) return;
-        updateConnectionUser(connection, current.IsAuthenticated && !current.IsApiKey && current.User
-          && sameGuid(current.User.Id, auth.User.Id) ? current.User : null);
-        if (!isOpen(socket)) return;
+      while (!auth.IsApiKey && auth.User && authenticatedUserRevision !== userRevision) {
+        if (!await refreshUser(auth.User.Id)) return;
       }
       let controller = controllers.get(session.Id);
       if (!controller) {

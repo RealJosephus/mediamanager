@@ -224,6 +224,46 @@ test('locking a user closes established and concurrently authenticated sockets f
   await unaffected.received.next((message) => message.MessageType === 'KeepAlive');
 });
 
+test('a second policy change during the post-activity check cannot restore an older administrator snapshot', { timeout: 5000 }, async t => {
+  const server = createServer(), users = new EventEmitter(), sessions = new FakeSessions();
+  const account = (IsAdministrator: boolean) => testDouble<import('../../src/users/user-contracts.js').UserSnapshot>({
+    Id: '11111111111111111111111111111111', Policy: { IsDisabled: false, IsAdministrator },
+  });
+  const viewer = account(false), admin = account(true);
+  let current = viewer;
+  sessions.logActivity = async () => {
+    current = admin;
+    users.emit('UserUpdated', current);
+    return { Id: 'viewer' };
+  };
+  const roles: (boolean | undefined)[] = [];
+  sessions.getSessions = async auth => {
+    roles.push(auth.User?.Policy?.IsAdministrator);
+    return [{ Id: 'private', UserId: '22222222222222222222222222222222', AdditionalUsers: [] }];
+  };
+  const webSockets = testSocketServer({ users, sessions,
+    authentication: { async authenticate() {
+      const snapshot = current;
+      if (snapshot === admin) {
+        current = viewer;
+        users.emit('UserUpdated', current);
+      }
+      return { IsAuthenticated: true, User: snapshot, IsAdministrator: snapshot.Policy.IsAdministrator };
+    } },
+    localization: { negotiate: () => testDouble<import('../../src/core/i18n.js').LocalizationContext>({ uiCulture: 'en-US' }), run: runInLocale },
+  });
+  webSockets.attach(server);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await webSockets.close(); await new Promise<Error | undefined>(resolve => server.close(resolve)); });
+  const { socket, received } = await connect(`http://127.0.0.1:${listeningPort(server)}`);
+  socket.send(JSON.stringify({ MessageType: 'SessionsStart', Data: '0,1000' }));
+  socket.send(JSON.stringify({ MessageType: 'KeepAlive' }));
+  await received.next(message => message.MessageType === 'KeepAlive');
+  sessions.emit('CapabilitiesChanged', {});
+  assert.deepEqual((await received.next(message => message.MessageType === 'Sessions')).Data, []);
+  assert.deepEqual(roles, [false]);
+});
+
 test('a local WebSocket retains access after a policy update and closes when its device loses access', { timeout: 5000 }, async t => {
   const server = createServer(), users = new EventEmitter();
   const user = { Id: '11111111111111111111111111111111', Policy: { Allowed: true } };

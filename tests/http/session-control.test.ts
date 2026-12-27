@@ -1,4 +1,4 @@
-import { requireFixture, fixtureValue } from '../helpers/required-fixture.ts';
+import { fixtureArray, requireFixture, fixtureValue } from '../helpers/required-fixture.ts';
 
 import type { LosslessFixture } from '../helpers/lossless-fixture.ts';
 
@@ -1130,27 +1130,37 @@ test('WebSocket authorization, cross-user control, subscription visibility and h
       sockets.push(ws);
       const messages: LosslessJsonValue[] = [];
       ws.on('message', bytes => messages.push(parseLosslessJson(bytes.toString())));
-      await new Promise<void>((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
-      for (let count = 0; count < 50 && !messages.length; count++) await delay(10);
+      const received = (type: string, start = 0) => messages.slice(start).filter(entry => fixtureField(entry, 'MessageType') === type);
+      async function next(type: string, start = 0) {
+        const signal = AbortSignal.timeout(10000);
+        while (!received(type, start).length) await once(ws, 'message', { signal });
+        return received(type, start)[0];
+      }
+      async function barrier() {
+        const start = messages.length;
+        ws.send('{"MessageType":"KeepAlive"}');
+        await next('KeepAlive', start);
+      }
+      await next('ForceKeepAlive');
       ws.send('{"MessageType":"SessionsStart","Data":"0,10000"}');
-      return { ws, messages };
+      await barrier();
+      return { ws, messages, received, next, barrier };
     };
     const english = await connected(first.AccessToken, 'en-US');
     const chinese = await connected(other.AccessToken, 'zh-CN', 'api_key');
-    await delay(30);
     const observed: Array<(string | null | undefined)[]> = [];
     const getSessions = runtime.sessions.getSessions.bind(runtime.sessions);
     runtime.sessions.getSessions = async auth => { observed.push([auth.UserId, runtime.localization.context.uiCulture]); return getSessions(auth); };
+    const adminStart = english.messages.length, userStart = chinese.messages.length;
     await runtime.sessions.reportCapabilities(other.SessionInfo.Id, { SupportsMediaControl: true });
-    for (let count = 0; count < 50 && !chinese.messages.some(entry => (entry! as Record<string, unknown>).MessageType === 'Sessions'); count++) await delay(10);
+    const [adminView, userView] = await Promise.all([english.next('Sessions', adminStart), chinese.next('Sessions', userStart)]);
     assert.deepEqual(new Set(observed.map(([id, language]) => `${id}:${language}`)), new Set([`${user.Id}:en-US`, `${second.Id}:zh-CN`]));
-    assert.equal(fixtureValue(chinese.messages.find(entry => (entry! as Record<string, unknown>).MessageType === 'Sessions')!, "Data", "length"), 1);
-    assert.equal(fixtureValue(english.messages.find(entry => (entry! as Record<string, unknown>).MessageType === 'Sessions')!, "Data", "length"), 2);
+    assert.equal(fixtureArray(userView, 'Data').length, 1);
+    assert.equal(fixtureArray(adminView, 'Data').length, 2);
     await assert.rejects(runtime.sessions.sendPlaystate(first.SessionInfo.Id, { Command: 'Pause' }, { controllingSessionId: other.SessionInfo.Id }), { status: 403 });
     await runtime.users.updatePolicy(second.Id, { ...requireFixture(await runtime.users.getUser(second.Id), 'persisted test user').Policy, EnableRemoteControlOfOtherUsers: true });
     await runtime.sessions.sendPlaystate(first.SessionInfo.Id, { Command: 'Pause' }, { controllingSessionId: other.SessionInfo.Id });
-    for (let count = 0; count < 50 && !english.messages.some(entry => (entry! as Record<string, unknown>).MessageType === 'Playstate'); count++) await delay(10);
-    assert.equal((english.messages.find(entry => fixtureValue(entry, 'MessageType') === 'Playstate') as { Data: { ControllingUserId: string } }).Data.ControllingUserId, second.Id);
+    assert.equal(fixtureValue(await english.next('Playstate'), 'Data', 'ControllingUserId'), second.Id);
     const remainingAdmin = await runtime.users.createUser({ Name: 'RemainingAdministrator' });
     await runtime.users.updatePolicy(remainingAdmin.Id, { ...remainingAdmin.Policy, IsAdministrator: true });
     const authenticated = Promise.withResolvers<void>(), resumeUpgrade = Promise.withResolvers<void>();
@@ -1165,30 +1175,40 @@ test('WebSocket authorization, cross-user control, subscription visibility and h
       }
       return auth;
     };
-    try {
-      const opening = new WebSocket(origin.replace('http', 'ws') + '/socket?ApiKey=' + first.AccessToken);
-      sockets.push(opening);
-      const signal = AbortSignal.timeout(10000);
-      const existingClosed = once(english.ws, 'close', { signal }), openingClosed = once(opening, 'close', { signal });
+    const demoteDuringUpgrade = async () => {
       await authenticated.promise;
-      await runtime.users.updatePolicy(user.Id, { ...requireFixture(await runtime.users.getUser(user.Id), 'persisted test user').Policy, IsAdministrator: false });
-      resumeUpgrade.resolve();
-      assert.equal((await existingClosed)[0], 1008);
-      assert.equal((await openingClosed)[0], 1008);
-      assert.equal(chinese.ws.readyState, WebSocket.OPEN);
+      try {
+        await runtime.users.updatePolicy(user.Id, { ...requireFixture(await runtime.users.getUser(user.Id), 'persisted test user').Policy, IsAdministrator: false });
+      } finally { resumeUpgrade.resolve(); }
+    };
+    let opening: Awaited<ReturnType<typeof connected>>;
+    try {
+      [opening] = await Promise.all([connected(first.AccessToken, 'en-US'), demoteDuringUpgrade()]);
     } finally {
       resumeUpgrade.resolve();
       runtime.authentication.authenticate = authenticate;
     }
-    const reconnected = await connected(first.AccessToken, 'en-US');
-    reconnected.ws.send('{"MessageType":"KeepAlive"}');
-    for (let count = 0; count < 50 && !reconnected.messages.some(entry => (entry! as Record<string, unknown>).MessageType === 'KeepAlive'); count++) await delay(10);
-    assert.ok(reconnected.messages.some(entry => (entry! as Record<string, unknown>).MessageType === 'KeepAlive'));
+    // A role change narrows visibility on established and in-flight sockets.
+    // Both must agree with a new connection using the same still-valid token.
+    const viewers = [english, opening, await connected(first.AccessToken, 'en-US')];
+    await Promise.all(viewers.map(viewer => viewer.barrier()));
+    const starts = viewers.map(viewer => viewer.messages.length);
     await runtime.sessions.reportCapabilities(other.SessionInfo.Id, { SupportsMediaControl: true });
-    for (let count = 0; count < 50 && !reconnected.messages.some(entry => (entry! as Record<string, unknown>).MessageType === 'Sessions'); count++) await delay(10);
-    assert.deepEqual((fixtureField(reconnected.messages.find(entry => fixtureValue(entry, "MessageType") === 'Sessions'), 'Data') as Array<Record<string, unknown>>).map((session) => session.Id), [first.SessionInfo.Id]);
-    await runtime.authentication.logout(other.AccessToken);
-    for (let count = 0; count < 50 && !Object.is(chinese.ws.readyState, WebSocket.CLOSED); count++) await delay(10);
+    await Promise.all(viewers.map((viewer, i) => viewer.next('Sessions', starts[i])));
+    for (const [i, viewer] of viewers.entries()) {
+      for (const snapshot of viewer.received('Sessions', starts[i])) {
+        assert.deepEqual(fixtureArray(snapshot, 'Data').map(session => fixtureField(session, 'Id')), [first.SessionInfo.Id]);
+      }
+    }
+    const current = requireFixture(await runtime.users.getUser(user.Id), 'demoted user');
+    const signal = AbortSignal.timeout(10000);
+    const [closed] = await Promise.all([
+      Promise.all(viewers.map(viewer => once(viewer.ws, 'close', { signal }))),
+      runtime.users.updatePolicy(user.Id, { ...current.Policy, IsDisabled: true }),
+    ]);
+    assert.deepEqual(closed.map(([code]) => code), [1008, 1008, 1008]);
+    await chinese.barrier();
+    await Promise.all([once(chinese.ws, 'close', { signal: AbortSignal.timeout(10000) }), runtime.authentication.logout(other.AccessToken)]);
     assert.equal(chinese.ws.readyState, WebSocket.CLOSED);
     assert.throws(() => runtime.sessions.getSession(other.SessionInfo.Id), { status: 404 });
   } finally { for (const socket of sockets) socket.terminate(); await runtime.close(); }
