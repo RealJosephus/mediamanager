@@ -249,6 +249,74 @@ test('server relays release stalled, malformed and abandoned bodies without expi
   }
 });
 
+test('direct storage releases raw and filtered reads on a stall or disconnect before committing HTTP headers', { timeout: 15000 }, async t => {
+  let entered = Promise.withResolvers<void>(), closed = Promise.withResolvers<void>();
+  let pulls = 0, closes = 0;
+  const storage: Pick<VirtualFileSystem, 'openResponse'> = {
+    async openResponse(path, options) {
+      const release = Promise.withResolvers<void>();
+      return { statusCode: 206, headers: { 'content-range': 'bytes 0-14/15', 'content-length': '15', etag: '"file"' },
+        stream: (async function* () {
+          pulls++;
+          yield new Uint8Array();
+          if (path === '/filtered') yield Uint8Array.of(0x1f, 0x43);
+          entered.resolve();
+          // A plugin may not observe cancellation until its lease is closed.
+          await release.promise;
+        })(),
+        close() {
+          assert.equal(options?.rangeHeader, 'bytes=0-14');
+          closes++;
+          release.resolve();
+          closed.resolve();
+        },
+      };
+    },
+  };
+  const source = await listen(t, createServer(async (req, res) => {
+    try {
+      const selection = req.url === '/filtered' ? bindStreamDelivery('server', '0-14', '1')! : bindStreamDelivery('server')!;
+      const result = await negotiateStreamDelivery(storage, req.url!, 'video/x-matroska', selection, undefined);
+      await result.send(req, res);
+    } catch (error) {
+      if (failureProperty(error, 'status') === 504 && !res.headersSent) res.writeHead(504).end();
+      else res.destroy();
+    }
+  }));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const route of ['/raw', '/filtered']) {
+    const headers = route === '/raw' ? { Range: 'bytes=0-14' } : undefined;
+    for (const phase of ['head', 'stall', 'disconnect']) {
+      entered = Promise.withResolvers<void>();
+      closed = Promise.withResolvers<void>();
+      const previous = { closes, pulls }, lifetime = new AbortController();
+      const read = fetch(source + route, { headers, signal: lifetime.signal, method: phase === 'head' ? 'HEAD' : 'GET' });
+      if (phase === 'head') {
+        assert.equal((await read).status, route === '/raw' ? 206 : 200);
+      } else {
+        await entered.promise;
+        t.mock.timers.tick(14999);
+        assert.equal(closes, previous.closes);
+        if (phase === 'disconnect') {
+          lifetime.abort();
+          await assert.rejects(read, { name: 'AbortError' });
+        } else {
+          t.mock.timers.tick(1);
+          const response = await read;
+          assert.equal(response.status, 504);
+          for (const name of ['Content-Range', 'ETag', 'X-Stream-Window-Range', 'X-Stream-Source-ETag']) {
+            assert.equal(response.headers.has(name), false);
+          }
+          assert.equal(await response.text(), '');
+        }
+      }
+      await closed.promise;
+      assert.equal(closes, previous.closes + 1);
+      assert.equal(pulls, previous.pulls + (phase === 'head' ? 0 : 1));
+    }
+  }
+});
+
 test('a late proxy open and unused HEAD or rejected bodies are released without delaying storage', { timeout: 15000 }, async t => {
   const client = fetch;
   const late = Promise.withResolvers<Response>();

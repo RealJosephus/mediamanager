@@ -1,7 +1,7 @@
-import { Readable } from 'node:stream';
-import type { ReadableStream as NodeReadableStream, ReadableWritablePair as NodeStreamPair } from 'node:stream/web';
-import { buildSignedProxyUrl, confirmsEndOfMedia, createMatroskaStripStream, discardResponse, fetchForRequest, hasMediaTransform,
-  matchesMediaValidator, mediaRangeLength, parseKeepTracksParam } from '@mediamanager/proxy';
+import { ReadableStream } from 'node:stream/web';
+import { buildSignedProxyUrl, confirmsEndOfMedia, discardResponse, fetchForRequest, hasMediaTransform,
+  matchesMediaValidator, mediaRangeLength, mediaResponseBody, parseKeepTracksParam, stripMatroskaBody,
+  type MatroskaStripOptions } from '@mediamanager/proxy';
 import { BinaryResult, binaryStreamResult, isEntityTag } from '../http/binary-result.js';
 import { BindingError, httpError, type QueryValues } from '../http/binding.js';
 import type { StorageResponseHandle, StorageResponseOptions, StorageStreamSource } from '../storage/contracts.js';
@@ -94,6 +94,22 @@ function storageMetadata(handle: StorageResponseHandle) {
   return metadata;
 }
 
+// Acquire the storage iterator on the first HTTP write. In particular, HEAD
+// and responses rejected before sending must never begin a storage read.
+async function* storageMedia(handle: StorageResponseHandle, signal?: AbortSignal, selection?: MatroskaStripOptions) {
+  signal?.throwIfAborted();
+  const source = ReadableStream.from(handle.stream);
+  const body = selection ? stripMatroskaBody(source, selection) : source;
+  try {
+    yield* mediaResponseBody(body, signal ?? new AbortController().signal);
+  } catch (error) {
+    if (!signal?.aborted && error instanceof DOMException && error.name === 'TimeoutError') {
+      throw httpError(504, 'The storage source stopped providing media.');
+    }
+    throw error;
+  }
+}
+
 async function openClusterWindow(
   storage: DeliveryStorage, path: string, window: Window, options: StorageResponseOptions, headOnly: boolean,
 ): Promise<StorageResponseHandle> {
@@ -117,15 +133,8 @@ async function openClusterWindow(
       ...(window.layout && { 'X-Stream-Window-Layout': window.layout }),
       'X-Stream-Keep-Tracks': window.tracks.join(','), 'X-Stream-Window-Range': contentRange };
     if (headOnly) return { statusCode: 200, headers, stream: [], close: () => handle.close() };
-    const filter = createMatroskaStripStream({ keepTracks: window.tracks, windowLength, preserveOffsets: window.layout === 'sparse' }).stream;
-    const raw = Readable.from(handle.stream, { objectMode: false, signal: options.signal });
-    // The Web adapter counts chunks by default. Do not treat the Node byte
-    // watermark as permission to queue thousands of VFS reads on a slow client.
-    const source = Readable.toWeb(raw, { strategy: { highWaterMark: 1 } }) as NodeReadableStream<Uint8Array>;
-    const transformed = source.pipeThrough(filter as unknown as NodeStreamPair<Uint8Array, Uint8Array>);
-    const stream = Readable.fromWeb(transformed, { signal: options.signal });
-    return { statusCode: 200, headers, stream,
-      async close() { try { stream.destroy(); raw.destroy(); } finally { await handle.close(); } } };
+    const stream = storageMedia(handle, options.signal, { keepTracks: window.tracks, windowLength, preserveOffsets: window.layout === 'sparse' });
+    return { statusCode: 200, headers, stream, close: () => handle.close() };
   } catch (error) {
     await handle.close();
     throw error;
@@ -170,7 +179,7 @@ async function openRawMedia(storage: DeliveryStorage, path: string, options: Sto
     return { statusCode, contentLength, entityTag: isEntityTag(etag) ? etag : undefined,
       headers: { ...headers, ...modeHeaders('server'), 'X-Stream-Stripped-Bytes': '0',
         ...(contentLength != null && { 'content-length': String(contentLength) }) },
-      stream: handle.stream, close: () => handle.close() };
+      stream: storageMedia(handle, options.signal), close: () => handle.close() };
   } catch (error) {
     await handle.close();
     throw error;
