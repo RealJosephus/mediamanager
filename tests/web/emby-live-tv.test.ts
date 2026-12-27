@@ -18,7 +18,7 @@ export const requiredValidationServices = ['postgres', 'currentNativeSqlite', 'e
 const discovery = declareFileTestResource('hdhomerun-discovery-65001');
 
 async function manageChannel(page: Page, fixture: Awaited<ReturnType<typeof createWebServerFixture>>,
-  channel: { Id: string; Name: string }, output: string, steps: string[]) {
+  channel: { Id: string; Name: string; listing: { Name: string } }, output: string, steps: string[]) {
   const response = (path: RegExp, method = 'GET') => page.waitForResponse(item => {
     const url = new URL(item.url());
     return url.origin === fixture.origin && path.test(url.pathname) && item.request().method() === method;
@@ -51,60 +51,73 @@ async function manageChannel(page: Page, fixture: Awaited<ReturnType<typeof crea
     await row.locator('.chkItemCheckbox' + (disabled ? ':not(:checked)' : ':checked')).waitFor({ state: 'attached' });
     steps.push(disabled ? 'disabled-station' : 'restored-station');
   }
-  // The row shortcut keeps the original event target until the editor closes.
-  // updateItem emits a local LibraryChanged and replaces that row during save.
-  // Commit through the station menu, then reopen the refreshed row to verify it.
-  await row.locator('button[data-action="menu"]:visible').tap();
-  // The Material icon contributes the literal text "edit" adjacent to
-  // the label. Target the menu action, excluding its Edit Images sibling.
-  const edit = page.locator('.actionSheetMenuItem:visible').filter({ hasText: /Edit(?: metadata)?\s*$/iu });
-  await edit.waitFor();
-  steps.push('station-menu');
-  const [options] = await Promise.all([response(/\/LiveTv\/ChannelMappingOptions$/iu),
-    (async () => {
-      await edit.tap();
-      await edit.waitFor({ state: 'hidden', timeout: 10000 });
-      steps.push('selected-station-editor');
-    })()]);
-  assert.equal(options.status(), 200);
+  // A metadata save emits LibraryChanged and replaces the source row. Open
+  // both edits through the action sheet so no shortcut retains a detached row.
   const form = page.locator('form:visible:has(.selectGuideDataProvider)').last();
-  await form.locator('.selectGuideChannel option[value="web-original"]').waitFor({ state: 'attached' });
-  assert.equal(await form.locator('.selectGuideChannel').inputValue(), 'web-original');
-  await form.locator('.selectGuideDataProvider').selectOption('none');
-  steps.push('opened-guide-assignment');
-  const watch = new AbortController();
-  try {
-    const [completion, mapped, metadata, refreshed] = await Promise.all([
-      waitForTaskCompletion(fixture.application.tasks, refreshGuideTaskId, {
-        signal: AbortSignal.any([watch.signal, AbortSignal.timeout(60000)]),
-      }),
-      response(/\/LiveTv\/ChannelMappings$/iu, 'POST'),
-      response(new RegExp('/Items/' + channel.Id + '$', 'iu'), 'POST'),
-      response(/\/LiveTv\/Manage\/Channels$/iu),
-      page.locator('.btnSave:visible').last().click(),
-    ]);
-    assert.equal(mapped.status(), 200);
-    assert.equal((await mapped.json()).ChannelMappingStatus, 'Unmapped');
-    assert.equal(metadata.status(), 204);
-    assert.equal(refreshed.status(), 200);
-    const [reloaded] = (await refreshed.json()).Items;
-    assert.equal(reloaded.Id, channel.Id);
-    assert.equal(reloaded.ListingsProviderId, 'none');
-    assert.equal(reloaded.ChannelMappingStatus, 'Unmapped');
-    assert.ok(completion);
-    assert.equal(completion[0].Result.Status, 'Completed');
-  } finally { watch.abort(); }
-  const guide = await fixture.administratorRequest('/LiveTv/Programs?ChannelIds=' + channel.Id);
-  assert.equal(guide.status, 200);
-  assert.deepEqual((await guide.json()).Items, []);
-  await form.waitFor({ state: 'hidden' });
-  await row.getByText(/^Not mapped to guide data$/iu).waitFor();
-  await row.locator('.listItemBodyText').filter({ hasText: channel.Name }).first().click();
-  await form.locator('.selectGuideDataProvider option[value="none"]').waitFor({ state: 'attached' });
-  assert.equal(await form.locator('.selectGuideDataProvider').inputValue(), 'none');
-  await page.keyboard.press('Escape');
-  await form.waitFor({ state: 'hidden' });
-  steps.push('removed-guide-assignment');
+  const provider = form.locator('.selectGuideDataProvider');
+  const program = form.locator('.selectGuideChannel');
+  const options = () => response(/\/LiveTv\/ChannelMappingOptions$/iu);
+  assert.ok(station.ListingsProviderId);
+  for (const restore of [false, true]) {
+    const target = restore ? station.ListingsProviderId : 'none';
+    const status = restore ? 'ManuallyMapped' : 'Unmapped';
+    await row.locator('button[data-action="menu"]:visible').tap();
+    // The edit glyph contributes text adjacent to the label. Exclude Edit Images.
+    const edit = page.locator('.actionSheetMenuItem:visible').filter({ hasText: /Edit(?: metadata)?\s*$/iu });
+    await edit.waitFor();
+    steps.push('station-menu');
+    const [initial] = await Promise.all([restore ? undefined : options(), edit.tap()]);
+    await edit.waitFor({ state: 'hidden', timeout: 10000 });
+    await provider.locator('option[value="none"]').waitFor({ state: 'attached' });
+    assert.equal(await provider.inputValue(), restore ? 'none' : station.ListingsProviderId);
+    if (restore) {
+      // The hosted editor rejects a dismissed dialog. Confirm the saved
+      // unmapped state by assigning the original XMLTV channel again.
+      const [choices] = await Promise.all([options(), provider.selectOption(target)]);
+      assert.equal(choices.status(), 200);
+      await program.selectOption('web-original');
+    } else {
+      assert.equal(initial?.status(), 200);
+      await program.locator('option[value="web-original"]').waitFor({ state: 'attached' });
+      assert.equal(await program.inputValue(), 'web-original');
+      await provider.selectOption(target);
+    }
+    steps.push(restore ? 'selected-original-assignment' : 'opened-guide-assignment');
+    const watch = new AbortController();
+    try {
+      const [completion, mapped, metadata, refreshed] = await Promise.all([
+        waitForTaskCompletion(fixture.application.tasks, refreshGuideTaskId, {
+          signal: AbortSignal.any([watch.signal, AbortSignal.timeout(60000)]),
+        }),
+        response(/\/LiveTv\/ChannelMappings$/iu, 'POST'),
+        response(new RegExp('/Items/' + channel.Id + '$', 'iu'), 'POST'),
+        response(/\/LiveTv\/Manage\/Channels$/iu),
+        page.locator('.btnSave:visible').last().click(),
+      ]);
+      assert.equal(mapped.status(), 200);
+      assert.equal((await mapped.json()).ChannelMappingStatus, status);
+      assert.equal(metadata.status(), 204);
+      assert.equal(refreshed.status(), 200);
+      const [reloaded] = (await refreshed.json()).Items;
+      assert.equal(reloaded.Id, channel.Id);
+      assert.equal(reloaded.ListingsProviderId, target);
+      assert.equal(reloaded.ChannelMappingStatus, status);
+      if (restore) assert.equal(reloaded.ListingsChannelId, station.ListingsChannelId);
+      assert.ok(completion);
+      assert.equal(completion[0].Result.Status, 'Completed');
+    } finally { watch.abort(); }
+    const guide = await fixture.administratorRequest('/LiveTv/Programs?ChannelIds=' + channel.Id);
+    assert.equal(guide.status, 200);
+    const items = (await guide.json()).Items;
+    if (restore) {
+      assert.equal(items.length, 1);
+      assert.equal(items[0].Name, channel.listing.Name);
+      assert.equal(items[0].ChannelId, channel.Id);
+    } else assert.deepEqual(items, []);
+    await form.waitFor({ state: 'hidden' });
+    await row.getByText(restore ? /Mapped to/iu : /^Not mapped to guide data$/iu).first().waitFor();
+    steps.push(restore ? 'restored-guide-assignment' : 'removed-guide-assignment');
+  }
 }
 
 test('hosted Emby Web reads the configured XMLTV guide and enforces the original viewer subscription boundary', {

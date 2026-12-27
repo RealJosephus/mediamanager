@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { WebSocket } from 'ws';
 import { embyDashboard as dashboard } from './fixtures/dashboard/emby.mts';
 
@@ -83,13 +83,22 @@ test('hosted Emby Web controls transport and edits duplicate receiver entries ov
   const movie = fixture.media.item;
   const ws = new WebSocket(origin.replace(/^http/u, 'ws') + '/socket', { headers: receiverHeaders });
   t.after(() => ws.terminate());
+  const receiverMessages = new EventEmitter();
+  const commands: string[] = [];
+  // Dispatch synchronously. An unrelated session update and a command may
+  // arrive in one WebSocket read before another once() listener can attach.
+  ws.on('message', bytes => {
+    const { MessageType, Data } = JSON.parse(bytes.toString());
+    if (MessageType === 'ForceKeepAlive') ws.send(JSON.stringify({ MessageType: 'KeepAlive' }));
+    if (MessageType === 'GeneralCommand' || MessageType === 'Playstate') {
+      commands.push(Data.Name ?? Data.Command);
+    }
+    receiverMessages.emit(MessageType, Data);
+  });
   async function receive(type: string) {
     const signal = AbortSignal.any([t.signal, AbortSignal.timeout(25000)]);
-    for (;;) {
-      const [bytes] = await once(ws, 'message', { signal });
-      const { MessageType, Data } = JSON.parse(bytes.toString());
-      if (MessageType === type) return Data;
-    }
+    const [data] = await once(receiverMessages, type, { signal });
+    return data;
   }
   const report = async (path: string, body: object) => {
     const response = await fetch(origin + '/Sessions/' + path, { method: 'POST', headers: receiverHeaders,
@@ -190,7 +199,7 @@ test('hosted Emby Web controls transport and edits duplicate receiver entries ov
     const controls = await page.locator('.remoteControlButton, .playQueueSidedrawerScroller, .playQueueSidedrawerScroller .listItem, .playQueueSidedrawerScroller [data-action]')
       .evaluateAll(elements => elements.slice(0, 24).map(el => [el.className, el.getAttribute('data-action'),
         el.getBoundingClientRect().width, el.getBoundingClientRect().height])).catch(() => []);
-    t.diagnostic(JSON.stringify({ controls }));
+    t.diagnostic(JSON.stringify({ controls, commands, receiverState: ws.readyState }));
   });
   async function refreshed(action: () => Promise<unknown>) {
     const [response] = await Promise.all([page.waitForResponse(item => {
@@ -207,6 +216,10 @@ test('hosted Emby Web controls transport and edits duplicate receiver entries ov
     await rows.nth(state.NowPlayingQueue.length - 1).waitFor();
     await rows.nth(state.NowPlayingQueue.length).waitFor({ state: 'hidden' });
     assert.equal(await rows.count(), state.NowPlayingQueue.length);
+    // Both copies have the same title and the video drawer has no current
+    // track glyph. Let the virtual list paint the reply before clicking it.
+    await queue.evaluate(() => new Promise<void>(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   }
   async function edit(Name: string, args: Record<string, string>, action: () => Promise<void>) {
     const [frame, reply] = await Promise.all([
