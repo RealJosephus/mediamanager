@@ -19,7 +19,7 @@ test('Jellyfin Web controls a plugin task live and round-trips a weekly trigger 
   const snapshots = new Set<string>();
   const writes: number[] = [];
   t.after(() => t.diagnostic(JSON.stringify({ phase, snapshots: [...snapshots], writes })));
-  const { fixture, client, page, signIn, check } = await administrator(t, installArchiveTask, false, browser => browser.on('websocket', socket => {)
+  const { fixture, client, page, signIn, check } = await administrator(t, installArchiveTask, false, browser => browser.on('websocket', socket => {
     socket.on('framereceived', ({ payload }) => {
       if (typeof payload !== 'string' || !payload.includes('ScheduledTasksInfo')) return;
       const message = JSON.parse(payload);
