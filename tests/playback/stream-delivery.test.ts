@@ -206,7 +206,7 @@ test('the proxy must return an unknown-size Cluster and a payload before the res
       },
     });
     const bytes = [];
-    for await (const part of proxyMedia(new Response(body), true, t.signal)) bytes.push(...part);
+    for await (const part of proxyMedia(new Response(body), { start: 17, end: 24, tracks: [1] }, t.signal)) bytes.push(...part);
     return bytes;
   };
   for (const width of [1, 2, 4, 8]) {
@@ -220,6 +220,23 @@ test('the proxy must return an unknown-size Cluster and a payload before the res
   }
 });
 
+test('a late unselected proxy block aborts the relay after a valid frame without mixing sources', async t => {
+  const first = Buffer.concat([Buffer.from([0x1f, 0x43, 0xb6, 0x75, 0xff, 0xe7, 0x81, 0,
+    0xa3, 0x41, 0x04, 0x81, 0, 0, 0x80]), Buffer.alloc(256, 27)]);
+  const next = Uint8Array.of(0xa3, 0x85, 0x82, 0, 0, 0x80, 90);
+  let reads = 0, cancelled = false;
+  const source = new ReadableStream<Uint8Array>({
+    pull(controller) { controller.enqueue(++reads === 1 ? first : next); },
+    cancel() { cancelled = true; },
+  }, { highWaterMark: 0 });
+  const stream = proxyMedia(new Response(source), { start: 100, end: 1023, tracks: [1] }, t.signal);
+  assert.deepEqual((await stream.next()).value, first);
+  assert.equal(reads, 1);
+  await assert.rejects(stream.next(), /Unexpected track/);
+  assert.equal(reads, 2);
+  assert.equal(cancelled, true);
+});
+
 test('server relays release stalled, malformed and abandoned bodies without expiring paused consumers', { timeout: 5000 }, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const phase of ['cancel', 'malformed', 'stalled', 'return']) {
@@ -229,7 +246,7 @@ test('server relays release stalled, malformed and abandoned bodies without expi
       start(controller) { controller.enqueue(Uint8Array.of(17)); },
       cancel() { released++; return new Promise<void>(() => {}); },
     }, { highWaterMark: 0 });
-    const stream = proxyMedia(new Response(body), phase === 'malformed', lifetime.signal);
+    const stream = proxyMedia(new Response(body), phase === 'malformed' ? { start: 0, end: 7, tracks: [1] } : undefined, lifetime.signal);
     if (phase === 'malformed') await assert.rejects(stream.next(), /Invalid proxy Cluster header/u);
     else {
       assert.deepEqual((await stream.next()).value, Uint8Array.of(17));
@@ -523,9 +540,14 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       if (rawFault === 'length') forwarded['content-length'] = '4';
       if (rawFault === 'encoding') forwarded['content-encoding'] = 'gzip';
       res.writeHead(result.status, forwarded);
-      if (windowFault === 'body' || windowFault === 'truncated') {
+      if (['body', 'truncated', 'track', 'timestamp', 'lace', 'gap'].includes(windowFault)) {
         await result.body?.cancel();
-        res.end(windowFault === 'body' ? bytes : stripped.subarray(0, 7));
+        const damaged = Buffer.from(stripped);
+        if (windowFault === 'track') damaged[17] = 0x82;
+        if (windowFault === 'lace') { damaged[20] = 0x84; damaged[21] = 2; }
+        if (windowFault === 'timestamp') damaged[12] = 0x9b;
+        if (windowFault === 'gap') res.end(Buffer.concat([damaged, Buffer.from([0xec, 0x84, 0xff, 0xff, 0xff, 0xff])]));
+        else res.end(windowFault === 'body' ? bytes : windowFault === 'truncated' ? stripped.subarray(0, 7) : damaged);
         return;
       }
       if (result.body) Readable.fromWeb(result.body as unknown as NodeReadableStream).pipe(res);
@@ -580,7 +602,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   assert.equal(recovered.headers.get('x-stream-strip-mode'), 'server');
   assert.deepEqual(Buffer.from(await recovered.arrayBuffer()), stripped);
   returnRawWindow = false;
-  for (windowFault of ['body', 'truncated', 'x-stream-retained-bytes', 'x-stream-stripped-tracks', 'x-stream-stripped-bytes', 'ambiguous', 'date']) {
+  for (windowFault of ['body', 'truncated', 'track', 'timestamp', 'lace', 'x-stream-retained-bytes', 'x-stream-stripped-tracks', 'x-stream-stripped-bytes', 'ambiguous', 'date']) {
     const result = await fetch(app + '/media/remote/movie.mkv?' + window);
     assert.equal(result.headers.get('x-stream-strip-mode'), 'server', windowFault);
     assert.deepEqual(Buffer.from(await result.arrayBuffer()), stripped);
@@ -611,6 +633,11 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
     staleDate = false;
   }
   const sparse = Buffer.concat([stripped, Buffer.from([0xec, 0x84, 0, 0, 0, 11])]);
+  windowFault = 'gap';
+  const badGap = await fetch(app + '/media/remote/movie.mkv?' + window + '&layout=sparse');
+  assert.equal(badGap.headers.get('x-stream-strip-mode'), 'server');
+  assert.deepEqual(Buffer.from(await badGap.arrayBuffer()), sparse);
+  windowFault = '';
   // Track 257 shares its low byte with track 1. Do not select by truncated IDs.
   for (const prefix of ['/remote/private', '/remote', '/direct', '/delegated']) {
     const response = await fetch(app + '/media' + prefix + '/movie.mkv?' + window.replace('tracks=1', 'tracks=257'));
