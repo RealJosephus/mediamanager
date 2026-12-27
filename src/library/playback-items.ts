@@ -12,6 +12,7 @@ import { postgresParentalRatingContext } from './parental-rating.js';
 import { postgresFolderMixGenres } from './postgres-mix-sources.js';
 import { withMusicGenreSelector } from './music-mix-genres.js';
 import { failureProperty } from '../core/operation-failure.js';
+import { nativeItemDescriptor, nativeItemTypes } from './native-item-schema.js';
 import type { PostgresDatabase } from '../database/postgres.js';
 import type { ItemQueryOptions, ItemQuerySql, ItemVisibility, PostgresItemQuery } from '../database/postgres-item-query-contracts.js';
 import type { NativeItemEntity } from './native-item-entity.js';
@@ -25,9 +26,14 @@ export type PlaybackState = Pick<LibraryState<PostgresDatabase>, 'byId' | 'items
 type PlaybackPlanning<State extends PlaybackState> = { navigation?: Promise<State>; visibility?: Promise<ItemVisibility | undefined> };
 type FolderProjection = NativeItemEntity & { PhysicalLocations?: readonly (string | null)[] | null; PhysicalLocationsList?: readonly (string | null)[] | null };
 type PlayItem = Pick<NativeItemEntity, 'Id' | 'Type'>;
+type QueueEntry = PlayItem & Partial<Pick<NativeItemEntity, 'ParentId' | 'SeriesId'>>;
 type PageWindow = { audioOnly?: boolean; limit?: number; startIndex?: number };
 type RelationScope = { mode: 'direct' | 'recursive'; roots: readonly (string | null | undefined)[]; links?: 'none' | 'all'; includeTopParent?: boolean };
-type ExpansionOptions = { collectionRoots?: ReadonlyMap<string, readonly string[]>; selectionPlan?: ItemQuerySql; boxSetTopParentIds?: readonly string[] | null };
+type ExpansionOptions = {
+  collectionRoots: ReadonlyMap<string, readonly string[]>;
+  selection: Pick<ItemQueryOptions, 'userId' | 'visibility' | 'memorySortConfiguration'>;
+  boxSetTopParentIds: readonly string[] | null;
+};
 type MixSelectors = { genreIds?: readonly string[]; genreIdsPlan?: ItemQueryOptions['genreIdsPlan'] };
 type PlayItemsOptions = { user?: PlaybackViewer; mixing?: boolean; shuffle?: boolean; enableNextEpisodeAutoPlay?: boolean };
 export interface PlaybackQueryLibrary<State extends PlaybackState> {
@@ -36,6 +42,8 @@ export interface PlaybackQueryLibrary<State extends PlaybackState> {
   rootFolderPlan(state: State): Work<ItemQuerySql>;
   filterPlaybackItems<Item extends PlayItem>(session: PostgresDatabase, items: readonly Item[], user: PlaybackViewer): Work<readonly Item[]>;
   getItemList(query: Readonly<Record<string, unknown>>, options: { user?: PlaybackViewer; checkParentAccess: false }): Work<readonly NativeItemEntity[]>;
+  visitItemList(query: Readonly<Record<string, unknown>>, options: { user?: PlaybackViewer; checkParentAccess: false },
+    visit: (items: readonly NativeItemEntity[]) => Promise<void>): Work<void>;
   getMusicGenre(name: string | null): Work<NativeItemEntity>;
   querySeriesEpisodes(input: { seriesId: string; startItemId: string },
     options: { user?: PlaybackViewer; forPlayback: true }): Work<{ Items: readonly PlayItem[] }>;
@@ -44,6 +52,7 @@ export interface PlaybackQueryLibrary<State extends PlaybackState> {
 const failure = (status: number, message: string) => Object.assign(new Error(message), { status });
 const normalizedId = (database: PostgresDatabase, expression: string) => nativeTextSql(database.schemaName).guidKey(expression);
 const hasId = (id: unknown): id is string => typeof id === 'string' && Boolean(nonemptyId(id));
+const playbackTypes = new Map(nativeItemTypes.map(name => [name, nativeItemDescriptor(name).type]));
 
 function table(database: PostgresDatabase, name: string) {
   if (database?.dialect !== 'postgres') throw new TypeError('A PostgreSQL database is required.');
@@ -87,12 +96,12 @@ async function mappedRows(database: PostgresDatabase, ids: readonly (string | nu
 /** Resolve every ordinary container/name item in one request-scoped relation.
  * The result keeps membership per requested item while allowing the shared
  * item planner to apply visibility and SortName ordering only once. */
-async function queryPostgresPlaybackExpansionIds(database: PostgresDatabase, items: readonly NativeItemEntity[], {
-  collectionRoots = new Map(), selectionPlan, boxSetTopParentIds = null,
-}: ExpansionOptions = {}) {
+async function queryPostgresPlaybackExpansion(database: PostgresDatabase, items: readonly NativeItemEntity[], {
+  collectionRoots, selection, boxSetTopParentIds,
+}: ExpansionOptions) {
   const uniqueItems = [...new Map(items.filter(item => item && nonemptyId(item.Id))
     .map(item => [idKey(item.Id), item])).values()];
-  const resultByItem = new Map<string, string[]>(uniqueItems.map(item => [idKey(item.Id), []]));
+  const resultByItem = new Map<string, QueueEntry[]>(uniqueItems.map(item => [idKey(item.Id), []]));
   const folders = uniqueItems.filter(item => item.IsFolder && item.Type !== 'UserView');
   const names = uniqueItems.filter(item => NAME_TYPES.has(item.Type));
   if (!folders.length && !names.length) return resultByItem;
@@ -207,41 +216,55 @@ async function queryPostgresPlaybackExpansionIds(database: PostgresDatabase, ite
       WHERE request."ItemType" <> 'Person'`);
   }
 
-  let playable = '';
-  if (selectionPlan) {
-    const original = 'SELECT page."Id", total."TotalRecordCount"\nFROM total';
-    const replacement = 'SELECT page."Id", page.__ordinal AS "__Ordinal"\nFROM total';
-    const ordered = selectionPlan.text.replace(original, replacement);
-    if (ordered === selectionPlan.text) throw new Error('The PostgreSQL item selection plan did not expose page ordering.');
-    const rebased = ordered.replace(/\$(\d+)/gu, (_match, ordinal) => `$${Number(ordinal) + values.length}`);
-    playable = `, playable AS MATERIALIZED (${rebased})`;
-    values.push(...selectionPlan.values);
-  }
-  const resolved = await database.client.query<{ RequestKey: string; Id: Buffer | null }>({
-    text: `WITH RECURSIVE ${ctes.join(',\n')}${playable}
-      SELECT distinct_expansion."RequestKey", distinct_expansion."Id"
-      FROM (
-        SELECT DISTINCT expanded."RequestKey", expanded."Id"
-        FROM (${selections.join('\nUNION ALL\n')}) expanded
-      ) distinct_expansion
-      ${selectionPlan ? `JOIN playable ON ${nativeTextSql(database.schemaName).guidLower("playable.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("distinct_expansion.\"Id\"")}
+  // Scope the item planner before sorting. The membership relation is also
+  // needed after the shared sort to restore overlapping request occurrences.
+  ctes.push(`distinct_expansion AS MATERIALIZED (
+      SELECT DISTINCT expanded."RequestKey", expanded."Id"
+      FROM (${selections.join('\nUNION ALL\n')}) expanded
+    )`);
+  const selectionPlan = buildPostgresItemPageQuery(database, {
+    isfolder: false,
+    excludelocationtypes: ['Virtual'],
+    excludeitemtypes: [...NAME_TYPES],
+    sortby: ['SortName'],
+    sortorder: ['Ascending'],
+  }, {
+    ...selection,
+    includeOwnedItems: true,
+    includeAlternateVersions: true,
+    includeOrdinal: true,
+    resumableMode: 'memory',
+    itemIdsPlan: { text: 'SELECT "Id" FROM distinct_expansion', values: [] },
+  });
+  const playable = selectionPlan.text.replace(/\$(\d+)/gu, (_match, ordinal) => `$${Number(ordinal) + values.length}`);
+  values.push(...selectionPlan.values);
+  // Only an episode needs parentage for automatic continuation. Never hydrate
+  // the complete descendant set with Data, paths, metadata and linked records.
+  const resolved = await database.client.query<{
+    RequestKey: string; Id: Buffer; Type: Buffer | null; ParentId: Buffer | null; SeriesId: Buffer | null;
+  }>({
+    text: `WITH RECURSIVE ${ctes.join(',\n')}, playable AS MATERIALIZED (${playable})
+      SELECT distinct_expansion."RequestKey", distinct_expansion."Id", expansion_item."Type",
+        expansion_item."ParentId", expansion_item."SeriesId"
+      FROM distinct_expansion
+      JOIN playable ON ${nativeTextSql(database.schemaName).guidLower("playable.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("distinct_expansion.\"Id\"")}
+      JOIN ${baseItems} expansion_item ON expansion_item."Id" = distinct_expansion."Id"
       ${boxSetRootsParameter ? `LEFT JOIN folder_requests request
-        ON request."RequestKey" = distinct_expansion."RequestKey"
-      LEFT JOIN ${baseItems} expansion_item
-        ON ${nativeTextSql(database.schemaName).guidLower("expansion_item.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("distinct_expansion.\"Id\"")}` : ''}
+        ON request."RequestKey" = distinct_expansion."RequestKey"` : ''}
       WHERE playable."Id" IS NOT NULL
         ${boxSetRootsParameter ? `AND (request."BoxSet" IS NOT TRUE
           OR ${normalizedId(database, 'expansion_item."TopParentId"')} = ANY(${boxSetRootsParameter}))` : ''}
-      ORDER BY distinct_expansion."RequestKey" COLLATE "C", playable."__Ordinal"`
-      : 'ORDER BY distinct_expansion."RequestKey" COLLATE "C", distinct_expansion."Id"'}`,
+      ORDER BY distinct_expansion."RequestKey" COLLATE "C", playable."__ordinal"`,
     values,
   });
   for (const row of resolved.rows) {
     const selected = resultByItem.get(row.RequestKey);
-    if (selected && row.Id != null) {
-      const id = decodeNativeTextBytes(row.Id);
-      if (nonemptyId(id)) selected.push(id);
-    }
+    const Type = row.Type && playbackTypes.get(decodeNativeTextBytes(row.Type));
+    if (!selected || !Type) continue;
+    const Id = decodeNativeTextBytes(row.Id);
+    if (!nonemptyId(Id)) continue;
+    selected.push(Type === 'Episode' ? { Id, Type, SeriesId: row.SeriesId && decodeNativeTextBytes(row.SeriesId),
+      ParentId: row.ParentId ? decodeNativeTextBytes(row.ParentId) : undefined } : { Id, Type });
   }
   return resultByItem;
 }
@@ -363,11 +386,10 @@ export async function queryPostgresRelationalPlayPage<State extends PlaybackStat
   });
 }
 
-async function userViewItems<State extends PlaybackState>(library: PlaybackQueryLibrary<State>, view: NativeItemEntity, user: PlaybackViewer,
-  { audioOnly = false, limit, startIndex }: PageWindow = {}) {
+function userViewQuery(view: NativeItemEntity, { audioOnly = false, limit, startIndex }: PageWindow = {}) {
   // SessionManager resolves the receiver without a standalone user gate;
   // the native view still applies its user-aware selection to every child.
-  return library.getItemList({
+  return {
     parentid: view.Id,
     recursive: true,
     ...(audioOnly ? { includeitemtypes: ['Audio'] } : {
@@ -382,7 +404,7 @@ async function userViewItems<State extends PlaybackState>(library: PlaybackQuery
     enableuserdata: false,
     ...(limit === undefined ? {} : { limit }),
     ...(startIndex === undefined ? {} : { startindex: startIndex }),
-  }, { user, checkParentAccess: false });
+  };
 }
 
 function relationalScopeQuery(database: PostgresDatabase, {
@@ -444,7 +466,8 @@ async function* mixGenreLists<State extends PlaybackState>(database: PostgresDat
   if (item.Type === 'UserView') {
     let startIndex = 0;
     while (true) {
-      const children = await userViewItems(library, item, user, { audioOnly: true, limit: 128, startIndex });
+      const children = await library.getItemList(userViewQuery(item, { audioOnly: true, limit: 128, startIndex }),
+        { user, checkParentAccess: false });
       for (const child of children) {
         if (!['Audio', 'AudioBook'].includes(child.Type)) throw failure(500, 'Error processing request.');
         yield child.Genres ?? [];
@@ -508,36 +531,15 @@ async function expandContainers<State extends PlaybackState>(database: PostgresD
     }
   }
   planning.visibility ??= playbackVisibility(database, library, user, planning);
-  const selectionPlan = buildPostgresItemPageQuery(database, {
-    isfolder: false,
-    excludelocationtypes: ['Virtual'],
-    excludeitemtypes: [...NAME_TYPES],
-    sortby: ['SortName'],
-    sortorder: ['Ascending'],
-  }, {
-    userId: user?.Id,
-    includeOwnedItems: true,
-    includeAlternateVersions: true,
-    resumableMode: 'memory',
-    memorySortConfiguration: library.options.configuration,
-    visibility: await planning.visibility,
-  });
-  const idsByItem = await queryPostgresPlaybackExpansionIds(database, items, {
+  const visibility = await planning.visibility;
+  return queryPostgresPlaybackExpansion(database, items, {
     collectionRoots,
-    selectionPlan,
-    boxSetTopParentIds: user ? (await planning.visibility)?.topParentIds ?? [] : null,
+    selection: { userId: user?.Id, memorySortConfiguration: library.options.configuration, visibility },
+    boxSetTopParentIds: user ? visibility?.topParentIds ?? [] : null,
   });
-  const rows = await mappedRows(database, [...idsByItem.values()].flat());
-  const byId = new Map(rows.map(item => [idKey(item.Id), item]));
-  const expanded = new Map<string, NativeItemEntity[]>();
-  for (const item of items) {
-    const key = idKey(item.Id);
-    expanded.set(key, (idsByItem.get(key) ?? []).map(id => byId.get(idKey(id))).filter(item => item !== undefined));
-  }
-  return expanded;
 }
 
-async function resolveSeriesId(database: PostgresDatabase, episode: NativeItemEntity) {
+async function resolveSeriesId(database: PostgresDatabase, episode: QueueEntry) {
   if (nonemptyId(episode.SeriesId)) {
     const [series] = await mappedRows(database, [episode.SeriesId]);
     if (series?.Type === 'Series') return series.Id;
@@ -566,7 +568,7 @@ async function resolveSeriesId(database: PostgresDatabase, episode: NativeItemEn
 }
 
 async function remainingSeriesEpisodes<State extends PlaybackState>(database: PostgresDatabase,
-  library: PlaybackQueryLibrary<State>, current: NativeItemEntity, user: PlaybackViewer) {
+  library: PlaybackQueryLibrary<State>, current: QueueEntry, user: PlaybackViewer) {
   const seriesId = await resolveSeriesId(database, current);
   if (!seriesId) return null;
   try {
@@ -587,14 +589,14 @@ export async function expandPostgresPlayItems<State extends PlaybackState>(datab
   let rows: readonly NativeItemEntity[] = mixing ? [] : await mappedRows(database, itemIds);
   if (user && rows.length) rows = await library.filterPlaybackItems(database, rows, user);
   const byId = new Map(rows.map(item => [idKey(item.Id), item]));
-  const result: NativeItemEntity[] = [];
+  const result: QueueEntry[] = [];
   const planning: PlaybackPlanning<State> = {};
   return withPlaybackPlanning(database, planning, async () => {
   const expandable = mixing ? [] : [...byId.values()].filter(item => item.Type !== 'UserView'
     && (NAME_TYPES.has(item.Type) || item.IsFolder));
   const expanded = expandable.length
-    ? await expandContainers(database, library, expandable, user, planning) : new Map();
-  const userViews = new Map<string, readonly NativeItemEntity[]>();
+    ? await expandContainers(database, library, expandable, user, planning) : new Map<string, QueueEntry[]>();
+  const userViews = new Map<string, QueueEntry[]>();
   for (const requested of itemIds) {
     if (mixing) {
       if (requested === undefined || !nonemptyId(requested)) throw failure(400, "Guid can't be empty. (Parameter 'id')");
@@ -610,11 +612,18 @@ export async function expandPostgresPlayItems<State extends PlaybackState>(datab
     if (!item) continue;
     if (item.Type === 'UserView') {
       const key = idKey(item.Id);
-      let views = userViews.get(key);
-      if (!views) { views = await userViewItems(library, item, user); userViews.set(key, views); }
-      result.push(...views);
+      if (!userViews.has(key)) {
+        const entries: QueueEntry[] = [];
+        await library.visitItemList(userViewQuery(item), { user, checkParentAccess: false }, async page => {
+          for (const { Id, Type, SeriesId, ParentId } of page) {
+            entries.push(Type === 'Episode' ? { Id, Type, SeriesId, ParentId } : { Id, Type });
+          }
+        });
+        userViews.set(key, entries);
+      }
+      for (const entry of userViews.get(key) ?? []) result.push(entry);
     } else if (NAME_TYPES.has(item.Type) || item.IsFolder) {
-      result.push(...(expanded.get(idKey(item.Id)) ?? []));
+      for (const entry of expanded.get(idKey(item.Id)) ?? []) result.push(entry);
     }
     else result.push(item);
   }

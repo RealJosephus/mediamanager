@@ -627,6 +627,12 @@ test('remote playback appends the remaining physical episodes in native aired or
     });
     await runtime.sessions.sendPlay(login.SessionInfo.Id, { ItemIds: [ids.first], PlayCommand: 'PlayNow' }, { controllingSessionId: login.SessionInfo.Id });
     assert.deepEqual(messages[0].data.ItemIds, [ids.first, ids.special, ids.second, ids.third].map(value => value.replaceAll('-', '')));
+    // The specials folder expands to a single episode. Its queue projection
+    // still carries the series context used to continue in aired order.
+    messages.length = 0;
+    await runtime.sessions.sendPlay(login.SessionInfo.Id, { ItemIds: [ids.season0], PlayCommand: 'PlayNow' },
+      { controllingSessionId: login.SessionInfo.Id });
+    assert.deepEqual(messages[0].data.ItemIds, [ids.special, ids.second, ids.third].map(value => value.replaceAll('-', '')));
 
     // The Shows controller follows a version back to its primary for
     // navigation. SessionManager only extends a queue from an exact match.

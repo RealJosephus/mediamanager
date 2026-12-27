@@ -420,6 +420,7 @@ test('postgres: remote play expansion preserves commands with bounded PostgreSQL
     assert.deepEqual(await play([ids.genre]), wire([ids.alpha, ids.zulu]));
     assert.deepEqual(await play([ids.boxSet]), wire([ids.alpha, ids.zulu]));
     assert.deepEqual(await play([ids.view]), wire([ids.alpha, ids.zulu]));
+    assert.deepEqual(await play([ids.view, ids.zulu, ids.view]), wire([ids.alpha, ids.zulu, ids.zulu, ids.alpha, ids.zulu]));
     assert.deepEqual(await play([ids.directView]), wire([ids.peer, ids.source]));
     assert.deepEqual(await play([ids.genreView]), wire([ids.alpha, ids.zulu]));
     assert.deepEqual(await play([ids.resumeView]), wire([ids.zulu, ids.alpha]));
@@ -580,6 +581,7 @@ test('postgres: remote play expansion preserves commands with bounded PostgreSQL
       let sawRandomLimit = false;
       let sawBoundedOrdinaryExpansion = false;
       let ordinaryExpansionRows = 0;
+      let measureHydration = false, maximumHydratedDescendants = 0;
       const recursiveStatements: Array<{ text: string; values: readonly unknown[] | undefined }> = [];
       const recursiveSql = new Set<string>();
       const hadOwnWithConnection = Object.hasOwn(database, 'withConnection');
@@ -609,6 +611,13 @@ test('postgres: remote play expansion preserves commands with bounded PostgreSQL
             if (observedResults.has(result)) return result;
             observedResults.add(result);
             const rows = Array.isArray(result?.rows) ? result.rows : [];
+            if (measureHydration && rows.length && Object.hasOwn(rows[0], 'Data') && Object.hasOwn(rows[0], 'SortName')) {
+              const descendants = rows.filter(row => {
+                const id = failureProperty(row, 'Id');
+                return Buffer.isBuffer(id) && id.toString('utf8').startsWith('72000000');
+              });
+              maximumHydratedDescendants = Math.max(maximumHydratedDescendants, descendants.length);
+            }
             const keyQuery = /navigation-root-ids|page-relationship-graph|native-item-batch-order/u.test(sql);
             if (sampledGenre && (keyQuery || durationMs >= 50) && (genreSqlCounts.get(sampledGenre) ?? 0) < 24) {
               genreSqlCounts.set(sampledGenre, (genreSqlCounts.get(sampledGenre) ?? 0) + 1);
@@ -656,6 +665,10 @@ test('postgres: remote play expansion preserves commands with bounded PostgreSQL
             if (recursive) recursiveSql.add(sql);
             if (sql.includes('folder_closure("RequestKey", "Id") AS')
               && sql.includes('playable AS MATERIALIZED')) {
+              const scope = sql.indexOf('requested_item_ids AS (SELECT "Id" FROM distinct_expansion)');
+              assert.ok(scope >= 0 && scope < sql.indexOf('ordered_base AS'),
+                'the shared sort must only receive items from this request');
+              if (rows.length) assert.deepEqual(Object.keys(rows[0]).sort(), ['Id', 'ParentId', 'RequestKey', 'SeriesId', 'Type']);
               sawBoundedOrdinaryExpansion = true;
               ordinaryExpansionRows = Math.max(ordinaryExpansionRows, rows.length);
             }
@@ -698,7 +711,9 @@ test('postgres: remote play expansion preserves commands with bounded PostgreSQL
       try {
         assert.deepEqual(await play([ids.folder]), wire([ids.alpha, ids.owned, ids.alternate, ids.zulu]));
         assert.deepEqual(await play([ids.boxSet]), wire([ids.alpha, ids.zulu]));
+        measureHydration = true;
         largePlay = await play([ids.largeMixFolder]);
+        measureHydration = false;
         maximumRowsReturned = 0;
         returnedDescendantIds = 0;
         phase('large mix 225-genre consumer start');
@@ -715,7 +730,9 @@ test('postgres: remote play expansion preserves commands with bounded PostgreSQL
       assert.equal(sawBoundedOrdinaryExpansion, true,
         'ordinary Play must intersect recursive membership with its final SQL item plan');
       assert.equal(ordinaryExpansionRows, descendantCount,
-        'ordinary Play may return only its final output-sized identifier page to Node');
+        'ordinary Play may return only its final output-sized queue projection to Node');
+      assert.ok(maximumHydratedDescendants > 0 && maximumHydratedDescendants <= 128,
+        `receiver permission checks must hydrate bounded batches, saw ${maximumHydratedDescendants} descendants`);
       assert.equal(fixtureValue(largeMix, "length"), 200);
       assert.deepEqual(genreFailures.slice(0, 3), [], 'The fixture supplies all native lookup prerequisites.');
       assert.equal(returnedGenreScalars, descendantCount, 'The native lookup consumes every scoped genre.');
