@@ -120,6 +120,38 @@ test('session listing, provider discovery and additional-user management match t
     assert.deepEqual(await call(route(readerUser.Id), { method: 'DELETE' }), { status: 204, body: '' });
     assert.deepEqual(await call(`/Sessions/missing/User/${readerUser.Id}`, { method: 'POST' }), { status: 404, body: 'Error processing request.' });
 
+    // Let the request pass authorization, then revoke the administrator's
+    // grant while the additional account is being loaded.
+    const backup = await runtime.users.createUser({ Name: 'BackupAdmin', Password: 'backup-password' });
+    const lookup = runtime.users.getUser.bind(runtime.users);
+    const adminPolicy = requireFixture(await lookup(adminUser.Id), 'original administrator').Policy;
+    await runtime.users.updatePolicy(backup.Id, { ...requireFixture(await lookup(backup.Id), 'backup account').Policy, IsAdministrator: true });
+    let demoted = false;
+    runtime.users.getUser = async id => {
+      const user = await lookup(id);
+      if (user?.Username === 'ManagementReader') {
+        runtime.users.getUser = lookup;
+        await runtime.users.updatePolicy(adminUser.Id, { ...adminPolicy, IsAdministrator: false });
+        demoted = true;
+      }
+      return user;
+    };
+    try {
+      assert.equal((await call(route(readerUser.Id), { method: 'POST' })).status, 403);
+      assert.equal(demoted, true);
+      assert.deepEqual(runtime.sessions.getSession(target).AdditionalUsers, []);
+    } finally { runtime.users.getUser = lookup; }
+    await runtime.users.updatePolicy(adminUser.Id, adminPolicy);
+    assert.equal((await call(route(readerUser.Id), { method: 'POST' })).status, 204);
+    assert.equal(runtime.sessions.getSession(target).AdditionalUsers.length, 1);
+    const readerPolicy = requireFixture(await lookup(readerUser.Id), 'additional viewer').Policy;
+    await runtime.users.updatePolicy(readerUser.Id, { ...readerPolicy, IsDisabled: true });
+    assert.deepEqual(runtime.sessions.getSession(target).AdditionalUsers, []);
+    assert.equal((await call(route(readerUser.Id), { method: 'POST' })).status, 403);
+    await runtime.users.updatePolicy(readerUser.Id, readerPolicy);
+    assert.deepEqual(runtime.sessions.getSession(target).AdditionalUsers, []);
+    assert.equal((await call(route(readerUser.Id), { method: 'POST' })).status, 204);
+
     assert.equal(stringifyNativeJson({ providers: [{ Name: null, Id: AUTHENTICATION_PROVIDER }] }),
       `{"providers":[{"Id":"${AUTHENTICATION_PROVIDER}"}]}`);
   } finally { await runtime.close(); }

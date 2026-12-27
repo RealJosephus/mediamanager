@@ -176,7 +176,8 @@ export interface SessionLibrary extends PlaybackQueryLibrary<PlaybackState> {
 
 export interface SessionUserData {
   versions(item: UserDataItem): Promise<readonly UserDataItem[]>;
-  playback(user: SessionUser, item: UserDataItem, phase: PlaybackPhase, report: SessionPlaybackReport): Promise<boolean>;
+  playback(user: SessionUser, item: UserDataItem, phase: PlaybackPhase, report: SessionPlaybackReport,
+    isCurrentViewer?: () => boolean): Promise<boolean>;
 }
 
 type UserEvent = 'UserCreated' | 'UserUpdated' | 'UserLockedOut' | 'UserDeleted';

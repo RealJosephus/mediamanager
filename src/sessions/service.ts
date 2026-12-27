@@ -162,7 +162,20 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
   #contains(session: SessionRecord, userId: string | null | undefined) {
     return sameGuid(session.UserId, userId) || session.AdditionalUsers.some((user) => sameGuid(user.UserId, userId));
   }
-  #cacheUser = (user: SessionUser | null | undefined) => { if (user?.Id) this.#users.set(guidN(user.Id), user); };
+  #detachAdditionalUser(userId: string) {
+    for (const session of this.#sessions.values()) {
+      if (session.AdditionalUsers.some(user => sameGuid(user.UserId, userId))) {
+        session.AdditionalUsers = session.AdditionalUsers.filter(user => !sameGuid(user.UserId, userId));
+      }
+    }
+  }
+  #cacheUser = (user: SessionUser | null | undefined) => {
+    if (!user?.Id) return;
+    this.#users.set(guidN(user.Id), user);
+    // Revoking a viewer's token ends their own sessions, but a shared
+    // screen belongs to another account and survives that revocation.
+    if (user.Policy?.IsDisabled) this.#detachAdditionalUser(user.Id);
+  };
   #forgetUser = (user: SessionUser | null | undefined) => {
     if (!user?.Id) return;
     this.#users.delete(guidN(user.Id));
@@ -338,18 +351,15 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     select: (user: SessionUser | null) => Promise<Result>,
     apply: (session: SessionRecord, controller: SessionRecord | undefined, result: Result) => void | PromiseLike<void>) {
     const target = this.#session(sessionId);
-    const controller = controllingSessionId ? this.#session(controllingSessionId) : undefined;
-    await this.#assertControl(target, controllingSessionId);
+    const controller = await this.#assertControl(target, controllingSessionId);
     const user = target.UserId !== emptyGuid ? await this.#user(target.UserId) : null;
     if (target.UserId !== emptyGuid && (!user || user.Policy?.IsDisabled)) throw failure(403, 'Forbidden');
     const result = await select(user ?? null);
 
     // Both endpoints can sign out and back in with the same stable session id
     // during a library read. Keep the command bound to the original pair.
-    await this.#assertControl(target, controllingSessionId);
-    for (const endpoint of [target, controller]) {
-      if (endpoint && this.#sessions.get(endpoint.Id) !== endpoint) throw failure(404, `Session ${endpoint.Id} not found.`);
-    }
+    const currentController = await this.#assertControl(target, controllingSessionId);
+    if (controller && currentController !== controller) throw failure(404, `Session ${controller.Id} not found.`);
     // UserUpdated replaces the cached snapshot synchronously. A queue built
     // with an earlier visibility grant cannot be delivered under a new one.
     if (user) {
@@ -520,16 +530,31 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     const admin = Boolean(auth.IsApiKey || user?.Policy?.IsAdministrator);
     return result.map(session => this.#dto(session, { admin }));
   }
-  async #assertControl(target: SessionRecord, controllingId: string | null | undefined) {
-    if (!controllingId) return;
-    const controlling = this.#session(controllingId);
-    if (controlling.UserId === emptyGuid || this.#contains(target, controlling.UserId)) return;
-    const user = await this.#user(controlling.UserId);
+  #checkControl(target: SessionRecord, controlling: SessionRecord | undefined, attaching?: string) {
+    for (const endpoint of [target, controlling]) {
+      if (endpoint && this.#sessions.get(endpoint.Id) !== endpoint) throw failure(404, `Session ${endpoint.Id} not found.`);
+    }
+    if (!controlling || controlling.UserId === emptyGuid) return;
+    const user = this.#users.get(guidN(controlling.UserId));
+    if (user?.Policy?.IsDisabled) throw failure(403, 'Forbidden');
+    if (attaching && !sameGuid(controlling.UserId, attaching) && !user?.Policy?.IsAdministrator) {
+      throw failure(403, 'The current user does not have permission to attach another user to a session.');
+    }
+    if (this.#contains(target, controlling.UserId)) return;
     if (target.UserId === emptyGuid) {
       if (!user?.Policy?.EnableSharedDeviceControl) throw failure(403, 'The current user does not have permission to control shared sessions.');
       return;
     }
     if (!user?.Policy?.EnableRemoteControlOfOtherUsers) throw failure(403, 'The current user does not have permission to remote control other users.');
+  }
+  async #assertControl(target: SessionRecord, controllingId: string | null | undefined, attaching?: string) {
+    const controlling = controllingId ? this.#session(controllingId) : undefined;
+    if (controlling && controlling.UserId !== emptyGuid &&
+        (!this.#contains(target, controlling.UserId) || attaching && !sameGuid(controlling.UserId, attaching))) {
+      if (!await this.#user(controlling.UserId)) throw failure(403, 'Forbidden');
+    }
+    this.#checkControl(target, controlling, attaching);
+    return controlling;
   }
   async reportCapabilities(sessionId: string, capabilities: unknown, { controllingSessionId, embyClient = false }:
     SessionControlOptions & { embyClient?: boolean } = {}) {
@@ -547,14 +572,12 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
   }
   async addUser(sessionId: string, userId: string, { controllingSessionId }: SessionControlOptions = {}) {
     const session = this.#session(sessionId);
-    await this.#assertControl(session, controllingSessionId);
-    if (controllingSessionId) {
-      const controlling = this.#session(controllingSessionId);
-      if (controlling.UserId !== emptyGuid && !sameGuid(controlling.UserId, userId) && !(await this.#user(controlling.UserId))?.Policy?.IsAdministrator) throw failure(403, 'The current user does not have permission to attach another user to a session.');
-    }
+    const controlling = await this.#assertControl(session, controllingSessionId, userId);
     if (sameGuid(session.UserId, userId)) throw failure(400, 'The requested user is already the primary user of the session.');
     const user = await this.#user(userId);
+    this.#checkControl(session, controlling, userId);
     if (!user) throw failure(400, 'The requested user does not exist.');
+    if (user.Policy?.IsDisabled) throw failure(403, 'Forbidden');
     if (!this.#contains(session, user.Id)) session.AdditionalUsers.push({ UserId: guidN(user.Id), UserName: user.Username });
   }
   async removeUser(sessionId: string, userId: string, { controllingSessionId }: SessionControlOptions = {}) {
@@ -581,11 +604,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
   async endByUser(userId: string | null | undefined) {
     if (!userId) return;
     return this.#run(async () => {
-      for (const session of this.#sessions.values()) {
-        if (!sameGuid(session.UserId, userId) && session.AdditionalUsers.some(user => sameGuid(user.UserId, userId))) {
-          session.AdditionalUsers = session.AdditionalUsers.filter(user => !sameGuid(user.UserId, userId));
-        }
-      }
+      this.#detachAdditionalUser(userId);
       return this.#endMatchingSessions(session => sameGuid(session.UserId, userId));
     });
   }
@@ -715,11 +734,18 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
         throw failure(400, "The PlaybackStopInfo's PositionTicks was negative. (Parameter 'info')");
       }
     }
-    const users: SessionUser[] = [];
-    for (const id of session.UserId === emptyGuid ? [] : [session.UserId, ...session.AdditionalUsers.map((user) => user.UserId)]) {
-      const user = await this.#user(id); if (user) users.push(user); else if (sameGuid(id, session.UserId)) throw failure(500, 'User not found');
+    const viewers: { user: SessionUser; current: () => boolean }[] = [];
+    for (const member of session.UserId === emptyGuid ? [] : [session, ...session.AdditionalUsers]) {
+      const user = await this.#user(member.UserId);
+      if (!user) {
+        if (member === session) throw failure(500, 'User not found');
+        continue;
+      }
+      // Rejoining creates a new membership even when the account id is the
+      // same. A report that was already queued belongs to the old one.
+      viewers.push({ user, current: () => member === session || session.AdditionalUsers.includes(member) });
     }
-    const primaryUser = users[0] ?? null;
+    const primaryUser = viewers[0]?.user ?? null;
     const item = info.ItemId && guidN(info.ItemId) !== emptyGuid
       ? session.FullNowPlayingItem && sameGuid(session.FullNowPlayingItem.Id, info.ItemId) ? session.FullNowPlayingItem : await this.library.getItemRecord(info.ItemId, { user: primaryUser })
       : null;
@@ -761,11 +787,16 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     }
     session.PlaylistItemId = info.PlaylistItemId ?? null;
     let completed = false;
-    if (progressItem && !automated) for (const user of users) completed = await this.userData.playback(user, progressItem, phase, info);
+    if (progressItem && !automated) for (const { user, current } of viewers) {
+      if (!current()) continue;
+      const played = await this.userData.playback(user, progressItem, phase, info, current);
+      if (current()) completed = played;
+    }
     if (info.LiveStreamId) {
       if (phase === 'stop') await this.closeLiveStreamIfNeeded(info.LiveStreamId, session.Id);
       else this.#updateLiveStreamSession(info.LiveStreamId, session.Id, info.PlaySessionId);
     }
+    const users = viewers.filter(viewer => viewer.current()).map(viewer => viewer.user);
     const event: SessionPlaybackEvent = { Item: item, Users: users, PlaybackPositionTicks: info.PositionTicks, MediaSourceId: info.MediaSourceId, MediaInfo: info.Item, DeviceName: session.DeviceName, ClientName: session.Client, DeviceId: session.DeviceId, Session: this.#dto(session), PlaySessionId: info.PlaySessionId };
     if (phase === 'progress') Object.assign(event, { IsPaused: info.IsPaused ?? false, IsAutomated: automated });
     if (phase === 'stop') event.PlayedToCompletion = completed;

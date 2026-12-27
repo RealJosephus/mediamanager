@@ -756,12 +756,15 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
     const id = nativeGuid(userId);
     return (await this.store.run(db => db.rows('Users', { where: { Id: id }, limit: 1 }))).length > 0;
   }
-  async playback(user: UserDataUser, item: UserDataItem, phase: PlaybackPhase, info: PlaybackUserDataInfo) {
+  async playback(user: UserDataUser, item: UserDataItem, phase: PlaybackPhase, info: PlaybackUserDataInfo,
+    isCurrentViewer: () => boolean = () => true) {
     let completed = false;
     if (phase === 'stop' && info.Failed) return false;
     const overrides = phase !== 'start' && info.PositionTicks != null && isVideo(item)
       ? await this.options.resumeOptions?.(item) : undefined;
     const data = await this.mutate(user.Id, item, async (data) => {
+      // The write queue can outlive an additional viewer's membership.
+      if (!isCurrentViewer()) return false;
       if (phase === 'start') {
         data.PlayCount = (data.PlayCount + 1) | 0;
         if (!data.Played || !supportsResume(item)) data.LastPlayedDate = nativeDate(this.clock());
@@ -787,6 +790,7 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
         if (!changed) return false;
       }
     }, { start: 'PlaybackStart', progress: 'PlaybackProgress', stop: 'PlaybackFinished' }[phase]);
+    if (!isCurrentViewer()) return false;
     if (phase !== 'start' && data?.Played) await this.propagatePlayed(user.Id, item, true);
     if (phase === 'progress' && (
       !(user.RememberAudioSelections ?? user.Configuration?.RememberAudioSelections) && info.AudioStreamIndex != null
@@ -797,6 +801,7 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
       await this.store.serializeWrites(async () => {
         const changed = await this.store.transaction(async db => {
           const rows = await db.rows('UserData', { where });
+          if (!isCurrentViewer()) return false;
           if (!rows.some(row => row.AudioStreamIndex != null || row.SubtitleStreamIndex != null)) return false;
           await db.updateWhere('UserData', where, { AudioStreamIndex: null, SubtitleStreamIndex: null });
           return true;

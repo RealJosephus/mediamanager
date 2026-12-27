@@ -451,6 +451,59 @@ test('controllable session lists drop ended instances and recheck delegated acce
   } finally { await sessions.close(); db.close(); }
 });
 
+test('a shared viewer cannot inherit a pending attachment or playback write after rejoining', async t => {
+  const db = await createPostgresTestDatabase(t, 'session_shared_playback');
+  const { sessions, users, userData } = await services(db);
+  try {
+    const auth = { Client: 'App', DeviceId: 'living-room', Version: '1', User: await users.getUser(USER) };
+    const { Id } = await sessions.logActivity(auth);
+    const lookup = users.getUser;
+    users.getUser = async id => {
+      const current = await lookup(id);
+      if (sameGuid(id, SECOND)) {
+        users.getUser = lookup;
+        await sessions.endSession(Id);
+        assert.equal((await sessions.logActivity(auth)).Id, Id);
+      }
+      return current;
+    };
+    try { await assert.rejects(sessions.addUser(Id, SECOND, { controllingSessionId: Id }), { status: 404 }); }
+    finally { users.getUser = lookup; }
+    assert.deepEqual(sessions.getSession(Id).AdditionalUsers, []);
+    await sessions.addUser(Id, SECOND, { controllingSessionId: Id });
+    const participants: string[][] = [], saved: string[] = [];
+    sessions.on('PlaybackStart', event => participants.push(event.Users.map(user => guidN(user.Id))));
+    sessions.on('PlaybackProgress', event => participants.push(event.Users.map(user => guidN(user.Id))));
+    userData.on('UserDataSaved', event => saved.push(guidN(event.UserId)));
+    const mutate = userData.mutate.bind(userData);
+    let replaced = false;
+    userData.mutate = (id, item, change, reason) => mutate(id, item, async (data, database) => {
+      if (sameGuid(id, SECOND)) {
+        // The second account is already inside its PostgreSQL mutation.
+        await sessions.removeUser(Id, SECOND);
+        await sessions.addUser(Id, SECOND);
+        replaced = true;
+      }
+      return change(data, database);
+    }, reason);
+    try { await sessions.playbackStart(Id, { ItemId: ITEM, PositionTicks: 0n }); }
+    finally { userData.mutate = mutate; }
+    assert.equal(replaced, true);
+    assert.equal(sessions.getSession(Id).AdditionalUsers.length, 1);
+    assert.deepEqual(participants, [[guidN(USER)]]);
+    assert.deepEqual(saved, [guidN(USER)]);
+    assert.deepEqual(await db.rows('UserData', { where: { UserId: SECOND } }), []);
+    await sessions.playbackProgress(Id, { ItemId: ITEM, PositionTicks: 36000000000n });
+    assert.deepEqual(participants[1], [guidN(USER), guidN(SECOND)]);
+    assert.equal((await userData.get(SECOND, ITEM))!.PlaybackPositionTicks, 36000000000n);
+    users.emit('UserLockedOut', { Id: SECOND, Policy: { IsDisabled: true } });
+    assert.deepEqual(sessions.getSession(Id).AdditionalUsers, []);
+    await sessions.playbackStopped(Id, { ItemId: ITEM, PositionTicks: 68400000000n });
+    assert.equal((await userData.get(USER, ITEM))!.Played, true);
+    assert.equal((await userData.get(SECOND, ITEM))!.PlaybackPositionTicks, 36000000000n);
+  } finally { await sessions.close(); await db.close(); }
+});
+
 test('native provider key order includes named and Unicode entities', async t => {
   const db = await createPostgresTestDatabase(t, 'sessions_keys');
   try {
