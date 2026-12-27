@@ -29,7 +29,12 @@ test('Emby Web discovers and confirms a server package, then removes it from My 
   inspectOnFailure(async () => {
     t.diagnostic(JSON.stringify({ controls: await page.locator('.btnOption:visible, .actionSheetMenuItem:visible, ' +
       '.btnInstall:visible, .pluginName:visible, .selectVersion:visible, .developer:visible').allTextContents(),
-    cards: await page.locator('.card:visible, .listItem:visible').filter({ hasText: name }).count() }));
+    cards: await page.locator('.card:visible, .listItem:visible').filter({ hasText: name }).count(),
+    rows: await page.locator('.verticalSection:visible').evaluateAll(rows => rows.map(row => ({
+      title: row.querySelector('.sectionTitle')?.textContent,
+      titles: Array.from(row.querySelectorAll('.card')).map(node => node.textContent?.trim().slice(0, 60)),
+      forward: row.querySelector('.scrollbuttoncontainer-forwards')?.className,
+    }))) }));
   });
   const navigate = async (tab: string) => {
     const url = new URL(page.url());
@@ -55,6 +60,23 @@ test('Emby Web discovers and confirms a server package, then removes it from My 
   const pkg = matches[0]!;
   assert.equal(pkg.targetSystem, 'Server');
   const card = page.locator('.card:visible').filter({ hasText: name }).first();
+  // The hosted catalog virtualizes rows. Browse the category with the same
+  // forward button as a user when the package is outside its initial window.
+  await page.locator('.card:visible').first().waitFor();
+  await settled();
+  if (!await card.isVisible()) {
+    const category = page.locator('.verticalSection:visible').filter({
+      has: page.locator('.sectionTitle').filter({ hasText: /^General$/iu }),
+    }).first();
+    const forward = category.locator('.scrollbuttoncontainer-forwards button:visible').first();
+    await category.scrollIntoViewIfNeeded();
+    for (let i = 0; i < packages.length && !await card.isVisible(); i++) {
+      await category.hover();
+      if (!await forward.isVisible()) break;
+      await forward.click();
+      await settled();
+    }
+  }
   await card.waitFor();
   await settled();
   progress.phase = 'inspect release';
