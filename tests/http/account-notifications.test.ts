@@ -43,6 +43,7 @@ test('direct account writes notify only the affected clients with the appropriat
   const password = randomUUID();
   const target = await runtime.users.createUser({ Name: 'Reading room', Password: password });
   const unrelated = await runtime.users.createUser({ Name: 'Other room', Password: password });
+  await runtime.users.updatePolicy(unrelated.Id, { ...unrelated.Policy, IsAdministrator: true });
   const endpoint = '/Users/' + target.Id;
   const request = (suffix = '', body?: object, emby = false, revision?: string) =>
     fetch(origin + (emby ? '/emby' : '') + endpoint + suffix, {
@@ -68,7 +69,11 @@ test('direct account writes notify only the affected clients with the appropriat
       return frames.splice(frames.findIndex(entry => entry.MessageType === type), 1)[0].Data;
     };
     await next('ForceKeepAlive');
-    return { next, session: login.SessionInfo.Id, async check() {
+    return { next, session: login.SessionInfo.Id, frames, subscribe() {
+      for (const MessageType of ['ScheduledTasksInfoStart', 'ActivityLogEntryStart']) {
+        socket.send(JSON.stringify({ MessageType, Data: '0,1000' }));
+      }
+    }, async check() {
       socket.send(JSON.stringify({ MessageType: 'KeepAlive' }));
       await next('KeepAlive');
       assert.deepEqual(frames.map(entry => entry.MessageType).filter(name => name.startsWith('User')), []);
@@ -116,7 +121,33 @@ test('direct account writes notify only the affected clients with the appropriat
   assert.equal((await (await request()).json()).Configuration.AudioLanguagePreference, 'eng');
   assert.equal((await request('', { ...rename, Name: unrelated.Name })).status, 400);
   await Promise.all([jf.check(), emby.check(), other.check()]);
+  // A role is not the lifetime of the authenticated connection. Keep the
+  // sockets open for both notices, but immediately withdraw elevated feeds.
+  const role = async (enabled: boolean) => {
+    assert.equal((await request('/Policy', { ...policy, IsAdministrator: enabled })).status, 204);
+    assert.equal((await jf.next('UserUpdated')).Policy.IsAdministrator, enabled);
+    assert.equal((await emby.next('UserPolicyUpdated')).Policy.IsAdministrator, enabled);
+  };
+  await role(true);
+  jf.subscribe();
+  emby.subscribe();
+  await Promise.all([jf.check(), emby.check()]);
+  await role(false);
+  other.subscribe();
+  await Promise.all([jf.check(), emby.check(), other.check()]);
+  for (const client of [jf, emby, other]) client.frames.length = 0;
+  const cleanup = (await runtime.tasks.list()).find(task => task.Key === 'DeleteCacheFiles');
+  assert.ok(cleanup);
+  await runtime.tasks.execute(cleanup.Id);
+  assert.ok(Array.isArray(await other.next('ScheduledTasksInfo')));
+  await other.next('ScheduledTaskEnded');
   const member = await runtime.users.createUser({ Name: 'Additional viewer', Password: randomUUID() });
+  await other.next('ActivityLogEntry');
+  for (const client of [jf, emby]) {
+    await client.check();
+    assert.deepEqual(client.frames.map(frame => frame.MessageType)
+      .filter(type => ['ActivityLogEntry', 'ScheduledTasksInfo', 'ScheduledTaskEnded'].includes(type)), []);
+  }
   await runtime.sessions.addUser(other.session, member.Id);
   const removal = await fetch(origin + '/Users/' + member.Id, { method: 'DELETE', signal: t.signal,
     headers: { Authorization: 'MediaBrowser Client="Jellyfin Web", Token="' + admin + '"' } });

@@ -14,6 +14,7 @@ export interface SessionUser extends UserDataUser {
   RowVersion?: number | bigint;
   Policy?: {
     IsAdministrator?: boolean;
+    IsDisabled?: boolean;
     EnableSharedDeviceControl?: boolean;
     EnableRemoteControlOfOtherUsers?: boolean;
     EnableAllDevices?: boolean;

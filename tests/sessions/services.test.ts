@@ -498,7 +498,18 @@ test('admin session messages use current primary or additional-user policy and e
 
     admin.messages.length = 0;
     reader.messages.length = 0;
+    const stale = await users.getUser(USER);
+    const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+    const pending = sessions.sendMessageToAdminSessions('RefreshProgress', async () => {
+      started.resolve();
+      await finish.promise;
+      return { ItemId: ITEM, Progress: '45' };
+    });
+    await started.promise;
     await users.setAdministrator(USER, false);
+    await sessions.logActivity({ User: stale, Client: 'AdminMessages', Device: 'Device', DeviceId: 'admin', Version: '1' });
+    finish.resolve();
+    await pending;
     await sessions.sendMessageToAdminSessions('RefreshProgress', { ItemId: ITEM, Progress: '50' });
     assert.deepEqual(admin.messages, [], 'demotion takes effect without reconnecting the primary session');
     assert.deepEqual(reader.messages, [], 'demotion also removes additional-user administrator targeting');
@@ -508,6 +519,13 @@ test('admin session messages use current primary or additional-user policy and e
     assert.deepEqual(admin.messages, [], 'an unrelated demoted session remains excluded');
     assert.equal(reader.messages.length, 1, 'promotion takes effect without reconnecting the primary session');
     assert.deepEqual(fixtureValue(reader, "messages", 0, "data"), { ItemId: ITEM, Progress: '75' });
+    await sessions.addUser(admin.session.Id, SECOND);
+    await sessions.sendMessageToAdminSessions('RefreshProgress', async () => {
+      await sessions.removeUser(admin.session.Id, SECOND);
+      return { ItemId: ITEM, Progress: '95' };
+    });
+    assert.deepEqual(admin.messages, [], 'detachment while producing a payload retires the shared grant');
+    assert.equal(reader.messages.length, 2);
   } finally { await sessions.close(); db.close(); }
 });
 

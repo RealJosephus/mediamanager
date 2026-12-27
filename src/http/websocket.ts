@@ -146,8 +146,7 @@ export function createWebSocketServer(options: WebSocketOptions) {
   options.apiKeys?.on?.('revoked', keyRevoked);
   let userRevision = 0;
   const updateConnectionUser = (connection: SocketConnection, user: UserSnapshot | null) => {
-    const previous = connection.auth.User;
-    if (!user || user.Policy.IsDisabled || Boolean(previous?.Policy.IsAdministrator) !== Boolean(user.Policy.IsAdministrator)) {
+    if (!user || user.Policy.IsDisabled) {
       connection.socket.close(1008, 'User access changed');
       return;
     }
@@ -157,6 +156,13 @@ export function createWebSocketServer(options: WebSocketOptions) {
     } catch {
       connection.socket.close(1008, 'User access changed');
       return;
+    }
+    // A role change leaves the user signed in. Retire restricted subscriptions
+    // before notifying the client. Pending snapshots compare the auth object
+    // again after each read, including the user-scoped Sessions projection.
+    if (!user.Policy.IsAdministrator) {
+      connection.taskSubscriptions.length = 0;
+      connection.activitySubscriptions.length = 0;
     }
     connection.auth = { ...connection.auth, User: user, IsAdministrator: user.Policy.IsAdministrator };
     connection.player?.refresh();
@@ -376,6 +382,7 @@ export function createWebSocketServer(options: WebSocketOptions) {
         deliveries.push(Promise.resolve().then(() => localization.run(connection.locale, async () => {
           // The designated listener emits an empty array for each actual
           // entry-created event. Its interval/delay are stored, not polled.
+          if (!connection.activitySubscriptions.includes(subscription)) return;
           await send(connection, 'ActivityLogEntry', []);
           subscription.lastSent = clock();
         })).catch(error => {

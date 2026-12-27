@@ -176,10 +176,12 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     }
   }
   async #user(id: string): Promise<SessionUser | null | undefined> {
+    const key = guidN(id), previous = this.#users.get(key);
     const user = this.users ? await this.users.getUser(id)
-      : this.#users.get(guidN(id)) ?? await this.store.run(async db => (await db.rows('Users', {
+      : previous ?? await this.store.run(async db => (await db.rows('Users', {
         where: { Id: guidD(id) }, limit: 1
       }))[0]);
+    if (previous !== this.#users.get(key)) return this.#users.get(key);
     this.#cacheUser(user);
     return user;
   }
@@ -259,29 +261,34 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
   }
   sendMessageToAdminSessions<Value>(messageType: string, data: MessageData<Value>) {
     const candidates = [...this.#sessions.values()].map(session => ({
+      session,
       userIds: [session.UserId, ...session.AdditionalUsers.map(user => user.UserId)]
         .filter(id => id !== emptyGuid).map(guidN),
       controllers: [...session.Controllers]
     }));
     const ids = new Map(candidates.flatMap(candidate => candidate.userIds).map(id => [id, id]));
-    const admins = new Set([...ids.keys()].filter(id => this.#users.get(id)?.Policy?.IsAdministrator));
     const missing = [...ids.keys()].filter(id => !this.#users.has(id));
+    const permitted = ({ session, userIds }: typeof candidates[number]) =>
+      this.#sessions.get(session.Id) === session && userIds.some(id => {
+        const policy = this.#users.get(id)?.Policy;
+        return policy?.IsAdministrator && !policy.IsDisabled && this.#contains(session, id);
+      });
     const deliver = () => {
-      const targets = candidates.filter(candidate => candidate.userIds.some(id => admins.has(id)));
+      const targets = candidates.filter(permitted);
       if (!targets.length) return Promise.resolve();
       let payload: unknown;
       try { payload = messageFactory(data) ? data() : data; }
       catch (error) { return Promise.reject(error); }
       return Promise.resolve(payload).then(value => {
         const messageId = randomUUID().replaceAll('-', '');
-        return this.#deliver(targets.flatMap(target => target.controllers), messageType, messageId, value);
+        // Building the payload can outlive a role or additional membership.
+        const controllers = targets.filter(permitted).flatMap(target =>
+          target.controllers.filter(controller => target.session.Controllers.includes(controller)));
+        return this.#deliver(controllers, messageType, messageId, value);
       });
     };
     if (!missing.length) return deliver();
-    return Promise.all(missing.map(id => this.#user(id))).then(users => {
-      for (const user of users) if (user?.Policy?.IsAdministrator) admins.add(guidN(user.Id));
-      return deliver();
-    });
+    return Promise.all(missing.map(id => this.#user(id))).then(deliver);
   }
   async sendPlaystate(sessionId: string, data: PlaystateCommand, { controllingSessionId, signal }: SessionControlOptions = {}) {
     const command = { ...data };
@@ -349,7 +356,8 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
       const { Client, DeviceId, Version, User } = auth;
       if (!Client || !DeviceId || !Version) throw failure(400, 'Client, device id and application version are required.');
       const userId = User?.Id ?? auth.UserId ?? emptyGuid;
-      if (User) this.#users.set(guidN(userId), User);
+      // Requests queued before a policy update may still carry the old role.
+      if (User && (!this.users?.on || !this.#users.has(guidN(userId)))) this.#cacheUser(User);
       const id = md5Guid(Client + DeviceId + guidN(userId));
       let session = this.#sessions.get(id);
       if (!session) {
@@ -496,7 +504,6 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     if (sameGuid(session.UserId, userId)) throw failure(400, 'The requested user is already the primary user of the session.');
     const user = await this.#user(userId);
     if (!user) throw failure(400, 'The requested user does not exist.');
-    this.#cacheUser(user);
     if (!this.#contains(session, user.Id)) session.AdditionalUsers.push({ UserId: guidN(user.Id), UserName: user.Username });
   }
   async removeUser(sessionId: string, userId: string, { controllingSessionId }: SessionControlOptions = {}) {
