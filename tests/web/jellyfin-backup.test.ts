@@ -58,18 +58,17 @@ test('Jellyfin Web creates, inspects, cancels and then restores a backup across 
   assert.ok(!responses.some(r => r.path.toLowerCase() === '/backup/restore'));
 
   await archive.getByRole('button', restore).click();
-  const restart = observeRestart();
-  const [submitted] = await Promise.all([
-    page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).origin === fixture.origin
-      && new URL(r.url()).pathname.toLowerCase() === '/backup/restore'),
-    confirm.getByRole('button', restore).click(),
-  ]);
-  assert.equal(submitted.status(), 204);
-  assert.deepEqual(submitted.request().postDataJSON(), { ArchiveFileName: manifest.Path });
-  // The unmodified dashboard polls the restored public endpoint every 45s.
-  await page.getByText('Restore successfully completed', { exact: true }).waitFor({ timeout: 105000 });
-  assert.notEqual(fixture.application, original);
-  assert.ok(original.networkHost.listeners.every(listener => !listener.server.listening));
+  const restart = await observeRestart(async () => {
+    const [submitted] = await Promise.all([
+      page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).origin === fixture.origin
+        && new URL(r.url()).pathname.toLowerCase() === '/backup/restore'),
+      confirm.getByRole('button', restore).click(),
+    ]);
+    assert.equal(submitted.status(), 204);
+    assert.deepEqual(submitted.request().postDataJSON(), { ArchiveFileName: manifest.Path });
+    // The unmodified dashboard polls the restored public endpoint every 45s.
+    await page.getByText('Restore successfully completed', { exact: true }).waitFor({ timeout: 105000 });
+  });
   const restored = await users();
   assert.ok(restored.includes(fixture.userId));
   assert.ok(!restored.includes(after.Id));

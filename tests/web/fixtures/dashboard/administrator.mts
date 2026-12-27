@@ -8,6 +8,7 @@ import { failureProperty } from '../../../../src/core/operation-failure.js';
 import { browserInputs } from '../../../../tools/validation/browser-inputs.ts';
 import { jellyfinWebInputs } from '../../../../tools/validation/jellyfin-web-inputs.ts';
 import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservationPolicy, serveWebClient, type WebLibrary } from '../../web-fixture.ts';
+import { startupProbes } from '../restart/network-probes.mts';
 
 type Fixture = Awaited<ReturnType<typeof createWebServerFixture>>;
 
@@ -86,7 +87,8 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
   const browser = browserHandle = await chromium.launch({ headless: true, executablePath: supply.executable });
   const responses: Array<{ path: string; method: string; status: number }> = [];
   const requests: Array<{ origin: string; path: string; method: string; failure?: string; status?: number }> = [];
-  const pageErrors: Array<{ message: string; stack?: string }> = [], consoleErrors: string[] = [];
+  const probes = startupProbes(fixture.origin);
+  const pageErrors: Array<{ message: string; stack?: string }> = [], consoleErrors: ReturnType<typeof probes.consoleError>[] = [];
   // The Web shell invalidates user queries while leaving a paired session.
   // Match each diagnostic to a real denial on that browser after logout
   // started. Reads issued before revocation must still succeed.
@@ -102,12 +104,23 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
   }
   const socketEndpoint = fixture.origin.replace(/^http:/u, 'ws:') + '/socket';
   const restart = { offlineAttempts: 0, offlineReads: [] as string[], authenticated: new Set<string>() };
+  const starting = new WeakSet<Request>();
   const disconnected = new Set<object>(), offlineErrors = new Map<number, string>();
   let stopping: Fixture['application'] | undefined;
   const offline = () => stopping && fixture.application === stopping
     && stopping.networkHost.listeners.every(listener => !listener.server.listening);
-  function observeRestart() {
+  async function observeRestart(restore: () => Promise<void>) {
     stopping = fixture.application;
+    try {
+      await probes.duringRestart(restore);
+      assert.notEqual(fixture.application, stopping);
+      assert.ok(stopping.networkHost.listeners.every(listener => !listener.server.listening));
+      await probes.verifyRecovery(page.request);
+    } finally {
+      // Include failed startup reads even outside the dashboard route list.
+      // The URL query and request headers can contain credentials.
+      t.diagnostic(JSON.stringify({ restartResponses: requests.filter(entry => entry.status && entry.status >= 500) }));
+    }
     return restart;
   }
   async function openLogin(id: string) {
@@ -118,6 +131,9 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     page.setDefaultTimeout(40000);
     page.on('pageerror', error => pageErrors.push({ message: error.message, stack: error.stack }));
     page.on('request', request => {
+      // The next instance can finish starting before Playwright delivers
+      // the response. The dashboard's later 45-second poll is outside it.
+      if (offline()) starting.add(request);
       if (page !== leaving) return;
       const { origin, pathname } = new URL(request.url());
       if (origin !== fixture.origin) return;
@@ -152,7 +168,9 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
         && message.location().url.startsWith(fixture.origin + '/')) {
         offlineErrors.set(consoleErrors.length, new URL(message.location().url).pathname);
       }
-      consoleErrors.push(text.replace(/([?&]ApiKey=)[^&'\s]+/giu, '$1[redacted]'));
+      const observation = probes.consoleError(message);
+      observation.text = text.replace(/([?&]ApiKey=)[^&'\s]+/giu, '$1[redacted]');
+      consoleErrors.push(observation);
     });
     page.on('requestfailed', request => {
       const url = new URL(request.url());
@@ -168,6 +186,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
       const observation = { path: url.pathname, method: response.request().method(), status: response.status() };
       const entry = { origin: url.origin, ...observation };
       requests.push(entry);
+      if (starting.has(response.request()) || offline()) probes.observe(entry, response);
       if (response.status() === 401 && retiring.has(response.request())) {
         denied.add(entry);
         rejectedPaths.push(url.pathname);
@@ -227,7 +246,8 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     t.diagnostic(JSON.stringify({ source: web.receipt.sourceHead, browser: browser.version(),
       page: new URL(page.url()).hash, responses, runtimeErrors, ...details }));
     const remaining = [...rejectedPaths], interrupted = [...restart.offlineReads];
-    const unexpected = consoleErrors.filter((_, index) => {
+    const unexpected = consoleErrors.filter((entry, index) => {
+      if (!probes.unverified(entry)) return false;
       const pending = offlineErrors.has(index) ? interrupted : remaining;
       const path = offlineErrors.get(index) ?? signOutErrors.get(index);
       const position = path ? pending.indexOf(path) : -1;
@@ -236,7 +256,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
       return false;
     });
     assertWebObservationsClean({
-      fixture, client, pageErrors, consoleErrors: unexpected, requests,
+      fixture, client, pageErrors, consoleErrors: unexpected, requests: requests.filter(probes.unverified),
       allowedRequestFailure: entry => disconnected.has(entry),
       allowedPageError: (entry: { message?: string; stack?: string }) => entry?.message === 'CancelledError' && /tanstack\.query-core/iu.test(entry?.stack ?? ''),
       ...jellyfinWebObservationPolicy(client, fixture, {
