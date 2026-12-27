@@ -39,15 +39,20 @@ test('Emby Web discovers and confirms a server package, then removes it from My 
   const enabled = () => fixture.application.plugins.list().some(item => item.id === 'harbour-reader');
   const ok = page.locator('.btnOption[data-id="ok"]:visible');
   progress.phase = 'publish catalog';
+  const repositoryUrl = pathToFileURL(repository).href;
   const save = await administratorRequest('/Repositories', { method: 'POST',
-    body: [{ Name: 'Harbour', Url: pathToFileURL(repository).href, Enabled: true }] });
+    body: [{ Name: 'Harbour', Url: repositoryUrl, Enabled: true }] });
   assert.equal(save.status, 204);
   await settled();
   progress.phase = 'browse server catalog';
   const [inventory] = await Promise.all([reply('/Packages'), navigate('catalog')]);
   assert.equal(inventory.status(), 200);
-  const [pkg] = await inventory.json();
-  assert.equal(pkg.name, name);
+  const packages: Array<{ name: string; guid: string; targetSystem: string;
+    versions: Array<{ versionStr: string; classification: string; repositoryUrl: string }> }> = await inventory.json();
+  const matches = packages.filter(pkg => pkg.name === name && pkg.versions.some(release =>
+    release.versionStr === version && release.classification === 'Release' && release.repositoryUrl === repositoryUrl));
+  assert.equal(matches.length, 1);
+  const pkg = matches[0]!;
   assert.equal(pkg.targetSystem, 'Server');
   const card = page.locator('.card:visible').filter({ hasText: name }).first();
   await card.waitFor();
