@@ -1,8 +1,9 @@
-import { clrTrim, trimEndCharacter } from '../metadata/whitespace.js';
+import { clrTrim, clrWhitespace, trimEndCharacter } from '../metadata/whitespace.js';
 
 const epochTicks = 621355968000000000n;
 const maximumTicks = 3155378975999999999n;
 const dayTicks = 864000000000n;
+const hasDateText = new RegExp(`[^${clrWhitespace}]`, 'u');
 const months = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 const weekdays = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const normalizedSpace = (value: string) => clrTrim(value).replace(/[\u0009-\u000d\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/g, ' ');
@@ -177,7 +178,9 @@ export function parseInvariantDate(raw: unknown, { now = new Date(), offsetMinut
 }
 
 export function parseLegacyPlayedDateValue(raw: string, { now = new Date(), offsetMinutes }: InvariantDateOptions = {}) {
-  if (normalizedSpace(raw) === '') return undefined;
+  // The legacy binder treats whitespace as an omitted value. Do not copy
+  // or normalize the entire input just to distinguish it from an invalid date.
+  if (!hasDateText.test(raw)) return undefined;
   if (/^\d{14}$/.test(raw)) {
     const parts: DateTime = [Number(raw.slice(0, 4)), Number(raw.slice(4, 6)), Number(raw.slice(6, 8)), Number(raw.slice(8, 10)), Number(raw.slice(10, 12)), Number(raw.slice(12, 14))];
     const milliseconds = dateMilliseconds(...parts);
