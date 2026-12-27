@@ -282,14 +282,19 @@ test('nested storage views finish admitted listings on the old volume and resolv
   };
   checkCapabilities();
   const { adapter } = vfs.resolve('/media');
-  const listPage = adapter.listPage.bind(adapter);
-  t.mock.method(adapter, 'listPage', async (...args: Parameters<typeof listPage>) => {
+  // Plugin adapter proxies dispatch through their own lifecycle. Intercept
+  // the admitted VFS call before it invokes the actual plugin on the old volume.
+  const generation = storage.retainGeneration();
+  const original = generation.fileSystem.vfs;
+  generation.close();
+  const list = original.list.bind(original);
+  t.mock.method(original, 'list', async (...args: Parameters<typeof list>) => {
     entered.resolve();
     await resume.promise;
-    return listPage(...args);
+    return list(...args);
   });
   const prior = vfs.list(identityMap.resolve({ identityPath }), { signal: t.signal });
-  await entered.promise;
+  await Promise.race([entered.promise, prior.then(() => assert.fail('The listing bypassed the active VFS.'))]);
   const swapped = storage.configuration();
   swapped.instances = swapped.instances.map(row => row.id === 'media' ? { ...row, config: { root: after, writable: true } } : row);
   swapped.mounts.push({ path: '/addition', instanceId: 'media', capabilities });
@@ -298,6 +303,7 @@ test('nested storage views finish admitted listings on the old volume and resolv
   try {
     await storage.configure(swapped);
     checkCapabilities();
+    assert.equal(generation.isCurrent(), false);
     assert.notEqual(media.resolve('/media').adapter, adapter);
     assert.equal(identityMap.resolve({ identityPath: 'Z:\\Addition' }), '/addition');
     for (const view of [vfs, media]) {

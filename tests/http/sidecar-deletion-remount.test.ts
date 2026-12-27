@@ -157,7 +157,11 @@ for (const type of ['Subtitle', 'Lyric']) {
     const mount = configuration.instances.find((instance: { id: string }) => instance.id === 'fixture-media');
     assert.ok(mount, 'The fixture media mount must exist.');
     mount.config.root = replacementRoot;
-    const files = runtime.storage.mediaFileSystem, owner = files.vfs, access = files.accessPath(originalFile);
+    // Observe the actual VFS behind the live view, without keeping the first
+    // generation alive on behalf of the delete request.
+    const generation = runtime.storage.retainGeneration();
+    const files = generation.mediaFileSystem, owner = files.vfs, access = files.accessPath(originalFile);
+    generation.close();
     const originalStat = owner.stat.bind(owner), checked = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
     t.signal.addEventListener('abort', () => resume.resolve(), { once: true });
     t.mock.method(owner, 'stat', async (location: string, options: Parameters<typeof originalStat>[1]) => {
@@ -173,6 +177,7 @@ for (const type of ['Subtitle', 'Lyric']) {
       await Promise.race([checked.promise, deletion.then(result => assert.fail('Deletion finished before stat: ' + result.status))]);
       const switched = await request('/Storage/Configuration', { method: 'POST', body: configuration });
       assert.equal(switched.status, 200, switched.bytes.toString());
+      assert.equal(generation.isCurrent(), false);
     } finally { resume.resolve(); }
     const result = await deletion;
     assert.equal(result.status, 204, result.bytes.toString());

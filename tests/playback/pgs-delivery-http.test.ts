@@ -33,7 +33,11 @@ test('formatted PGS routes stream the selected SUP byte range and retain embedde
     }));
   }
 
-  const files = runtime.storage.mediaFileSystem, accessPath = files.accessPath(sidecar), vfs = files.vfs;
+  // The public view forwards openResponse through a generation-pinned reader.
+  // Observe the underlying handles, including their real close callbacks.
+  const generation = runtime.storage.retainGeneration();
+  const files = generation.mediaFileSystem, vfs = files.vfs, accessPath = files.accessPath(sidecar);
+  generation.close();
   const openResponse = vfs.openResponse.bind(vfs), readers: unknown[] = [];
   t.mock.method(vfs, 'openResponse', async (location: string, options: Parameters<typeof openResponse>[1]) => {
     const handle = await openResponse(location, options);
