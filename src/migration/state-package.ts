@@ -194,8 +194,9 @@ const committedTemporaryPath = 'COMMITTED.tmp';
 const manifestTemporaryPath = 'manifest.json.tmp';
 const reservedStatePaths = [restoredStatePath, restoredStateTemporaryPath, 'COMMITTED', committedTemporaryPath,
   'manifest.json', manifestTemporaryPath, 'progress.json', 'progress.json.tmp'];
+export const statePackageManifestLimit = 64 * 1024 * 1024;
 const controlFileLimits = Object.freeze({
-  manifest: 64 * 1024 * 1024,
+  manifest: statePackageManifestLimit,
   commit: 64 * 1024,
   progress: 1024 * 1024,
   restoredState: 4 * 1024 * 1024,
@@ -678,13 +679,18 @@ async function readOptionalJson(root: string, filename: string, limit: number, l
 }
 
 type JsonControlFile = 'manifest.json' | 'COMMITTED' | 'progress.json' | typeof restoredStatePath;
-async function writeJsonAtomic(directory: string, filename: JsonControlFile, temporaryFilename: string, value: unknown) {
+export function encodeStateControl(filename: JsonControlFile, value: unknown) {
   const limits: Record<JsonControlFile, number> = { 'manifest.json': controlFileLimits.manifest, COMMITTED: controlFileLimits.commit,
     'progress.json': controlFileLimits.progress, [restoredStatePath]: controlFileLimits.restoredState };
   const limit = limits[filename];
   if (limit == null) throw new Error(`Unknown atomic state package JSON control file: ${filename}`);
-  const serialized = Buffer.from(`${JSON.stringify(value, null, 2)}\n`, 'utf8');
-  if (serialized.length > limit) throw new Error(`${filename} exceeds its size limit`);
+  const text = `${JSON.stringify(value, null, 2)}\n`;
+  // Avoid allocating a second copy of a manifest the reader could not admit.
+  if (Buffer.byteLength(text, 'utf8') > limit) throw new Error(`${filename} exceeds its size limit`);
+  return Buffer.from(text, 'utf8');
+}
+async function writeJsonAtomic(directory: string, filename: JsonControlFile, temporaryFilename: string, value: unknown) {
+  const serialized = encodeStateControl(filename, value);
   // Fixed temporary names from an interrupted write are reserved and removed before using a fresh unpredictable name.
   await assertPhysicalDirectory(directory, directory, filename);
   await removeOptionalRegularFile(path.join(directory, temporaryFilename));

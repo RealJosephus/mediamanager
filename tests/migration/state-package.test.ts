@@ -6,7 +6,8 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, chmod, link, mkdir, readFile, readdir, rename, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { createStatePackage, verifyStatePackage, restoreStatePackage, inventoryUnder } from '../../src/migration/state-package.js';
+import { createStatePackage, verifyStatePackage, restoreStatePackage, inventoryUnder, encodeStateControl,
+  statePackageManifestLimit } from '../../src/migration/state-package.js';
 import { SqliteDatabase } from '../../src/database/sqlite.js';
 import { discoverInstanceState } from '../../src/migration/instance-state.js';
 import { cloneStoppedInstance } from '../../src/migration/instance-copy.js';
@@ -51,6 +52,47 @@ async function resignManifest<Manifest extends { generation: string }>(directory
 
 const xml = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const captureStagingPath = (destination: string) => path.join(path.dirname(destination), `.${path.basename(destination)}.mediamanager-package-staging`);
+
+test('measure manifest headroom for 160,000 metadata sidecars against the actual state package codec', async t => {
+  const fixture = await createInstanceFixture(t);
+  seedAllTables(fixture.database);
+  const destination = path.join(fixture.directory, 'manifest-capacity');
+  const manifest = await createStatePackage(await fixture.packageOptions({ destination }));
+  const captured = await readFile(path.join(destination, 'manifest.json'));
+  assert.deepEqual(encodeStateControl('manifest.json', JSON.parse(captured.toString('utf8'))), captured);
+  const file = manifest.instanceFiles.find(row => row.path === 'config/system.xml');
+  const directory = manifest.directories.find(row => row.path === 'data/metadata');
+  assert.ok(file && directory);
+  const initial = manifest.instanceFiles.length;
+  const assets = ['poster.jpg', 'backdrop.jpg', 'logo.png', 'movie.nfo', 'subtitles/en-US.srt'];
+  const root = directory.path + '/library';
+  manifest.directories.push({ ...directory, path: root });
+  const prefixes = new Set<string>();
+  for (let index = 0; index < 32000; index++) {
+    const digest = createHash('sha256').update('media-' + index).digest('hex');
+    const prefix = root + '/' + digest.slice(0, 2), folder = prefix + '/' + digest.slice(0, 32);
+    if (!prefixes.has(prefix)) {
+      prefixes.add(prefix);
+      manifest.directories.push({ ...directory, path: prefix });
+    }
+    manifest.directories.push({ ...directory, path: folder }, { ...directory, path: folder + '/subtitles' });
+    for (const [part, name] of assets.entries()) {
+      manifest.instanceFiles.push({ ...file, path: folder + '/' + name, sha256: createHash('sha256').update(digest + name).digest('hex'),
+        bytes: [128000, 1800000, 52000, 3900, 83200][part] + index });
+    }
+  }
+  const bytes = encodeStateControl('manifest.json', manifest).byteLength;
+  const headroomBytes = statePackageManifestLimit - bytes;
+  t.diagnostic(JSON.stringify({ platform: process.platform, sidecars: manifest.instanceFiles.length - initial,
+    directories: manifest.directories.length, capturedBytes: captured.length, bytes, limitBytes: statePackageManifestLimit, headroomBytes }));
+  assert.equal(manifest.instanceFiles.length - initial, 160000);
+  assert.ok(bytes > captured.length && headroomBytes > 0);
+  // With the fixed manifest envelope still present this multibyte field exceeds
+  // the byte budget even though its UTF-16 length is smaller than the margin.
+  manifest.extensionState = { ...manifest.extensionState, note: '\u2606'.repeat(Math.ceil(headroomBytes / 3) + 32) };
+  assert.throws(() => encodeStateControl('manifest.json', manifest), /manifest\.json exceeds its size limit/);
+  assert.deepEqual(await readFile(path.join(destination, 'manifest.json')), captured);
+});
 
 test('capture reuse compares relation order in a sealed historical state package', async t => {
   const fixture = await createInstanceFixture(t), destination = path.join(fixture.directory, 'package');
