@@ -138,6 +138,7 @@ test('Jellyfin Web manages a repository and installs, configures, upgrades, disa
   const details = page.locator('#addPluginPage');
   await details.getByRole('heading', { name, exact: true }).waitFor();
   const install = details.getByRole('button', { name: 'Install', exact: true });
+  assert.equal(await page.evaluate(() => Notification.permission), 'granted');
   await install.first().click();
   const confirm = page.locator('[role="dialog"],[role="alertdialog"]').filter({ hasText: 'Confirm Plugin Installation' });
   await confirm.waitFor();

@@ -90,7 +90,8 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
   async function openLogin(id: string) {
     const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
     observe?.(page, id);
-    if (populated) await page.context().grantPermissions(['notifications'], { origin: client.origin });
+    // Installing packages also uses service worker notifications on an empty library.
+    await page.context().grantPermissions(['notifications'], { origin: client.origin });
     page.setDefaultTimeout(40000);
     page.on('pageerror', error => pageErrors.push({ message: error.message, stack: error.stack }));
     page.on('request', request => {
