@@ -65,6 +65,8 @@ test('destructured file operations follow mount replacements and keep the live r
   });
   const { open } = fileSystem!;
   const { resolve } = metadataFiles!.identityMap!;
+  const direct = buildPluginCapabilities({ fileSystem: current }).fileSystem!;
+  assert.deepEqual(await direct.open('bound', 'wx'), { generation: 1, path: 'bound' });
   assert.deepEqual(await open('before', 'wx'), { generation: 1, path: 'before' });
   current = new Mount(2);
   assert.deepEqual(await open('after', 'wx'), { generation: 2, path: 'after' });

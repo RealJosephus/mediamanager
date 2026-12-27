@@ -293,6 +293,7 @@ export function liveDirectoryItemResolvers(options: PipelineOptions,
   }
   return {
     get capabilities() { return current().capabilities; },
+    get nativeTypes() { return current().nativeTypes; },
     resolve: (input: ResolveRequest) => observe(snapshot => snapshot.resolve(input)),
     resolvePath: (input: Parameters<DirectoryItemResolverPipeline['resolvePath']>[0]) =>
       observe(snapshot => snapshot.resolvePath(input))

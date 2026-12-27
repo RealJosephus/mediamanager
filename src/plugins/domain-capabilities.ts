@@ -14,7 +14,7 @@ export function operations<Service extends object, Name extends keyof Service>(s
     methods[name] = (...args: unknown[]) => {
       const operation = service[name];
       if (typeof operation !== 'function') throw new TypeError('The requested domain operation is unavailable.');
-      return Reflect.apply(operation, service, args);
+      return operation.call(service, ...args);
     };
   }
   return Object.freeze(methods) as Readonly<Pick<Service, Name>>;

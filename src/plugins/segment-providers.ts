@@ -14,7 +14,7 @@ export function segmentProvider(source: SegmentProvider): SegmentProvider & Reco
   if (readOnly && extractMissing) throw new TypeError('A read-only media segment provider cannot extract segments.');
   return Object.freeze({ name, ...(readOnly && { readOnly: true as const }),
     ...(extractMissing && { extractMissing: (operation: Parameters<NonNullable<SegmentProvider['extractMissing']>>[0]) =>
-      Reflect.apply(extractMissing, source, [operation]) }) });
+      extractMissing.call(source, operation) }) });
 }
 
 /** One registry per host, with a separate publication grant per activation. */

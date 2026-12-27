@@ -18,8 +18,10 @@ async function setup(t: TestContext) {
   const { root, host } = await pluginFixture(t, { options: { fixture: state } });
   const pipeline = liveDirectoryItemResolvers({ programDataPath: root }, () => host.entries('itemResolver'));
   const scan = (...files: string[]) => pipeline.resolve({ collectionContext, candidates: files.map(file => entry(file)) });
+  assert.ok(!pipeline.nativeTypes.includes('MediaBrowser.Controller.Entities.Book'));
   assert.equal((await scan('Novel.epub')).claims.length, 0);
   await host.install(path.resolve('plugins/book-items'));
+  assert.ok(pipeline.nativeTypes.includes('MediaBrowser.Controller.Entities.Book'));
   assert.equal((await scan('Novel.epub')).claims[0].draft.Name, 'Novel');
   const source = await fixturePackage(root);
   await writeFile(path.join(source, 'index.js'), await readPluginEntry(new URL('./fixtures/item-resolver.mts', import.meta.url)));
@@ -29,6 +31,9 @@ async function setup(t: TestContext) {
 
 test('independent packages share the live resolver chain and leave unclaimed siblings to the next provider', async t => {
   const { host, state, scan, pipeline } = await setup(t);
+  const active = pipeline.nativeTypes;
+  assert.ok(Object.isFrozen(active));
+  assert.equal(active.filter(type => type === 'MediaBrowser.Controller.Entities.Book').length, 1);
   const names = ['pair.bin', 'preferred.epub', 'pair.sidecar', 'Novel (Saga, #3) (2024).epub'];
   const mixed = await scan(...names);
   assert.deepEqual(mixed.claims.map(item => item.draft.Name), ['Paired', 'Guest', 'Novel']);
@@ -49,8 +54,11 @@ test('independent packages share the live resolver chain and leave unclaimed sib
   assert.deepEqual(fallback.claims.map(item => item.draft.Name), ['preferred', 'Novel']);
   assert.equal(fallback.claims[0].Id, mixed.claims[1].Id);
   await host.setEnabled('book-items', false);
+  assert.ok(!pipeline.nativeTypes.includes('MediaBrowser.Controller.Entities.Book'));
+  assert.ok(active.includes('MediaBrowser.Controller.Entities.Book'));
   assert.equal((await scan(...names)).claims.length, 0);
   await host.setEnabled('fixture', true);
+  assert.ok(pipeline.nativeTypes.includes('MediaBrowser.Controller.Entities.Book'));
   assert.deepEqual((await scan(...names)).claims.map(item => item.draft.Name), ['Paired', 'Guest']);
   await host.setEnabled('book-items', true);
   assert.deepEqual((await scan(...names)).claims.map(item => item.Id), mixed.claims.map(item => item.Id));
