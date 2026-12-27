@@ -54,9 +54,17 @@ async function manageChannel(page: Page, fixture: Awaited<ReturnType<typeof crea
   // The row shortcut keeps the original event target until the editor closes.
   // updateItem emits a local LibraryChanged and replaces that row during save.
   // Commit through the station menu, then reopen the refreshed row to verify it.
-  await row.locator('button[data-action="menu"]:visible').click();
+  await row.locator('button[data-action="menu"]:visible').tap();
+  const menu = page.locator('.actionSheet:visible');
+  const edit = menu.locator('.listItem:visible').filter({ hasText: /\bEdit(?: metadata)?\s*$/iu });
+  await edit.waitFor();
+  steps.push('station-menu');
   const [options] = await Promise.all([response(/\/LiveTv\/ChannelMappingOptions$/iu),
-    page.getByText(/^Edit(?: metadata)?$/iu).filter({ visible: true }).first().click()]);
+    (async () => {
+      await edit.tap();
+      await menu.waitFor({ state: 'hidden', timeout: 10000 });
+      steps.push('selected-station-editor');
+    })()]);
   assert.equal(options.status(), 200);
   const form = page.locator('form:visible:has(.selectGuideDataProvider)').last();
   await form.locator('.selectGuideChannel option[value="web-original"]').waitFor({ state: 'attached' });

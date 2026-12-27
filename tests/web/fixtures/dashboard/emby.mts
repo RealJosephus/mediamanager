@@ -76,7 +76,18 @@ export async function embyDashboard(t: TestContext, { populated = false, hasTouc
     const url = message.location().url;
     consoleErrors.push({ text: message.text(), ...(/^https?:\/\//u.test(url) ? location(url) : { origin: '', path: '' }) });
   });
-  page.on('requestfailed', item => requests.push({ ...location(item.url()), method: item.method(), failure: item.failure()?.errorText }));
+  // The hosted apphost module chooses the HTML5 device icon for Chromium.
+  // Report Chromium blocking the external image separately from API failures.
+  const blockedIcons = new Set<object>();
+  page.on('requestfailed', item => {
+    const entry = { ...location(item.url()), method: item.method(), failure: item.failure()?.errorText };
+    if (item.resourceType() === 'image' && entry.method === 'GET' && entry.failure === 'net::ERR_BLOCKED_BY_ORB'
+      && item.url() === 'https://raw.githubusercontent.com/MediaBrowser/Emby.Resources/master/images/devices/html5.png') {
+      blockedIcons.add(entry);
+      t.diagnostic('Chromium blocked the hosted Emby HTML5 device icon at ' + item.url());
+    }
+    requests.push(entry);
+  });
   page.on('response', item => {
     const entry = { ...location(item.url()), method: item.request().method(), status: item.status() };
     requests.push(entry);
@@ -95,7 +106,8 @@ export async function embyDashboard(t: TestContext, { populated = false, hasTouc
     const who = await fetch(origin + '/Users/Me', { signal: t.signal, headers: receiverHeaders });
     assert.equal(who.status, 200);
     assert.equal((await who.json()).Id, userId);
-    assertWebObservationsClean({ fixture, client, pageErrors, requests, ...embyRegistrationPolicy(requests, consoleErrors) });
+    assertWebObservationsClean({ fixture, client, pageErrors, requests, ...embyRegistrationPolicy(requests, consoleErrors),
+      allowedRequestFailure: entry => blockedIcons.has(entry) });
   }
   return { fixture, origin, page, settled, progress, reply, reported, screen, administratorRequest, check,
     receiverHeaders, subscriptions, updates, session: String(SessionInfo.Id),
