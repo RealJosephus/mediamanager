@@ -2,7 +2,7 @@ import { quoteIdentifier as q } from '../database/model.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
 import { decodeNativeTextBytes } from '../database/native-text.js';
 import { buildPostgresItemPageQuery } from '../database/postgres-item-query.js';
-import { queryPostgresNamedItemCounts } from './postgres-named-items-query.js';
+import { queryPostgresNamedItemCounts, yearNameSql } from './postgres-named-items-query.js';
 import { idKey } from './records.js';
 import { nativeItemDescriptor, nativeItemTypes } from './native-item-entity.js';
 import type { PostgresDatabase } from '../database/postgres.js';
@@ -78,16 +78,11 @@ export async function queryPostgresDtoItemCounts(database: PostgresDatabase, ite
     const plan = buildPostgresItemPageQuery(database, query, { scope, userId, visibility });
     const values = [...plan.values, ids.map(idKey)];
     const selected = `$${values.length}`;
-    // Int32.TryParse(NumberStyles.Integer, InvariantCulture) trims only the
-    // integer ASCII whitespace, accepts signs and final NULs, and rejects overflow.
-    const yearText = `btrim(regexp_replace(${sql.projection('name."Name"')}, '(' || chr(1) || '0)*$', ''),
-      chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || ' ')`;
-    const year = sql.safeInt32(sql.fromProjection(yearText));
     const association = kind === 'Person'
       ? `JOIN ${table('Peoples')} person ON person."Name" = name."Name"
          JOIN ${table('PeopleBaseItemMap')} credit ON ${same('credit."PeopleId"', 'person."Id"')}
          JOIN sources item ON ${same('item."Id"', 'credit."ItemId"')}`
-      : `JOIN sources item ON item."ProductionYear" = ${year}`;
+      : `JOIN sources item ON item."ProductionYear" = ${yearNameSql(sql, 'name."Name"')}`;
     const result = await database.client.query<CountByItemRow>({
       text: `WITH source_ids AS (${plan.text}), sources AS (SELECT item.* FROM source_ids source
           JOIN ${table('BaseItems')} item ON ${same('item."Id"', 'source."Id"')}),

@@ -17,7 +17,7 @@ import { createTestRuntime } from '../helpers/runtime.ts';
 import { parseLosslessJson, stringifyNativeJson } from '../../src/core/json.js';
 import { getNewItemId } from '../../src/core/identity.js';
 import { record } from '../sessions/control-scenario.ts';
-import { createPostgresTestDatabase, dropPostgresTestDatabase } from '../database/postgres-fixture.ts';
+import { createPostgresTestDatabase, dropPostgresTestDatabase, postgresTestRow } from '../database/postgres-fixture.ts';
 import { projectSessionControlRecord } from '../sessions/control-projection.ts';
 
 function movie() {
@@ -663,6 +663,61 @@ test('remote playback expands movie-genre views through the view clean-name refe
     await runtime.sessions.sendPlay(login.SessionInfo.Id, { ItemIds: [ids.view], PlayCommand: 'PlayNow' }, { controllingSessionId: login.SessionInfo.Id });
     assert.deepEqual(messages[0].data.ItemIds, [ids.alpha, ids.zulu].map(value => value.replaceAll('-', '')));
   } finally { await runtime.close(); }
+});
+
+test('Jellyfin and Emby casts resolve years, artists and same-name music and film genres against visible media', async t => {
+  const { runtime, database, origin, user } = await setup();
+  t.after(() => runtime.close());
+  const id = (value: number) => 'aa910000-0000-0000-0000-' + String(value).padStart(12, '0');
+  const film = movie().Id, track = id(1), clip = id(2), unrelated = id(3), virtual = id(4);
+  const genre = id(10), musicGenre = id(11), artist = id(12), year = id(13), invalidYear = id(14);
+  const studio = id(15), person = id(16), folder = id(17);
+  const row = (Id: string, type: string, Name: string) => ({
+    ...movie(), Id, Type: 'MediaBrowser.Controller.Entities.' + type, Name, CleanName: Name.toLowerCase(), SortName: Name.toLowerCase(),
+    Path: null, MediaType: 'Unknown', PresentationUniqueKey: Id.replaceAll('-', ''),
+  });
+  await database.update('BaseItems', { Id: film }, { ProductionYear: 1998, PresentationUniqueKey: film.replaceAll('-', '') });
+  await database.insertBatch('BaseItems', [
+    { ...row(folder, 'Folder', 'Physical artist directory'), IsFolder: true },
+    { ...row(artist, 'Audio.MusicArtist', 'North'), IsFolder: true, ParentId: folder },
+    { ...row(genre, 'Genre', 'Journey'), ProductionYear: 1998 },
+    row(musicGenre, 'Audio.MusicGenre', 'Journey'),
+    row(year, 'Year', '\t+01998 '), row(invalidYear, 'Year', '2147483648'),
+    row(studio, 'Studio', 'Beacon'), row(person, 'Person', 'Morgan'),
+    { ...row(track, 'Audio.Audio', 'Alpha'), MediaType: 'Audio', ProductionYear: 1998, Path: 'Z:\\Isolated\\alpha.flac' },
+    { ...row(clip, 'MusicVideo', 'Bravo'), MediaType: 'Video', ProductionYear: 2001, Path: 'Z:\\Isolated\\bravo.mkv' },
+    { ...row(unrelated, 'Audio.Audio', 'Uncredited child'), MediaType: 'Audio', ParentId: artist, Path: 'Z:\\Isolated\\child.flac' },
+    { ...row(virtual, 'Movies.Movie', 'Missing'), MediaType: 'Video', ProductionYear: 1998, IsVirtualItem: true },
+  ]);
+  for (const [ItemValueId, Type, Value, members] of [
+    [id(20), 2, 'Journey', [film, track, clip, artist, virtual]],
+    [id(21), 0, 'North', [film, track]], [id(22), 1, 'North', [clip]],
+    [id(23), 3, 'Beacon', [film, track]], [id(24), 4, 'hidden', [clip]],
+  ] as const) {
+    await database.insert('ItemValues', { ItemValueId, Type, Value, CleanValue: Value.toLowerCase() });
+    for (const ItemId of members) await database.insert('ItemValuesMap', { ItemId, ItemValueId });
+  }
+  await database.insert('Peoples', postgresTestRow('Peoples', { Id: id(25), Name: 'Morgan', PersonType: 'Actor' }));
+  await database.insert('PeopleBaseItemMap', postgresTestRow('PeopleBaseItemMap', { ItemId: film, PeopleId: id(25), ListOrder: 0 }));
+  const { login, messages } = await controlledSession(runtime, 'cast-by-name');
+  const cast = async (input: string[], expected: string[], emby = false) => {
+    messages.length = 0;
+    const response = await fetch(origin + (emby ? '/emby' : '') + '/Sessions/' + login.SessionInfo.Id +
+      '/Playing?playCommand=PlayNow&itemIds=' + input.join(','), { method: 'POST', signal: t.signal, headers: {
+      Authorization: 'MediaBrowser Client="' + (emby ? 'Emby Web' : 'Jellyfin Web') + '", Token="' + login.AccessToken + '"',
+    } });
+    assert.equal(response.status, 204, await response.text());
+    assert.deepEqual(messages.filter(message => message.messageType === 'Play').map(message => message.data.ItemIds),
+      [expected.map(value => value.replaceAll('-', ''))]);
+  };
+  await cast([year], [track, film]);
+  await cast([invalidYear], []);
+  await cast([artist], [track, clip]);
+  await cast([person, studio], [film, track, film]);
+  await cast([genre, musicGenre, year, genre], [film, track, clip, track, film, film], true);
+  const { Policy } = requireFixture(await runtime.users.getUser(user.Id), 'persisted test user');
+  await runtime.users.updatePolicy(user.Id, { ...Policy, BlockedTags: ['hidden'] });
+  await cast([genre, musicGenre, artist, year], [film, track, track, track, film]);
 });
 
 test('remote playback appends the remaining physical episodes in native aired order', async () => {

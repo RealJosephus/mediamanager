@@ -27,6 +27,14 @@ type CountRow = NamedIdRow & Record<(typeof countedTypes)[keyof typeof countedTy
 const leaf = (sql: ReturnType<typeof nativeTextSql>, alias: string) => `substring(${sql.projection(`${alias}."Type"`)} from '[^.]+$')`;
 const int32 = (expression: string) => `(((((${expression})::bigint + 2147483648) % 4294967296 + 4294967296) % 4294967296) - 2147483648)`;
 
+/** Year.GetTaggedItems uses Int32.TryParse(NumberStyles.Integer, InvariantCulture).
+ * Accept signs, integer ASCII whitespace and final NULs, but never overflow. */
+export function yearNameSql(sql: ReturnType<typeof nativeTextSql>, name: string) {
+  const text = `btrim(regexp_replace(${sql.projection(name)}, '(' || chr(1) || '0)*$', ''),
+    chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || ' ')`;
+  return sql.safeInt32(sql.fromProjection(text));
+}
+
 function isNamedValueKind(kind: string | undefined): kind is NamedValueKind {
   return kind !== undefined && Object.hasOwn(valueTypes, kind);
 }

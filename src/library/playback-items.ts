@@ -10,6 +10,7 @@ import { idKey, mapRecord, NAME_TYPES, nonemptyId, repositoryCleanName,
   repositoryTopParentId } from './records.js';
 import { postgresParentalRatingContext } from './parental-rating.js';
 import { postgresFolderMixGenres } from './postgres-mix-sources.js';
+import { yearNameSql } from './postgres-named-items-query.js';
 import { withMusicGenreSelector } from './music-mix-genres.js';
 import { failureProperty } from '../core/operation-failure.js';
 import { nativeItemDescriptor, nativeItemTypes } from './native-item-schema.js';
@@ -53,6 +54,9 @@ const failure = (status: number, message: string) => Object.assign(new Error(mes
 const normalizedId = (database: PostgresDatabase, expression: string) => nativeTextSql(database.schemaName).guidKey(expression);
 const hasId = (id: unknown): id is string => typeof id === 'string' && Boolean(nonemptyId(id));
 const playbackTypes = new Map(nativeItemTypes.map(name => [name, nativeItemDescriptor(name).type]));
+const playbackNameTypes = new Set([...NAME_TYPES, 'Year']);
+const musicTypes = nativeItemTypes.filter(name =>
+  ['Audio', 'MusicVideo', 'MusicAlbum', 'MusicArtist'].includes(nativeItemDescriptor(name).type)).map(nativeTextBytes);
 
 function table(database: PostgresDatabase, name: string) {
   if (database?.dialect !== 'postgres') throw new TypeError('A PostgreSQL database is required.');
@@ -102,8 +106,10 @@ async function queryPostgresPlaybackExpansion(database: PostgresDatabase, items:
   const uniqueItems = [...new Map(items.filter(item => item && nonemptyId(item.Id))
     .map(item => [idKey(item.Id), item])).values()];
   const resultByItem = new Map<string, QueueEntry[]>(uniqueItems.map(item => [idKey(item.Id), []]));
-  const folders = uniqueItems.filter(item => item.IsFolder && item.Type !== 'UserView');
-  const names = uniqueItems.filter(item => NAME_TYPES.has(item.Type));
+  // SessionManager tests IItemByName before IsFolder, including a music
+  // artist that has a physical parent as well as a by-name identity.
+  const folders = uniqueItems.filter(item => item.IsFolder && item.Type !== 'UserView' && !playbackNameTypes.has(item.Type));
+  const names = uniqueItems.filter(item => playbackNameTypes.has(item.Type));
   if (!folders.length && !names.length) return resultByItem;
 
   const baseItems = table(database, 'BaseItems');
@@ -188,7 +194,11 @@ async function queryPostgresPlaybackExpansion(database: PostgresDatabase, items:
     const requestKeys = `${bind(names.map(item => idKey(item.Id)))}::text[]`;
     const itemTypes = `${bind(names.map(item => item.Type))}::text[]`;
     const itemNames = `${bind(names.map(item => item.Name == null ? null : nativeTextBytes(item.Name)))}::bytea[]`;
-    const cleanNames = `${bind(names.map(item => nativeTextBytes(repositoryCleanName(item))))}::bytea[]`;
+    const cleanNames = `${bind(names.map(item => {
+      const clean = repositoryCleanName(item);
+      return clean == null ? null : nativeTextBytes(clean);
+    }))}::bytea[]`;
+    const music = `related."Type" = ANY(${bind(musicTypes)}::bytea[])`;
     const people = table(database, 'Peoples');
     const peopleMap = table(database, 'PeopleBaseItemMap');
     const itemValues = table(database, 'ItemValues');
@@ -213,7 +223,17 @@ async function queryPostgresPlaybackExpansion(database: PostgresDatabase, items:
           ELSE ARRAY[]::integer[] END)
       JOIN ${itemValuesMap} relation ON ${nativeTextSql(database.schemaName).guidLower("relation.\"ItemValueId\"")} = ${nativeTextSql(database.schemaName).guidLower("value.\"ItemValueId\"")}
       JOIN ${baseItems} related ON ${nativeTextSql(database.schemaName).guidLower("related.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("relation.\"ItemId\"")}
-      WHERE request."ItemType" <> 'Person'`);
+      WHERE CASE request."ItemType"
+        WHEN 'Genre' THEN NOT (${music})
+        WHEN 'MusicGenre' THEN ${music}
+        WHEN 'MusicArtist' THEN ${music}
+        ELSE TRUE END`);
+    if (names.some(item => item.Type === 'Year')) {
+      selections.push(`SELECT request."RequestKey", related."Id"
+        FROM name_requests request
+        JOIN ${baseItems} related ON related."ProductionYear" = ${yearNameSql(nativeTextSql(database.schemaName), 'request."Name"')}
+        WHERE request."ItemType" = 'Year'`);
+    }
   }
 
   // Scope the item planner before sorting. The membership relation is also
@@ -225,7 +245,7 @@ async function queryPostgresPlaybackExpansion(database: PostgresDatabase, items:
   const selectionPlan = buildPostgresItemPageQuery(database, {
     isfolder: false,
     excludelocationtypes: ['Virtual'],
-    excludeitemtypes: [...NAME_TYPES],
+    excludeitemtypes: [...playbackNameTypes],
     sortby: ['SortName'],
     sortorder: ['Ascending'],
   }, {
@@ -395,7 +415,7 @@ function userViewQuery(view: NativeItemEntity, { audioOnly = false, limit, start
     ...(audioOnly ? { includeitemtypes: ['Audio'] } : {
       filters: ['IsNotFolder'],
       ismissing: false,
-      excludeitemtypes: [...NAME_TYPES],
+      excludeitemtypes: [...playbackNameTypes],
       sortby: ['SortName'],
       sortorder: ['Ascending'],
     }),
@@ -593,7 +613,7 @@ export async function expandPostgresPlayItems<State extends PlaybackState>(datab
   const planning: PlaybackPlanning<State> = {};
   return withPlaybackPlanning(database, planning, async () => {
   const expandable = mixing ? [] : [...byId.values()].filter(item => item.Type !== 'UserView'
-    && (NAME_TYPES.has(item.Type) || item.IsFolder));
+    && (playbackNameTypes.has(item.Type) || item.IsFolder));
   const expanded = expandable.length
     ? await expandContainers(database, library, expandable, user, planning) : new Map<string, QueueEntry[]>();
   const userViews = new Map<string, QueueEntry[]>();
@@ -622,7 +642,7 @@ export async function expandPostgresPlayItems<State extends PlaybackState>(datab
         userViews.set(key, entries);
       }
       for (const entry of userViews.get(key) ?? []) result.push(entry);
-    } else if (NAME_TYPES.has(item.Type) || item.IsFolder) {
+    } else if (playbackNameTypes.has(item.Type) || item.IsFolder) {
       for (const entry of expanded.get(idKey(item.Id)) ?? []) result.push(entry);
     }
     else result.push(item);
