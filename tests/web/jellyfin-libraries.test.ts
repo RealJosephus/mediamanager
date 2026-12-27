@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter, once } from 'node:events';
 import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
@@ -11,8 +12,24 @@ test('Jellyfin Web scans a single library and replaces its metadata from changed
 }, async t => {
   let phase = 'prepare';
   const modes: string[] = [], globalScans: string[] = [];
-  t.after(() => t.diagnostic(JSON.stringify({ phase, modes })));
-  const { fixture, client, page, check } = await administrator(t, undefined, true);
+  const updates: Array<{ ItemId: string; Progress: string }> = [];
+  const events = new EventEmitter();
+  let connected = false;
+  const waitFor = async (ready: () => boolean) => {
+    const signal = AbortSignal.any([t.signal, AbortSignal.timeout(15000)]);
+    while (!ready()) await once(events, 'frame', { signal });
+  };
+  t.after(() => t.diagnostic(JSON.stringify({ phase, modes, updates })));
+  const { fixture, client, page, check } = await administrator(t, undefined, true, tab => {
+    tab.on('websocket', socket => socket.on('framereceived', ({ payload }) => {
+      if (typeof payload !== 'string' || !payload.includes('"MessageType"')) return;
+      const { MessageType, Data } = JSON.parse(payload);
+      if (MessageType === 'ForceKeepAlive') connected = true;
+      else if (MessageType === 'RefreshProgress') updates.push({ ItemId: Data.ItemId, Progress: Data.Progress });
+      else return;
+      events.emit('frame');
+    }));
+  });
   page.on('request', request => {
     const url = new URL(request.url());
     if (url.origin === fixture.origin && request.method() === 'POST'
@@ -34,12 +51,15 @@ test('Jellyfin Web scans a single library and replaces its metadata from changed
     page.goto(client.origin + '/index.html#/dashboard/libraries'),
   ]);
   assert.equal(list.status(), 200);
-  const folders: Array<{ ItemId: string; Name: string; Locations: string[]; LibraryOptions: { EnableRealtimeMonitor: boolean } }> = await list.json();
+  const folders: Array<{ ItemId: string; Name: string; Locations: string[]; RefreshStatus: string;
+    LibraryOptions: { EnableRealtimeMonitor: boolean } }> = await list.json();
   const folder = folders.find(row => row.Name === media.libraryName);
   assert.ok(folder?.ItemId);
   const root = path.dirname(path.dirname(media.item.Path));
   assert.deepEqual(folder.Locations, [root]);
   assert.equal(folder.LibraryOptions.EnableRealtimeMonitor, false);
+  assert.equal(folder.RefreshStatus, 'Idle');
+  await waitFor(() => connected);
   const directory = path.join(root, 'Island crossing (2023)');
   const filename = path.join(directory, 'Island crossing (2023).mp4');
   const describeMovie = (plot: string) => writeFile(path.join(directory, 'movie.nfo'),
@@ -59,6 +79,7 @@ test('Jellyfin Web scans a single library and replaces its metadata from changed
     assert.equal(await selection.inputValue(), 'scan');
     if (mode === 'all') await selection.selectOption('all');
     phase = 'submit ' + mode;
+    const first = updates.length;
     const [submitted] = await Promise.all([
       page.waitForResponse(response => {
         const url = new URL(response.url());
@@ -77,6 +98,19 @@ test('Jellyfin Web scans a single library and replaces its metadata from changed
     modes.push(mode);
     await fixture.application.metadata!.drain();
     await selection.waitFor({ state: 'hidden' });
+    phase = 'observe ' + mode;
+    await waitFor(() => {
+      const frames = updates.slice(first);
+      const finished = frames.findIndex(event => event.ItemId !== folder.ItemId && event.Progress === '100');
+      return finished > 0 && frames.slice(finished + 1).some(event => event.ItemId === folder.ItemId && event.Progress === '0');
+    });
+    const frames = updates.slice(first);
+    assert.ok(frames.some(event => event.ItemId === folder.ItemId && event.Progress === '0'));
+    assert.ok(frames.every(event => typeof event.Progress === 'string' && Number.isFinite(Number(event.Progress))));
+    const current = await fixture.administratorRequest('/Library/VirtualFolders');
+    assert.equal(current.status, 200);
+    const reread: typeof folders = await current.json();
+    assert.equal(reread.find(row => row.ItemId === folder.ItemId)?.RefreshStatus, 'Idle');
     const items = await movies();
     assert.equal(items.length, 2);
     assert.equal(items.find(row => row.Id === media.item!.Id)?.Name, media.name);

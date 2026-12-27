@@ -205,4 +205,22 @@ test('library configuration lists declared Windows/POSIX root identities and nul
   assert.equal(listed.ItemId, id); assert.equal(listed.PrimaryImageItemId, id); assert.equal(listed.RefreshStatus, null); assert.equal(listed.RefreshProgress, null);
   (service as WritableTestDouble<typeof service>).refreshQueue = () => new Set([id]); assert.equal((await service.getVirtualFolders(true))[0].RefreshStatus, 'Queued');
   (service as WritableTestDouble<typeof service>).refreshes = { getRefreshProgress: () => 41.5 }; const active = (await service.getVirtualFolders(true))[0]; assert.equal(active.RefreshStatus, 'Active'); assert.equal(active.RefreshProgress, 41.5);
+  const roots = ['one', 'two', 'inactive', 'two'];
+  host.withCachedChildren = async (_root, operation) => operation({ firstByPath: async () => ({
+    Id: id, Path: folder, Type: 'CollectionFolder', PhysicalFolderIds: roots, ImageInfos: [],
+  }) });
+  const progress = new Map([[id, 85], ['one', 42], ['two', 0]]);
+  (service as WritableTestDouble<typeof service>).refreshes = { getRefreshProgress: key => progress.get(key) };
+  const current = async () => {
+    const [row] = await service.getVirtualFolders(true);
+    return [row.RefreshStatus, row.RefreshProgress];
+  };
+  assert.deepEqual(await current(), ['Active', 14]);
+  progress.set('two', 57);
+  assert.deepEqual(await current(), ['Active', 52]);
+  progress.delete('one');
+  assert.deepEqual(await current(), ['Active', 57]);
+  progress.delete('two');
+  assert.deepEqual(await current(), ['Queued', null]);
+  assert.equal((await service.getVirtualFolders(false))[0].RefreshStatus, null);
 });

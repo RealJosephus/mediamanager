@@ -75,6 +75,36 @@ async function setup(t: import('node:test').TestContext) {
     } };
 }
 
+test('postgres: virtual folders expose physical scan progress and invalidate stale administration snapshots', enabled, async t => {
+  const state = await setup(t);
+  assert.equal((await state.create('Movies')).status, 204);
+  const physical = await state.database.rows('BaseItems', { where: { Type: 'MediaBrowser.Controller.Entities.Folder', Path: state.mediaPath } });
+  assert.equal(physical.length, 1);
+  const root = { Id: physical[0].Id };
+  const endpoint = '/Library/VirtualFolders';
+  const read = (tag?: string) => state.request(endpoint, { method: 'GET', conditions: tag ? { 'If-None-Match': tag } : undefined });
+  const idle = await read();
+  assert.ok(idle.tag);
+  assert.equal(fixtureValue(idle.body, 0, 'RefreshStatus'), 'Idle');
+  state.runtime.refreshes.reportStarted(root);
+  try {
+    const active = await read(idle.tag);
+    assert.equal(active.status, 200);
+    assert.ok(active.tag && active.tag !== idle.tag);
+    assert.equal(fixtureValue(active.body, 0, 'RefreshStatus'), 'Active');
+    assert.equal(fixtureValue(active.body, 0, 'RefreshProgress'), 0);
+    state.runtime.refreshes.reportProgress(root, 47.5);
+    const progress = await read(active.tag);
+    assert.equal(progress.status, 200);
+    assert.equal(fixtureValue(progress.body, 0, 'RefreshProgress'), 47.5);
+    const emby = await state.request('/emby/Library/VirtualFolders/Query?Limit=1', { method: 'GET' });
+    assert.equal(fixtureValue(emby.body, 'Items', 0, 'RefreshProgress'), 47.5);
+    const stale = await state.request(endpoint + '/Name?name=Movies&newName=Other', { conditions: { 'If-Match': active.tag } });
+    assert.equal(stale.status, 412);
+  } finally { state.runtime.refreshes.reportCompleted(root); }
+  assert.equal((await read(idle.tag)).status, 304);
+});
+
 test('postgres: a library review protects options, paths and folder changes in the same queue', enabled, async t => {
   const state = await setup(t);
   const path = '/Library/VirtualFolders';

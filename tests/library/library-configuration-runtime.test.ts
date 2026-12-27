@@ -92,8 +92,20 @@ test('postgres: virtual library creation binds options before refresh and persis
   await runtime.libraryConfiguration!.addVirtualFolder('Movies', 'movies', { ...defaultLibraryOptions(), PathInfos: [{ Path: mediaPath }] }, false);
   folders = await runtime.libraryConfiguration!.getVirtualFolders(true); assert.deepEqual(folders.map(folder => folder.Name), ['Movies', 'Movies2']);
   const physical = await database.rows('BaseItems', { where: { Type: 'MediaBrowser.Controller.Entities.Folder', Path: mediaPath } }); assert.equal(physical.length, 1);
-  runtime.refreshes.reportStarted({ Id: rows[0].Id }); runtime.refreshes.reportProgress({ Id: rows[0].Id }, 43);
-  assert.equal((await runtime.libraryConfiguration!.getVirtualFolders(true))[0].RefreshStatus, 'Active'); runtime.refreshes.reportCompleted({ Id: rows[0].Id });
+  runtime.refreshes.reportStarted({ Id: rows[0].Id });
+  try {
+    assert.equal((await runtime.libraryConfiguration!.getVirtualFolders(true))[0].RefreshStatus, 'Idle',
+      'A collection is not its own physical root.');
+  } finally { runtime.refreshes.reportCompleted({ Id: rows[0].Id }); }
+  const shared = { Id: physical[0].Id };
+  runtime.refreshes.reportStarted(shared);
+  try {
+    for (const progress of [0, 43]) {
+      if (progress) runtime.refreshes.reportProgress(shared, progress);
+      const current = await runtime.libraryConfiguration!.getVirtualFolders(true);
+      assert.deepEqual(current.map(folder => [folder.RefreshStatus, folder.RefreshProgress]), [['Active', progress], ['Active', progress]]);
+    }
+  } finally { runtime.refreshes.reportCompleted(shared); }
   const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), refresh = runtime.metadata!.refresh.bind(runtime.metadata);
   runtime.metadata!.refresh = async (...args) => { started.resolve(); await release.promise; return refresh(...args); };
   const first = runtime.metadata!.queue(rows[0].Id, { MetadataRefreshMode: 'None', ImageRefreshMode: 'None' }); await started.promise;

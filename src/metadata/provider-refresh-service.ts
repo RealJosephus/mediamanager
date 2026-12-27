@@ -2,6 +2,21 @@ import { EventEmitter } from 'node:events';
 import { idKey } from '../library/records.js';
 
 export interface RefreshItem { Id: string }
+
+/** CollectionFolder.GetRefreshProgress averages only active physical roots.
+ * A root that just started contributes zero. Preserve the cached ID order
+ * and multiplicity, including when several libraries share a physical root. */
+export function activeFolderProgress(ids: readonly string[], read: (id: string) => number | null | undefined) {
+  let total = 0, count = 0;
+  for (const id of ids) {
+    const value = read(id);
+    if (value == null) continue;
+    total += value;
+    count++;
+  }
+  return count ? total / count : null;
+}
+
 type ProviderRefreshEvents<Item extends RefreshItem> = {
   RefreshStarted: [event: { Item: Item }];
   RefreshProgress: [event: { Item: Item; Progress: number }];

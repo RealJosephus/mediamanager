@@ -1,5 +1,6 @@
 import { invariantDouble } from '../core/invariant-number.js';
 import { idKey, repositoryTopParentId, sameId } from '../library/records.js';
+import { activeFolderProgress } from '../metadata/provider-refresh-service.js';
 import { notificationItemType } from './notification-contracts.js';
 import type {
   NotificationErrorHandler, NotificationItem, RunNotification
@@ -73,8 +74,7 @@ function folderProgress(folder: CollectionFolder, active: ActiveProgress) {
   const ids = notificationItemType(folder) === 'CollectionFolder'
     ? folder.PhysicalFolderIds ?? []
     : [folder.Id];
-  const values = ids.map(id => active.get(idKey(id))).filter(value => value !== undefined);
-  return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;
+  return activeFolderProgress(ids, id => active.get(idKey(id))) ?? 0;
 }
 
 export class RefreshProgressNotifier<Item extends RefreshItem> {

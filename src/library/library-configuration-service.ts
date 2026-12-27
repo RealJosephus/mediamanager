@@ -10,6 +10,7 @@ import { idKey, libraryError } from './records.js';
 import { nativeContainsSubPath, nativeFileNameWithoutExtension } from './native-path.js';
 import { nativeFileSystemPathsEqual } from './root-folder-file-data.js';
 import { imagePathApi } from '../metadata/image-assets.js';
+import { activeFolderProgress } from '../metadata/provider-refresh-service.js';
 import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { StorageError } from '../storage/errors.js';
 import { randomUUID } from 'node:crypto';
@@ -28,6 +29,7 @@ interface ConfigurationItem {
   Name?: string | null;
   Type?: string | null;
   NativeType?: string | null;
+  PhysicalFolderIds?: readonly string[] | null;
   ImageInfos?: readonly { Type?: string | number | null }[] | null;
 }
 
@@ -644,7 +646,8 @@ export class LibraryConfigurationService {
         itemId = idKey(item.Id); options = await this.optionsStore.bind(item.Id, directory);
         if ((item.ImageInfos ?? []).some(image => image.Type === 'Primary' || image.Type === 0)) primaryImageItemId = itemId;
         if (refreshQueue) {
-          progress = this.refreshes?.getRefreshProgress(item.Id) ?? null;
+          const roots = item.Type === 'CollectionFolder' ? item.PhysicalFolderIds ?? [] : [item.Id];
+          progress = activeFolderProgress(roots, id => this.refreshes?.getRefreshProgress(id));
           status = progress != null ? 'Active' : refreshQueue.has(itemId) ? 'Queued' : 'Idle';
         }
       }
