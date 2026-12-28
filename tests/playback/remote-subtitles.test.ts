@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readRemoteSubtitle, searchRemoteSubtitles, type SubtitleExtension } from '../../src/playback/remote-subtitles.js';
+import { downloadMissingSubtitles, hasMissingSubtitles } from '../../src/playback/automatic-subtitles.js';
+import { StorageError } from '../../src/storage/errors.js';
 
 const film = { Type: 'Movie', VideoType: 'VideoFile', Name: 'Harbour', ProviderIds: { Catalog: 'film-42' } };
 const preferences = { DisabledSubtitleFetchers: ['ARCHIVE'], SubtitleFetcherOrder: ['Archive', 'Studio', 'Library'] };
@@ -55,6 +57,39 @@ test('automatic subtitle discovery stops at the first library match and skips di
     { signal: t.signal, onError: error => { throw error; } });
   assert.deepEqual(calls, ['Studio', 'Library']);
   assert.deepEqual(results.map(result => result.ProviderName), ['Library']);
+});
+
+test('fresh probe streams and stored streams apply the same language, text and default audio rules', async t => {
+  const calls: (string | null | undefined)[] = [];
+  const source = provider('Studio', 0, request => { calls.push(request.Language); return []; });
+  const library = { options: {}, getCollectionFolders: () => [] };
+  const options = { SubtitleDownloadLanguages: ['eng', 'fre', 'jpn', 'spa', 'ita'], SkipSubtitlesIfAudioTrackMatches: true };
+  const streams = [
+    { Type: 'Audio', Language: 'spa' },
+    { Type: 'Audio', Language: 'eng', IsDefault: true },
+    { Type: 'Subtitle', Language: 'fra', Codec: 'subrip', IsExternal: true },
+    { Type: 'Subtitle', Language: 'jpn', Codec: 'PGSSUB' },
+    { Type: 'Subtitle', Language: 'ita', IsTextSubtitleStream: true },
+  ];
+  assert.equal(hasMissingSubtitles({ ...options, SubtitleDownloadLanguages: ['spa'] }, streams), false);
+  const run = (skip: boolean) => downloadMissingSubtitles({ library }, [source], { ...film, Id: 'film' },
+    { ...options, SkipSubtitlesIfEmbeddedSubtitlesPresent: skip }, streams, t.signal, error => { throw error; });
+  assert.equal(await run(false), false);
+  assert.deepEqual(calls.splice(0), ['jpn', 'spa']);
+  assert.equal(await run(true), false);
+  assert.deepEqual(calls, ['spa']);
+});
+
+test('a replaced film stops automatic downloads after fetching bytes and before any subtitle write', async t => {
+  const calls: string[] = [];
+  const source = { ...provider('Studio', 0, () => { calls.push('search'); return [{ id: 'one' }]; }),
+    getSubtitles() { calls.push('download'); return { format: 'srt', language: 'ja', bytes: Buffer.from('Evening') }; } };
+  const library = { options: {}, getCollectionFolders() { calls.push('write'); return []; } };
+  const stale = new StorageError('version-changed', 'Film replaced');
+  await assert.rejects(downloadMissingSubtitles({ library }, [source], { ...film, Id: 'film' },
+    { SubtitleDownloadLanguages: ['jpn', 'eng'] }, [], t.signal, () => calls.push('ignored'),
+    async () => { calls.push('check'); throw stale; }), error => error === stale);
+  assert.deepEqual(calls, ['search', 'download', 'check']);
 });
 
 test('a cancelled search discards a late provider result even if the provider ignores its signal', async () => {

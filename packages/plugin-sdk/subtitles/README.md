@@ -31,4 +31,4 @@ export async function activate(context) {
 
 Manual searches query all active providers that support the media type. They run concurrently and return each provider's results in provider order, even if a later provider finishes first. Each provider receives its own request and provider IDs. A failure from one provider leaves the other results available.
 
-Automatic downloads apply the library's disabled providers and fetcher order. They search sequentially and use the first match. Check `request.IsAutomated` to distinguish these calls.
+Automatic downloads run during default and full video probes and the missing subtitles task. They apply the library's disabled providers and fetcher order, search sequentially and use the first match for each requested language. Check `request.IsAutomated` to distinguish these calls. A probe checks the current edition's audio and subtitle streams before requesting a language. The scheduled task also considers other editions when selecting videos.

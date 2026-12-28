@@ -565,6 +565,12 @@ export class ProbeService {
       const sourcePath = virtualPath;
       const checkVersion = async () => {
         checkAbort(signal);
+        const [current] = await this.store.run(db => db.rows('BaseItems', {
+          columns: ['Path', 'Data', 'DateModified'], where: { Id: itemId }, limit: 1,
+        }), { signal });
+        if (!current || current.Path !== item.Path || current.Data !== item.Data || current.DateModified !== item.DateModified) {
+          throw new StorageError('version-changed', 'Media item changed during subtitle download.');
+        }
         if (reliable && (await this.vfs.stat(sourcePath, { signal })).version !== before.version) {
           throw new StorageError('version-changed', 'Media changed during subtitle download.');
         }

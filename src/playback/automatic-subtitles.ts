@@ -1,4 +1,5 @@
 import { isTextSubtitleStream, normalizeLanguage } from '../library/media-streams.js';
+import { StorageError } from '../storage/errors.js';
 import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
 import { probeCompleteMedia } from '../storage/probe-lifecycle.js';
 import { searchRemoteSubtitles, type SubtitleExtension } from './remote-subtitles.js';
@@ -75,7 +76,11 @@ export async function downloadMissingSubtitles(services: SubtitleDestinationOpti
         });
         downloaded = true;
       }
-    } catch (error) { signal?.throwIfAborted(); onError(error); }
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof StorageError && error.code === 'version-changed') throw error;
+      onError(error);
+    }
   }
   return downloaded;
 }

@@ -1003,7 +1003,7 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
   });
   const downloadServices = Object.assign(mediaServices, { lyrics: createLyricService({ ...mediaServices, onError }) });
   if (probe) probe.downloadSubtitles = (item, options, streams, signal, checkVersion) =>
-    downloadMissingSubtitles(downloadServices, plugins.entries('subtitle'), item, options, streams, signal, onError, checkVersion);
+    downloadMissingSubtitles(downloadServices, plugins.entries('subtitle'), item, options, streams, signal, logger.error, checkVersion);
   for (const key of ['DownloadLyrics', 'DownloadSubtitles'] as const) {
     await tasks.register({ create: options => new DownloadMediaTaskWorker({ ...options, key, services: downloadServices, onError }) });
   }
