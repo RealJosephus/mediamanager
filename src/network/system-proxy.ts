@@ -1,7 +1,6 @@
-import { execFile } from 'node:child_process';
 import { isIP } from 'node:net';
-import { promisify } from 'node:util';
 import koffi from 'koffi';
+import { gnomeProxyProperties, macProxyProperties, type DesktopProperties } from './desktop-proxy.js';
 import type { ProxyEnvironment } from './outbound-settings.js';
 
 interface SystemProxy {
@@ -47,66 +46,43 @@ function windowsProxy() {
   }
 }
 
-export function macProxySettings(output: string): SystemProxy {
-  const entries = new Map<string, string>(), bypass: string[] = [];
-  let exceptions = false;
-  for (const line of output.split(/\r?\n/)) {
-    if (line.trim() === '}') exceptions = false;
-    const match = /^\s*(\w+)\s+:\s+(.+?)\s*$/.exec(line);
-    if (!match) continue;
-    if (match[1] === 'ExceptionsList') exceptions = true;
-    else if (exceptions && /^\d+$/.test(match[1])) bypass.push(match[2]);
-    else entries.set(match[1], match[2]);
-  }
-  if (entries.get('ExcludeSimpleHostnames') === '1') bypass.push('<local>');
-  const read = (key: string) => entries.get(key + 'Enable') === '1'
-    ? endpoint(entries.get(key + 'Proxy'), entries.get(key + 'Port')) : undefined;
+function desktopEndpoint(host: DesktopProperties[string], port: DesktopProperties[string]) {
+  if (typeof host !== 'string' || !host.trim()) return;
+  return endpoint(host.trim(), typeof port === 'number' ? String(port) : undefined);
+}
+
+export function macProxySettings(fields: DesktopProperties): SystemProxy {
+  const bypass = Array.isArray(fields.ExceptionsList) ? [...fields.ExceptionsList] : [];
+  if (fields.ExcludeSimpleHostnames === 1) bypass.push('<local>');
+  const read = (key: string) => fields[key + 'Enable'] === 1
+    ? desktopEndpoint(fields[key + 'Proxy'], fields[key + 'Port']) : undefined;
   return { http: read('HTTP'), https: read('HTTPS'), bypass };
 }
 
-// GSettings prints GVariant strings with either quote style. Keep escaped
-// delimiters and non-ASCII credentials intact without evaluating shell syntax.
-function gvariantString(text: string | undefined) {
-  if (!text || text.length < 2 || !/^['"]/.test(text) || text[0] !== text.at(-1)) return;
-  const escapes: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', a: '\x07', v: '\v' };
-  return text.slice(1, -1).replace(/\\(u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|.)/gu,
-    (_, code: string) => code.length > 1 ? String.fromCodePoint(parseInt(code.slice(1), 16)) : escapes[code] ?? code);
-}
-
-export function gnomeProxySettings(output: string): SystemProxy | undefined {
-  const entries = new Map<string, string>();
-  for (const line of output.split(/\r?\n/)) {
-    const match = /^org\.gnome\.system\.proxy(\.https?)? ([a-z-]+) (.*)$/.exec(line);
-    if (match) entries.set((match[1]?.slice(1) ?? '') + ':' + match[2], match[3]);
-  }
-  if (gvariantString(entries.get(':mode')) !== 'manual') return;
-  const read = (key: string) => endpoint(gvariantString(entries.get(key + ':host')), entries.get(key + ':port'));
+export function gnomeProxySettings(fields: DesktopProperties): SystemProxy | undefined {
+  if (fields.mode !== 'manual') return;
+  const read = (key: string) => desktopEndpoint(fields[key + '.host'], fields[key + '.port']);
   let http = read('http');
-  if (http && entries.get('http:use-authentication') === 'true') {
-    const user = gvariantString(entries.get('http:authentication-user'));
-    const password = gvariantString(entries.get('http:authentication-password'));
-    if (user && password !== undefined) {
+  if (http && fields['http.use-authentication'] === true) {
+    const user = fields['http.authentication-user'], password = fields['http.authentication-password'];
+    if (typeof user === 'string' && user && typeof password === 'string') {
       const url = new URL(http);
       url.username = encodeURIComponent(user);
       url.password = encodeURIComponent(password);
       http = url.href;
     }
   }
-  return { http, https: entries.get(':use-same-proxy') === 'true' ? http : read('https'),
-    bypass: [...(entries.get(':ignore-hosts') ?? '').matchAll(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/gu)]
-      .map(match => gvariantString(match[0]) ?? '').filter(Boolean) };
+  const bypass = fields['ignore-hosts'];
+  return { http, https: fields['use-same-proxy'] === true ? http : read('https'),
+    bypass: Array.isArray(bypass) ? [...bypass] : [] };
 }
 
-const execute = promisify(execFile);
 async function readDesktop(env: ProxyEnvironment): Promise<SystemProxy | undefined> {
-  const options = { timeout: 2500, maxBuffer: 128 * 1024, windowsHide: true, encoding: 'utf8' as const };
   try {
     if (process.platform === 'win32') return windowsProxy();
-    if (process.platform === 'darwin') {
-      return macProxySettings((await execute('/usr/sbin/scutil', ['--proxy'], options)).stdout);
-    }
+    if (process.platform === 'darwin') return macProxySettings(macProxyProperties());
     if (process.platform === 'linux' && env.DBUS_SESSION_BUS_ADDRESS && /gnome|ubuntu|unity|cinnamon/i.test(env.XDG_CURRENT_DESKTOP ?? '')) {
-      return gnomeProxySettings((await execute('/usr/bin/gsettings', ['list-recursively', 'org.gnome.system.proxy'], options)).stdout);
+      return gnomeProxySettings(gnomeProxyProperties());
     }
   } catch {
     // Background services can run without a desktop session or user profile.

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gnomeProxySettings, macProxySettings, systemProxyEnvironment, windowsProxySettings } from '../../src/network/system-proxy.js';
+import { gnomeProxyProperties, macProxyProperties } from '../../src/network/desktop-proxy.js';
 import { initialOutboundSettings, outboundSelector } from '../../src/network/outbound-settings.js';
 
 test('Windows uses the signed-in user’s separate protocol gateways and desktop exclusion masks', async () => {
@@ -21,21 +22,23 @@ test('Windows uses the signed-in user’s separate protocol gateways and desktop
 });
 
 test('macOS and GNOME snapshots retain addresses and bypass patterns without fetching autoconfiguration scripts', async () => {
-  const mac = macProxySettings([
-    '<dictionary> {', '  HTTPEnable : 1', '  HTTPPort : 8811', '  HTTPProxy : ::1',
-    '  ExceptionsList : <array> {', '    0 : *.internal.example', '    1 : 192.168.0.0/16', '  }',
-    '  ExcludeSimpleHostnames : 1', '  HTTPSEnable : 0', '  HTTPSProxy : old.proxy',
-    '  ProxyAutoConfigURLString : https://other.example/proxy.pac', '}',
-  ].join('\n'));
+  const properties = {
+    HTTPEnable: 1, HTTPPort: 8811, HTTPProxy: '::1',
+    ExceptionsList: ['*.internal.example', '192.168.0.0/16'], ExcludeSimpleHostnames: 1,
+    HTTPSEnable: 0, HTTPSProxy: 'old.proxy', ProxyAutoConfigURLString: 'https://other.example/proxy.pac',
+  };
+  const mac = macProxySettings(properties);
   assert.deepEqual(mac, { http: 'http://[::1]:8811', https: undefined, bypass: ['*.internal.example', '192.168.0.0/16', '<local>'] });
-  const gnome = gnomeProxySettings([
-    "org.gnome.system.proxy mode 'manual'", "org.gnome.system.proxy ignore-hosts ['localhost', '127.0.0.0/8', '::1']",
-    "org.gnome.system.proxy.http host 'proxy.local'", 'org.gnome.system.proxy.http port 3210',
-    'org.gnome.system.proxy use-same-proxy true',
-  ].join('\n'));
+  assert.deepEqual(macProxySettings(properties), mac);
+  assert.deepEqual(macProxySettings({ ...properties, HTTPEnable: 0, HTTPSEnable: 1, HTTPSPort: 9000 }),
+    { ...mac, http: undefined, https: 'http://old.proxy:9000' });
+  const gnome = gnomeProxySettings({
+    mode: 'manual', 'ignore-hosts': ['localhost', '127.0.0.0/8', '::1'],
+    'http.host': 'proxy.local', 'http.port': 3210, 'use-same-proxy': true,
+  });
   assert.deepEqual(gnome, { http: 'http://proxy.local:3210', https: 'http://proxy.local:3210',
     bypass: ['localhost', '127.0.0.0/8', '::1'] });
-  assert.equal(gnomeProxySettings("org.gnome.system.proxy mode 'auto'"), undefined);
+  assert.equal(gnomeProxySettings({ mode: 'auto', 'http.host': 'inactive.test' }), undefined);
   const explicit = { https_proxy: 'https://gateway', NO_PROXY: 'corp.test' };
   assert.equal(await systemProxyEnvironment(explicit, async () => assert.fail('Unexpected discovery')), explicit);
   const disabled = { HTTP_PROXY: '' };
@@ -53,24 +56,35 @@ test('system routing honors protocol overrides and the all-protocol fallback wit
   assert.throws(() => unsupported('http:', 'example.org', 80), /Invalid outbound proxy environment/);
 });
 
-test('GNOME credentials stay with the selected HTTP endpoint across GVariant and URL escaping', async () => {
-  const output = [
-    "org.gnome.system.proxy mode 'manual'", 'org.gnome.system.proxy.http use-authentication true',
-    "org.gnome.system.proxy.http host 'edge.test'", 'org.gnome.system.proxy.http port 9118',
-    "org.gnome.system.proxy.http authentication-user 'u@ser'",
-    'org.gnome.system.proxy.http authentication-password "p\'\\\\@#%: \\u0040"',
-    "org.gnome.system.proxy.https host 'separate.test'", 'org.gnome.system.proxy.https port 9012',
-    "org.gnome.system.proxy ignore-hosts ['localhost', \"*.home.test\"]",
-  ].join('\n');
+test('GNOME credentials stay with the selected HTTP endpoint across native strings and URL escaping', async () => {
+  const output = {
+    mode: 'manual', 'http.use-authentication': true, 'http.host': 'edge.test', 'http.port': 9118,
+    'http.authentication-user': 'u@ser', 'http.authentication-password': "p'\\@#%: @\u00e9",
+    'https.host': 'separate.test', 'https.port': 9012, 'ignore-hosts': ['localhost', '*.home.test'],
+  };
   const env = await systemProxyEnvironment({}, async () => gnomeProxySettings(output));
   const route = outboundSelector(initialOutboundSettings(), env);
-  const auth = 'Basic ' + Buffer.from("u@ser:p'\\@#%: @").toString('base64');
+  const auth = 'Basic ' + Buffer.from("u@ser:p'\\@#%: @\u00e9").toString('base64');
   assert.deepEqual(route('http:', 'public.example', 80), { origin: 'http://edge.test:9118', authorization: auth });
   assert.deepEqual(route('https:', 'public.example', 443), { origin: 'http://separate.test:9012', authorization: undefined });
-  assert.equal(route('http:', 'box.home.test', 80), undefined);
+  assert.equal(route('https:', 'box.home.test', 80), undefined);
+  const shared = gnomeProxySettings({ ...output, 'http.authentication-password': '', 'use-same-proxy': true });
+  assert.ok(shared?.http);
+  assert.equal(shared.https, shared.http);
+  assert.equal(new URL(shared.http).username, 'u%40ser');
 });
 
 test('the current platform returns a usable system snapshot even on a headless agent', async () => {
+  // Read the native structures directly as well, so discovery's headless
+  // fallback cannot hide a bad symbol or a broken ABI on the hosted desktops.
+  if (process.platform === 'darwin') {
+    for (const key of Object.keys(macProxyProperties())) assert.match(key, /^(?:HTTPS?(?:Enable|Proxy|Port)|ExceptionsList|ExcludeSimpleHostnames)$/u);
+  }
+  if (process.platform === 'linux') {
+    const properties = gnomeProxyProperties();
+    if (properties.mode !== undefined) assert.ok(['auto', 'manual', 'none'].includes(String(properties.mode)));
+    if (properties['ignore-hosts'] !== undefined) assert.ok(Array.isArray(properties['ignore-hosts']));
+  }
   const settings = await systemProxyEnvironment({});
   assert.equal(typeof outboundSelector(initialOutboundSettings(), settings), 'function');
 });
