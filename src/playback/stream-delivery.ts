@@ -240,19 +240,21 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
             || !matchesMediaValidator(null, upstream.headers)))) {
         throw httpError(502, 'The stream proxy did not return the requested media range.');
       }
+      const rawBytes = upstream.headers.get('x-stream-raw-bytes');
       if (window && (upstream.status !== 200 || upstream.headers.has('content-range') || upstream.headers.has('etag')
         || upstream.headers.has('accept-ranges') || upstream.headers.has('last-modified')
         || ['x-stream-retained-bytes', 'x-stream-stripped-tracks', 'x-stream-stripped-bytes'].some(name => upstream.headers.has(name))
         || !matchesSource(options.ifRange, upstream.headers.get('x-stream-source-etag'), upstream.headers.get('x-stream-source-last-modified'))
         || !matchesWindow(upstream.headers.get('x-stream-window-range'), window)
         || upstream.headers.get('x-stream-keep-tracks') !== window.tracks.join(',')
-        || upstream.headers.get('x-stream-raw-bytes') !== String(window.end - window.start + 1))) {
+        || !rawBytes || !/^\d+$/u.test(rawBytes) || Number(rawBytes) !== window.end - window.start + 1)) {
         throw httpError(502, 'The stream proxy did not return the selected Cluster window and tracks.');
       }
       const forwarded = { ...Object.fromEntries([...upstream.headers].filter(([key]) =>
         ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified',
           ...deliveryResponseHeaders.map(name => name.toLowerCase())].includes(key) && key !== 'x-stream-strip-mode')),
-      ...(contentLength !== undefined && { 'content-length': String(contentLength) }), ...modeHeaders('proxy-via-server') };
+      ...(contentLength !== undefined && { 'content-length': String(contentLength) }),
+      ...(window && { 'x-stream-raw-bytes': String(window.end - window.start + 1) }), ...modeHeaders('proxy-via-server') };
       return { statusCode: upstream.status, headers: forwarded, contentLength,
         stream: proxyMedia(upstream, window, signal), close() { lifetime.abort(); } };
     }, { contentType });

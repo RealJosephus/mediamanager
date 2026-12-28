@@ -533,6 +533,9 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       const result = await handleProxy(new Request(`http://${req.headers.host}${req.url}`, { method: req.method, headers }),
         { PROXY_SIGNING_SECRET: signingSecret, ALLOW_PRIVATE_UPSTREAM: true });
       const forwarded = Object.fromEntries(result.headers);
+      if (windowFault === 'framed') forwarded['x-stream-raw-bytes'] = '000' + bytes.length;
+      if (windowFault === 'fraction') forwarded['x-stream-raw-bytes'] = bytes.length + '.0';
+      if (windowFault === 'combined') forwarded['x-stream-raw-bytes'] = bytes.length + ', ' + bytes.length;
       if (windowFault === 'empty' || windowFault === 'oversized' || windowFault === 'framed') {
         await result.body?.cancel();
         const body = windowFault === 'framed' ? stripped : Buffer.alloc(windowFault === 'empty' ? 0 : 1024);
@@ -564,13 +567,19 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       if (rawFault === 'length') forwarded['content-length'] = '4';
       if (rawFault === 'encoding') forwarded['content-encoding'] = 'gzip';
       res.writeHead(result.status, forwarded);
-      if (['body', 'truncated', 'track', 'timestamp', 'unsafe-ticks', 'duration', 'duplicate-duration', 'lace', 'gap'].includes(windowFault)) {
+      if (['body', 'truncated', 'track', 'timestamp', 'unsafe-ticks', 'duration', 'duplicate-duration', 'lace', 'gap',
+        'reserved-simple', 'reserved-group'].includes(windowFault)) {
         await result.body?.cancel();
         const damaged = Buffer.from(stripped);
         if (windowFault === 'track') damaged[17] = 0x82;
+        if (windowFault === 'reserved-simple') damaged[20] = 0x90;
         if (windowFault === 'lace') { damaged[20] = 0x84; damaged[21] = 2; }
         if (windowFault === 'timestamp') damaged[12] = 0x9b;
-        if (windowFault === 'duration' || windowFault === 'duplicate-duration') {
+        if (windowFault === 'reserved-group') {
+          res.write(damaged.subarray(0, 15));
+          res.write(Buffer.from([0xa0, 0x87, 0xa1, 0x85, 0x81, 0, 0]));
+          res.end(Buffer.from([0x80, 0x24]));
+        } else if (windowFault === 'duration' || windowFault === 'duplicate-duration') {
           // A complete, authorized frame and correct Cluster clock can still
           // carry an unrepresentable or conflicting display interval.
           const block = Buffer.from([0xa1, 0x85, 0x81, 0, 0, 0, 0x24]);
@@ -642,13 +651,15 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       const result = await fetch(app + '/media/remote/movie.mkv?' + window, { method });
       assert.equal(result.status, 200);
       assert.equal(result.headers.get('x-stream-strip-mode'), windowFault === 'framed' ? 'proxy-via-server' : 'server');
+      assert.equal(result.headers.get('x-stream-raw-bytes'), String(bytes.length));
       if (windowFault === 'framed') assert.equal(result.headers.get('content-length'), String(stripped.length));
       else assert.notEqual(result.headers.get('content-length'), windowFault === 'empty' ? '0' : '1024');
       assert.deepEqual(Buffer.from(await result.arrayBuffer()), method === 'HEAD' ? Buffer.alloc(0) : stripped);
     }
   }
   for (windowFault of ['body', 'truncated', 'track', 'timestamp', 'unsafe-ticks', 'duration', 'duplicate-duration', 'lace',
-    'x-stream-retained-bytes', 'x-stream-stripped-tracks', 'x-stream-stripped-bytes', 'ambiguous', 'date']) {
+    'reserved-simple', 'reserved-group', 'fraction', 'combined', 'x-stream-retained-bytes', 'x-stream-stripped-tracks',
+    'x-stream-stripped-bytes', 'ambiguous', 'date']) {
     const result = await fetch(app + '/media/remote/movie.mkv?' + window);
     assert.equal(result.headers.get('x-stream-strip-mode'), 'server', windowFault);
     assert.deepEqual(Buffer.from(await result.arrayBuffer()), stripped);
