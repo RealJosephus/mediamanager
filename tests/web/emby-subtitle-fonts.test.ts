@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { embyDashboard } from './fixtures/dashboard/emby.mts';
+import { assertCaptionPixels, assertFont, workerRead } from './fixtures/styled-captions.mts';
 
 export const requiredValidationServices = ['browser', 'embyWeb', 'currentNativeSqlite', 'postgres'];
 
@@ -37,25 +37,12 @@ test('hosted Emby Web reads the selected edition font inside the ASS worker and 
   assert.equal(attachment?.Codec, 'ttf');
   const path = '/emby/Videos/' + id + '/' + source.Id + '/Attachments/' + attachment!.Index;
   progress.phase = 'decode original media and load attachment in the subtitle worker';
-  const [font] = await Promise.all([page.context().waitForEvent('response', { predicate: response => {
-    const url = new URL(response.url());
-    return url.origin === origin && url.pathname.toLowerCase() === path.toLowerCase() && response.request().method() === 'GET';
-  }, timeout: 45000 }), page.locator('.btnMainPlay:visible').first().click(),
-  page.waitForFunction(() => Array.from(document.querySelectorAll('video')).some(video =>
-    !video.paused && !video.error && video.videoWidth > 0 && video.readyState >= 2 && video.currentTime >= 2))]);
-  assert.equal(font.status(), 200);
-  const bytes = await font.body();
-  assert.deepEqual({ bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }, media.font);
+  const [font] = await Promise.all([workerRead(page, origin, path), page.locator('.btnMainPlay:visible').first().click(),
+    page.waitForFunction(() => Array.from(document.querySelectorAll('video')).some(video =>
+      !video.paused && !video.error && video.videoWidth > 0 && video.readyState >= 2 && video.currentTime >= 2))]);
+  await assertFont(font, media.font!);
   progress.phase = 'verify rendered ASS pixels';
-  await page.waitForFunction(() => {
-    const canvas = document.querySelector<HTMLCanvasElement>('.htmlvideo-subtitles-canvas-parent canvas');
-    if (!canvas?.width || !canvas.height) return false;
-    const pixels = canvas.getContext('2d')?.getImageData(0, 0, canvas.width, canvas.height).data;
-    if (!pixels) return false;
-    let opaque = 0;
-    for (let i = 3; i < pixels.length; i += 4) if (pixels[i] > 128 && ++opaque > 100) return true;
-    return false;
-  });
+  await assertCaptionPixels(page, '.htmlvideo-subtitles-canvas-parent canvas');
   const [stopped] = await Promise.all([reply('/Sessions/Playing/Stopped', 'POST'), page.goBack()]);
   assert.equal(stopped.status(), 204);
   await settled();

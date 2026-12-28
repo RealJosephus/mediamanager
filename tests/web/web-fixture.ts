@@ -26,6 +26,7 @@ import { refreshLibraryTaskId } from '../../src/tasks/index.js';
 import { decodeConfigurationXml } from '../../src/core/configuration-xml.js';
 import { readXml, xmlNode } from '../../src/core/xml.js';
 import { prepareMovieMedia } from './fixtures/movie-media.mts';
+import { captionTypeface } from './fixtures/styled-captions.mts';
 import { runMediaTool, type MediaToolRun } from '../helpers/media-tool.ts';
 import { errorObservation } from '../helpers/error-observation.ts';
 export { assertWebObservationsClean, jellyfinWebObservationPolicy } from './web-observations.ts';
@@ -293,9 +294,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
         alternateAudio: populated === 'track-preferences' || populated === 'accessible-tracks' });
       let font: WebMedia['font'];
       if (styled) {
-        const [family, input] = process.platform === 'win32' ? ['Arial', path.join(process.env.SystemRoot!, 'Fonts', 'arial.ttf')]
-          : process.platform === 'darwin' ? ['Arial', '/System/Library/Fonts/Supplemental/Arial.ttf']
-          : ['DejaVu Sans', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'];
+        const { family, regular: input } = captionTypeface();
         const bytes = await readFile(input);
         font = { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
         const subtitle = path.join(directory, 'film.ass');
