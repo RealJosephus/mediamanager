@@ -20,6 +20,26 @@ test('worker discovery binds fixed module entries and their static WASM assets',
   assert.deepEqual(worker.unresolvedImports, []); assert.deepEqual(worker.unresolvedExecutables, []);
 });
 
+test('dynamic imports follow literal module-relative URLs and reject unbound resolution', () => {
+  const expression = "import(new URL('../tools/database/first-start.ts', import.meta.url).href)";
+  const result = analyzeJavaScriptDependencies(expression);
+  assert.deepEqual(result.importSpecifiers, [{ kind: 'module', specifier: '../tools/database/first-start.ts' }]);
+  assert.deepEqual(result.unresolvedImports, []);
+  for (const script of [
+    'const URL = CustomUrl; ' + expression,
+    expression.replace('import.meta.url', 'base'),
+    expression.replace("'../tools/database/first-start.ts'", 'filename'),
+    expression.replace('../tools', 'https://other.example'),
+    expression.replace('../tools', 'tools'),
+    expression.replace('.href', '.pathname'),
+    expression.replace('.ts', '.ts?version=1'),
+  ]) {
+    const invalid = analyzeJavaScriptDependencies(script);
+    assert.deepEqual(invalid.importSpecifiers, [], script);
+    assert.ok(invalid.unresolvedImports.some(value => value.reason === 'non-static-specifier'), script);
+  }
+});
+
 test('a same-module worker with an empty argument vector adds no external input', () => {
   const expression = "import { Worker } from 'node:worker_threads'; new Worker(new URL(import.meta.url), { workerData: buffer, execArgv: [] });";
   const result = analyzeJavaScriptDependencies(expression);

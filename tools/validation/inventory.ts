@@ -603,7 +603,18 @@ export function analyzeJavaScriptDependencies(source: string, { sourcePath, plat
     }
   }
   const addSource = (sourceNode: ChildNode, kind: string, node: SyntaxNode) => {
-    const specifier = staticSpecifier(sourceNode);
+    let specifier = staticSpecifier(sourceNode);
+    // The compiled entry point loads Node's type-stripped tools via module-relative
+    // URLs. Only record paths with the same resolution as a literal ESM import.
+    if (specifier === null && node.type === 'ImportExpression' && !shadowedUrl
+      && sourceNode?.type === 'MemberExpression' && !sourceNode.computed && sourceNode.property.name === 'href') {
+      const url = sourceNode.object;
+      if (url.type === 'NewExpression' && url.callee.type === 'Identifier' && url.callee.name === 'URL'
+        && url.arguments.length === 2 && isModuleUrl(url.arguments[1])) {
+        const relative = staticSpecifier(url.arguments[0]);
+        if (relative && /^\.{1,2}\/[A-Za-z0-9._/-]+$/u.test(relative)) specifier = relative;
+      }
+    }
     if (specifier && specifier.replace(/^node:/u, '') === 'worker_threads' && node.type !== 'ImportDeclaration') {
       unresolved.set(`worker-load:${node.start}:${node.end}`, { kind: 'worker', reason: 'unsupported-worker-module-load', start: node.start, end: node.end });
       return;
