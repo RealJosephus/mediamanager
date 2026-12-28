@@ -100,12 +100,20 @@ test('migration review is bound to the operator and refuses replay, disconnectio
   const request = async (input: Record<string, unknown>, owner = 'operator') =>
     (await migration.request(owner, input)).body as { id: string; plan: { source: string; command?: string; output: string;
       storage: { folders: { root: string; status: string; returnAction: string }[]; ready: boolean } };
-      installations?: string[]; state?: string; problem?: string };
+      installations?: string[]; suggestedName?: string; state?: string; problem?: string };
   const status = { action: 'status' };
   const ready = await request(status);
   assert.equal(ready.state, 'idle');
   assert.equal(ready.installations, undefined);
-  assert.deepEqual((await request({ ...status, direction: 'from-jellyfin' })).installations, [root]);
+  const inbound = await request({ ...status, direction: 'from-jellyfin' });
+  assert.deepEqual(inbound.installations, [root]);
+  assert.equal(inbound.suggestedName, 'MediaManager-new');
+  await mkdir(path.join(workspace, 'MediaManager-new'));
+  await writeFile(path.join(workspace, 'MediaManager-new-2.storage.json'), 'preserve');
+  assert.equal((await request({ ...status, direction: 'from-emby' })).suggestedName, 'MediaManager-new-3');
+  assert.equal((await request({ ...status, direction: 'to-jellyfin' })).suggestedName, 'Jellyfin-new');
+  assert.equal(await exists(path.join(workspace, 'MediaManager-new-3')), false);
+  assert.equal(await readFile(path.join(workspace, 'MediaManager-new-2.storage.json'), 'utf8'), 'preserve');
   assert.ok(!JSON.stringify(ready).includes(environment.MEDIAMANAGER_POSTGRES));
   const review = { action: 'review', direction: 'from-jellyfin', schema: 'setup', name: 'reviewed', compact: true };
   assert.equal((await request(review)).problem, 'stopped');

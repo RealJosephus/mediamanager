@@ -8,7 +8,7 @@ import { MountedDatabaseError } from './migrate-instance.ts';
 import { ReceiverError, receiverName } from './ssh-receiver.ts';
 import { SchemaCompatibilityError } from '../../src/database/sqlite-schema.js';
 import type { ProductionEnvironment } from '../../src/production-target.js';
-import { directory, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
+import { directory, exists, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
 import { describePlan, executeMigration, installationChoices, planMigration, ReviewError, reviewAccounts, reviewFolders } from './migration-plan.ts';
 import type { Input, Job } from './migration-plan.ts';
 
@@ -17,6 +17,21 @@ type Review = { id: string; input: Input; plan: Plan; expires: number; owner: st
 type Task = { id: string; owner: string; direction: string; result: Job; expires: number;
   activation?: Awaited<ReturnType<typeof planActivation>> };
 const life = 15 * 60_000;
+
+// Suggest a destination without creating or reserving it. Review and
+// publication still check the chosen path independently.
+async function suggestFolder(workspace: string, direction: unknown) {
+  const product = direction === 'to-jellyfin' ? 'Jellyfin' : direction === 'to-emby' ? 'Emby'
+    : direction === 'create' || direction === 'from-jellyfin' || direction === 'from-emby' ? 'MediaManager' : undefined;
+  if (!product) return;
+  const root = await directory(workspace);
+  if (root === path.parse(root).root || root.startsWith('\\\\')) return;
+  for (let i = 1; i <= 33; i++) {
+    const name = i === 33 ? product + '-' + randomUUID().slice(0, 8) : product + '-new' + (i === 1 ? '' : '-' + i);
+    const output = path.join(root, name);
+    if (!await exists(output) && (product !== 'MediaManager' || !await exists(output + '.storage.json'))) return name;
+  }
+}
 const issue = (error: unknown) => error instanceof ReviewError ? error.message
   : error instanceof ReceiverError ? 'receiver'
   : error instanceof SqliteRecoveryRequired ? 'recovery'
@@ -81,8 +96,9 @@ export function createMigrationService(environment: ProductionEnvironment, selec
         try {
           const template = input.direction === 'to-emby' && !!args['--template'] && !await readEmbyImportManifest(instance);
           const installations = await installationChoices(args, input.direction, env).catch(() => []);
+          const suggestedName = await suggestFolder(args['--workspace'], input.direction);
           return { body: { state: 'idle', schema, workspace: args['--workspace'], instance, receiver: args['--ssh-receiver'],
-            ...installations.length && { installations }, ...template && { template: true } } };
+            ...suggestedName && { suggestedName }, ...installations.length && { installations }, ...template && { template: true } } };
         } catch { return problem('source'); }
       }
       if (input.action === 'acknowledge') {
