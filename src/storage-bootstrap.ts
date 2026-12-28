@@ -826,7 +826,7 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
           const mapping = new IdentityAccessMap(next.mounts);
           for (const prefix of next.prefixes.filter(prefix=>(prefix.purpose==='metadata')===(value.purpose==='metadata'))) mapping.addPrefix(prefix);
           try { accessRoot = mapping.resolve({identityPath:value.identityRoot,style:value.style}); inherited = true; }
-          catch (error) { if (failureProperty(error, 'code') !== 'not-found' || value.purpose !== 'metadata' && currentOwner().portableMountContract) throw error; }
+          catch (error) { if (failureProperty(error, 'code') !== 'not-found' || value.purpose !== 'metadata' && currentOwner().portableMountContract?.mounts.length) throw error; }
         }
         accessRoot ??= '/locations/'+randomUUID();
         if (!inherited && !existing) {

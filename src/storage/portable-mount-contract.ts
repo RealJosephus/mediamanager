@@ -269,7 +269,11 @@ export function assertPortableMountStorageConfiguration(
     throw new TypeError('Storage path configuration requires prefixes, mounts and bindings arrays');
   }
   const configured = configuredContract(prefixes);
-  const remaining = [...contract.mounts];
+  // An empty transfer contract means no paths were remapped. Its local
+  // roots remain editable. Validate backing mounts and item bindings against
+  // the current roots without turning them into imported identities.
+  const roots = contract.mounts.length ? contract.mounts : configured.mounts;
+  const remaining = [...roots];
   for (const prefix of configured.mounts) {
     const match = remaining.findIndex(mount => sameRuntimeMapping(prefix, mount));
     if (match < 0) throw new Error('Storage identity prefixes differ from the persisted portable VFS mount contract');
@@ -283,14 +287,14 @@ export function assertPortableMountStorageConfiguration(
     try { return normalizePath(mount?.path); }
     catch (cause) { throw new TypeError(`Storage mount ${index} has an invalid VFS path`, { cause }); }
   });
-  for (const mount of contract.mounts) if (!runtimeMounts.some(root => isWithin(mount.accessRoot, root))) {
+  for (const mount of roots) if (!runtimeMounts.some(root => isWithin(mount.accessRoot, root))) {
     throw new Error(`Portable mount ${mount.mountId} is not backed by a configured VFS mount`);
   }
   for (const [index, binding] of bindings.entries()) {
     let accessPath;
     try { accessPath = normalizePath(binding?.accessPath); }
     catch (cause) { throw new TypeError(`Storage binding ${index} has an invalid VFS path`, { cause }); }
-    if (!contract.mounts.some(mount => isWithin(accessPath, mount.accessRoot))) {
+    if (!roots.some(mount => isWithin(accessPath, mount.accessRoot))) {
       throw new Error(`Storage binding ${index} is outside the persisted portable VFS mount contract`);
     }
   }

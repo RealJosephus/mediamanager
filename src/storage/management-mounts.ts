@@ -70,7 +70,7 @@ function addMount(owner: StorageInspection, next: StorageConfiguration, input: R
     next.mounts.push({ ...mount, path: inherited, returnAccess });
     return;
   }
-  if (owner.portableMountContract && purpose === 'library' && style !== 'uri') {
+  if (owner.portableMountContract?.mounts.length && purpose === 'library' && style !== 'uri') {
     throw new TypeError('Use a path within an imported media root.');
   }
   const accessRoot = '/locations/' + randomUUID();

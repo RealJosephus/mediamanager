@@ -171,6 +171,7 @@ test('runtime storage mappings must exactly match and be backed by the persisted
   };
   assert.deepEqual(assertPortableMountStorageConfiguration(windowsContract(), configuration),
     canonicalPortableMountContract(windowsContract()));
+  assert.deepEqual(assertPortableMountStorageConfiguration({ mounts: [] }, configuration), { mounts: [] });
 
   const drifted = structuredClone(configuration);
   drifted.prefixes[0].identityRoot = 'Y:\\Media';
@@ -180,8 +181,10 @@ test('runtime storage mappings must exactly match and be backed by the persisted
   unbacked.mounts[0].path = '/other';
   assert.throws(() => assertPortableMountStorageConfiguration(windowsContract(), unbacked),
     /not backed by a configured VFS mount/u);
+  assert.throws(() => assertPortableMountStorageConfiguration({ mounts: [] }, unbacked), /not backed/u);
   const escapedBinding = structuredClone(configuration);
   escapedBinding.bindings[0].accessPath = '/other/One.mkv';
   assert.throws(() => assertPortableMountStorageConfiguration(windowsContract(), escapedBinding),
     /outside the persisted/u);
+  assert.throws(() => assertPortableMountStorageConfiguration({ mounts: [] }, escapedBinding), /outside/u);
 });

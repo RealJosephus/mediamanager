@@ -37,6 +37,34 @@ test('storage list editors accept hosts or origins according to the provider dec
   for (const editor of ['media-folders', 'unknown']) assert.throws(() => instanceSettings(declared(editor, [])), TypeError);
 });
 
+test('a fresh production contract accepts a first read-only media root and reopens it without locking it', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'first-root-'));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const filename = path.join(root, 'storage.json'), media = path.join(root, 'media');
+  await mkdir(media);
+  await writeFile(path.join(media, 'movie.nfo'), 'untouched');
+  const options = { portableMountContract: { mounts: [] } };
+  const first = await openStorageFixture(t, filename, options);
+  const initial = first.management();
+  assert.equal(initial.libraryRoots, null);
+  const connection = await first.manage({ action: 'create-instance', revision: initial.revision, id: 'Films',
+    type: 'local', values: { root: media, writable: false }, permissions: [], secrets: {} });
+  const mounted = await first.manage({ action: 'create-mount', revision: connection.revision, instanceId: 'Films',
+    identityRoot: '/archive', style: 'posix', purpose: 'library', returnAccess: 'Keep the archive mounted.',
+    root: '/', caseSensitive: true, writes: [] });
+  const mount = mounted.mounts.find(row => row.identityRoot === '/archive')!;
+  assert.equal(mount.removable, true);
+  assert.equal(mount.pinned, false);
+  assert.deepEqual(mount.writes, []);
+  await first.close();
+  const reopened = await openStorageFixture(t, filename, options);
+  assert.deepEqual(reopened.portableMountContract, { mounts: [] });
+  assert.equal(String(await reopened.mediaFileSystem.readFile('/archive/movie.nfo')), 'untouched');
+  const removed = await reopened.manage({ action: 'remove-mount', revision: reopened.management().revision, path: mount.path });
+  assert.equal(removed.mounts.some(row => row.identityRoot === '/archive'), false);
+  assert.equal(await readFile(path.join(media, 'movie.nfo'), 'utf8'), 'untouched');
+});
+
 test('reviewed mount changes preserve data, protect application paths, and reset delivery rules only on a source change', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'storage-management-'));
   t.after(() => rm(root, { force: true, recursive: true }));

@@ -30,7 +30,8 @@ export function managementView(owner: StorageInspection, extensions: Extensions)
     return { ...base, editable: false, values: {}, permissions: [], assigned: [] };
   });
   const mounts = definition.mounts.map(mount => mountView(owner, mount));
-  const libraryRoots = owner.portableMountContract?.mounts.map(mount => mount.identityRoot) ?? null;
+  const roots = owner.portableMountContract?.mounts;
+  const libraryRoots = roots?.length ? roots.map(mount => mount.identityRoot) : null;
   return structuredClone({ revision, types, instances, mounts, libraryRoots, streamProxy: owner.proxy.status });
 }
 
