@@ -36,7 +36,7 @@ function hash(input: unknown) {
 }
 const overlap = (a: string, b: string) => inside(a, b) || inside(b, a);
 
-export async function migrateInstance(argv: readonly string[], environment = process.env) {
+export async function migrateInstance(argv: readonly string[], environment = process.env, reviewed = new Map<string, string>()) {
   const args = parseNamedOptions(argv, { optional: ['--jellyfin', '--return', '--config', '--cache', '--log',
     '--metadata-root', '--metadata', '--mode', '--schema', '--postgres-url-env', '--output', '--stopped',
     '--mount-contract', '--paths', '--rclone-mounts', '--expect-server-id'] });
@@ -56,7 +56,7 @@ export async function migrateInstance(argv: readonly string[], environment = pro
     throw new Error('The server identity changed. Review the installation again.');
   const storageArgs = ['--paths', '--rclone-mounts'].flatMap(k => args[k] ? [k, args[k]] : []);
   const storage = await planStorage([...(returning ? ['--instance', source, ...pg] : ['--jellyfin-data', paths.data]),
-    ...storageArgs], environment);
+    ...storageArgs], environment, reviewed);
   const bundle = args['--output'] && path.resolve(args['--output']);
   if (bundle) {
     if (!path.isAbsolute(args['--output']!) || process.platform === 'win32' && bundle.startsWith('\\\\'))

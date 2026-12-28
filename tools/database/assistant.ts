@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { directory } from '../../src/migration/emby/files.js';
 import { isCliEntry } from '../cli-entry.ts';
 import { collectConnectionSecrets, parseNamedOptions, readExplicitPostgresUrl, redactMessage } from './cli-common.ts';
-import { describePlan, executeAssistant, planAssistant, ReviewError } from './assistant-plan.ts';
+import { describePlan, executeAssistant, planAssistant, ReviewError, reviewFolders } from './assistant-plan.ts';
 import type { Input, Job } from './assistant-plan.ts';
 
 const usage = `
@@ -97,6 +97,15 @@ export async function startAssistant(argv: readonly string[], environment = proc
       if (input.action === 'status') return reply(200, { proof, workspace,
         schema: environment.MEDIAMANAGER_POSTGRES_SCHEMA || 'media', ...job ?? { state: 'idle' } });
       if (job || reviewing) return reply(409, { problem: 'active' });
+      if (input.action === 'folders') {
+        if (!pending || pending.id !== input.id || pending.expires <= Date.now()) return reply(409, { problem: 'changed' });
+        reviewing = true;
+        try {
+          const next = await reviewFolders(args, pending.input, pending.plan, input.paths, environment);
+          pending = { id: randomUUID(), ...next, expires: Date.now() + 15 * 60_000 };
+          return reply(200, { id: pending.id, plan: describePlan(next.plan) });
+        } finally { reviewing = false; }
+      }
       if (input.action === 'review') {
         pending = undefined;
         reviewing = true;

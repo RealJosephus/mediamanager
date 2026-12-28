@@ -29,6 +29,11 @@ test('paired assistant binds the client origin and refuses replay or drift after
   await createInstanceSeed(root, randomUUID().replaceAll('-', ''));
   await writeInitialSettings(root, 8096, false);
   const environment = { MEDIAMANAGER_POSTGRES: 'postgresql://unused.invalid/unused' };
+  const lib = path.join(root, 'data/root/default/Archive'), mounted = path.join(workspace, 'cloud');
+  await mkdir(lib, { recursive: true });
+  await mkdir(mounted);
+  await writeFile(path.join(lib, 'original.mblink'), path.join(workspace, 'offline'));
+  await writeFile(path.join(mounted, 'film.mkv'), 'movie');
   await assert.rejects(startAssistant(['--client-origin', 'http://example.org'], environment, 0), /HTTPS/);
   const { server, code } = await startAssistant(['--workspace', workspace, '--jellyfin', root,
     '--client-origin', origin], environment, 0);
@@ -56,7 +61,15 @@ test('paired assistant binds the client origin and refuses replay or drift after
   assert.ok(id);
   assert.equal(plan.source, path.join(root, 'data'));
   assert.equal(plan.command, undefined);
-  const submit = { action: 'execute', id, stopped: true };
+  assert.equal(plan.storage.folders[0].status, 'missing');
+  assert.equal((await request({ action: 'folders', id, paths: ['relative'] })).status, 400);
+  const remap = await (await request({ action: 'folders', id, paths: [mounted] })).json();
+  assert.notEqual(remap.id, id);
+  assert.equal(remap.plan.storage.folders[0].root, mounted);
+  assert.equal(remap.plan.storage.folders[0].returnAction, 'restore-original-path');
+  assert.equal(remap.plan.storage.ready, true);
+  assert.equal((await request({ action: 'execute', id, stopped: true, confirm: true })).status, 409);
+  const submit = { action: 'execute', id: remap.id, stopped: true };
   assert.equal((await request(submit)).status, 400);
   const file = path.join(root, 'config/system.xml');
   await writeFile(file, (await readFile(file, 'utf8')).replace('MediaManager', 'Changed'));

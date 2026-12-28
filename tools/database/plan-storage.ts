@@ -23,7 +23,7 @@ An empty directory or a whole drive requires an explicit path mapping.
 No server, remote, mount or existing file is changed.
 `;
 
-export async function planStorage(argv: readonly string[], environment = process.env) {
+export async function planStorage(argv: readonly string[], environment = process.env, reviewed = new Map<string, string>()) {
   const args = parseNamedOptions(argv, { optional: ['--instance', '--schema', '--postgres-url-env', '--jellyfin-data',
     '--emby', '--paths', '--rclone-mounts', '--output'] });
   const instance = args['--instance'], jellyfin = args['--jellyfin-data'], emby = args['--emby'];
@@ -42,7 +42,8 @@ export async function planStorage(argv: readonly string[], environment = process
   } else contract = emby ? await embyLibraryMounts(root) : { mounts: [] };
   const paths = args['--paths'] && await readStableJsonFile(args['--paths'], 'media folders', localFolders);
   const mounts = args['--rclone-mounts'] && await readStableJsonFile(args['--rclone-mounts'], 'rclone mount list', rcloneMountPoints);
-  const { definition, ...review } = await planLocalMedia(programData, contract, paths ? paths.value : undefined, mounts ? mounts.value : undefined);
+  const overrides = new Map([...(paths ? paths.value : []), ...reviewed]);
+  const { definition, ...review } = await planLocalMedia(programData, contract, overrides, mounts ? mounts.value : undefined);
   const output = args['--output'];
   if (output && !path.isAbsolute(output)) throw new Error('Use an absolute storage configuration filename.');
   if (output && review.ready && review.folders.length) {

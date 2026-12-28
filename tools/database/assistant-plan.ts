@@ -3,6 +3,7 @@ import { lstat, mkdtemp, rm, statfs, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { readServerIdentity } from '../../src/core/server-identity.js';
+import { localFolders } from '../../src/migration/library-storage-plan.js';
 import { exchangeMetadataRoot } from '../../src/migration/emby/assets.js';
 import { directory, exists, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
 import { readExplicitPostgresSchema, readExplicitPostgresUrl } from './cli-common.ts';
@@ -39,6 +40,17 @@ async function identity(filename: string) {
   return [state.dev, state.ino, state.mtimeNs, state.ctimeNs, state.size].join('/');
 }
 type Accounts = { id: string; name: string }[];
+
+// Never turn a remotely supplied network share into a login attempt.
+// The operator may explicitly approve such roots in a host-side paths file.
+function mappings(input: Input) {
+  if (!input.paths) return new Map<string, string>();
+  const pairs = localFolders(input.paths);
+  for (const root of pairs.values()) {
+    if (root.startsWith('\\\\') || root === path.parse(root).root || /[\0\r\n]/u.test(root)) reject('source');
+  }
+  return pairs;
+}
 
 export async function planAssistant(args: AssistantOptions, input: Input, env: NodeJS.ProcessEnv) {
   const direction = field(input.direction);
@@ -85,7 +97,7 @@ export async function planAssistant(args: AssistantOptions, input: Input, env: N
     const command = [...(inbound ? ['--jellyfin', source, '--mode', input.compact === true ? 'compact' : 'copy',
       ...flags(['--config', '--cache', '--log', '--metadata-root', '--mount-contract'])] : ['--return', source]),
       ...pg, '--metadata', metadata, ...storageFlags, '--output', output];
-    const review = await migrateInstance(command, env);
+    const review = await migrateInstance(command, env, mappings(input));
     const files = [await identity(path.join(review.paths.config, 'system.xml')),
       await identity(path.join(review.paths.config, 'network.xml'))];
     if (inbound) files.push(await identity(path.join(review.paths.data, 'data/jellyfin.db')));
@@ -104,7 +116,12 @@ export async function planAssistant(args: AssistantOptions, input: Input, env: N
   }
   const metadata = await exchangeMetadataRoot(source, inbound ? 'emby' : 'jellyfin', args['--metadata-root']);
   if (inside(metadata, output) || inside(output, metadata)) reject('overlap');
-  const storage = await planStorage([...(inbound ? ['--emby', source] : ['--instance', source, ...pg]), ...storageFlags], env);
+  const storage = await planStorage([...(inbound ? ['--emby', source] : ['--instance', source, ...pg]), ...storageFlags], env, mappings(input));
+  for (const folder of storage.folders) {
+    if ((folder.status === 'readable' || folder.status === 'empty') &&
+      [source, metadata, output, ...template ? [template] : []].some(root => inside(folder.root, root) || inside(root, folder.root)))
+      reject('overlap');
+  }
   const files = embyRoot ? await Promise.all(['library.db', 'users.db'].map(f => identity(path.join(embyRoot, 'data', f)))) : [];
   const serverId = inbound ? String(details!.identity) : await readServerIdentity(path.join(source, 'data/data'));
   const command = ['--source', source, '--output', output, ...pg, ...flags(['--metadata-root', '--asset-roots']),
@@ -115,7 +132,26 @@ export async function planAssistant(args: AssistantOptions, input: Input, env: N
 
 type Plan = Awaited<ReturnType<typeof planAssistant>>;
 export function describePlan({ command: _command, files: _files, ...publicPlan }: Plan) {
-  return publicPlan;
+  const storage = publicPlan.storage;
+  return { ...publicPlan, storage: storage && { folders: storage.folders, ready: storage.ready,
+    unsupported: storage.unsupported } };
+}
+
+export async function reviewFolders(args: AssistantOptions, source: Input, saved: Plan, raw: unknown, env: NodeJS.ProcessEnv) {
+  const rows = saved.storage?.folders;
+  if (!rows || !Array.isArray(raw) || !saved.direction.startsWith('from-') || raw.length !== rows.length) reject('request');
+  const changed: [string, string][] = [];
+  for (const [index, row] of rows.entries()) {
+    const value = field(raw[index]);
+    if (value !== raw[index]) reject('source');
+    if (!value || value === row.root) continue;
+    changed.push([row.identityRoot, value]);
+  }
+  const input = { ...source, paths: Object.fromEntries([...mappings(source), ...changed]) };
+  const plan = await planAssistant(args, input, env);
+  if (plan.serverId !== saved.serverId || plan.source !== saved.source || generation(plan.files) !== generation(saved.files))
+    reject('changed');
+  return { input, plan };
 }
 
 export async function executeAssistant(args: AssistantOptions, original: Input, saved: Plan, input: Input, env: NodeJS.ProcessEnv) {
@@ -130,7 +166,7 @@ export async function executeAssistant(args: AssistantOptions, original: Input, 
   }
   let receipt;
   if (direction.endsWith('jellyfin')) {
-    const result = await migrateInstance(command, env);
+    const result = await migrateInstance(command, env, mappings(original));
     if (result.reviewOnly || !result.verified) reject('verify');
     receipt = { output: result.instancePath, serverId: result.serverId, schema: result.schema,
       tables: result.tables.length, verified: result.verified, arguments: result.jellyfinArguments };
@@ -170,9 +206,10 @@ export async function executeAssistant(args: AssistantOptions, original: Input, 
     try {
       const storage = await planStorage(['--instance', receipt.output, '--schema', plan.schema, '--postgres-url-env', pgVariable,
         ...['--paths', '--rclone-mounts'].flatMap(k => args[k] ? [k, args[k]] : []),
-        '--output', plan.output + '.storage.json'], env);
+        '--output', plan.output + '.storage.json'], env, mappings(original));
       return { ...receipt, storage: storage.output, ready: storage.ready && !!storage.output };
     } catch { return { ...receipt, ready: false }; }
   }
-  return { ...receipt, ready: plan.storage?.ready === true };
+  return { ...receipt, ready: plan.storage?.ready === true &&
+    !plan.storage.folders.some(folder => folder.returnAction === 'restore-original-path') };
 }
