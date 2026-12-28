@@ -14,6 +14,7 @@ import { changedRows } from './reconcile.js';
 import { activeSystemRoots, alignIdentities, translatedKey, translatedRows } from './identities.js';
 import type { IdentityMap } from './identity-map.js';
 import { writeJellyfin } from './write-jellyfin.js';
+import { exportedSubtitlePolicy } from './subtitle-policy.js';
 import { writeEmby } from './write-emby.js';
 import { openPublication } from './publication.js';
 import type { ExchangeDirection, PreparedPublication, PublicationInputHash } from './publication.js';
@@ -512,9 +513,14 @@ export async function exchange({
           if (targetView.endpoint === 'emby') {
             await writeEmby(targetDb, writes, targetView, aligned, report, target, {
               retainRowBaseline, retainFieldBaseline, store,
+              subtitleGrants(id) {
+                const original = users.get(id)?.Id;
+                return typeof original === 'string' ? exportedSubtitlePolicy(sourceDb, original) : undefined;
+              },
             });
           } else {
             createdAdminId = await writeJellyfin(targetDb, writes, targetView, aligned, report, {
+              embyRoot: captured,
               adminUser,
               adminPassword,
               creditsEnd,

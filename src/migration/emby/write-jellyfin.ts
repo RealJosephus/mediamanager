@@ -16,6 +16,8 @@ import { itemTopParentId } from '../../library/item-save-tuple.js';
 import { tableDefinition, quoteIdentifier as q } from '../../database/model.js';
 import { searchHistoryClient, searchHistoryKey } from '../../sessions/search-history.js';
 import { failureProperty } from '../../core/operation-failure.js';
+import { subtitlePermissionKinds } from '../../users/subtitle-permissions.js';
+import { ambiguousPolicyDirectories, importedSubtitlePolicy } from './subtitle-policy.js';
 import {
   itemTypes,
   musicArtistType,
@@ -45,7 +47,7 @@ import type { ExchangeChange, ExchangeReport, ExchangeRows, NamedRelation, Nativ
 type WriterDatabase = Pick<DatabaseSync, 'prepare' | 'exec'>;
 type JellyfinCatalog = ReturnType<typeof jellyfinCatalog>;
 export type EmbySource = Pick<ReturnType<typeof embyCatalog>, 'users'> & { rows: ExchangeRows };
-type WriteOptions = { store?: CatalogStore; adminUser?: string; adminPassword?: string; creditsEnd?: 'preserve' | 'runtime';
+type WriteOptions = { store?: CatalogStore; embyRoot?: string; adminUser?: string; adminPassword?: string; creditsEnd?: 'preserve' | 'runtime';
   skipperTarget?: AttachedSkipperLayout; previousSource?: ExchangeRows; previousTarget?: ExchangeRows;
   retainRowBaseline?: RetainRowBaseline | null; retainFieldBaseline?: RetainFieldBaseline };
 type ResolveItemId = (id: string) => string;
@@ -408,11 +410,12 @@ function refreshSeriesKeys(db: WriterDatabase, targetRows: ExchangeRows, sourceR
   }
 }
 export async function writeJellyfin(database: WriterDatabase, changes: Iterable<ExchangeChange>, catalog: JellyfinCatalog, source: EmbySource,
-  report: ExchangeReport, { adminUser, adminPassword, creditsEnd, skipperTarget, previousSource, previousTarget,
+  report: ExchangeReport, { embyRoot, adminUser, adminPassword, creditsEnd, skipperTarget, previousSource, previousTarget,
     retainRowBaseline, retainFieldBaseline, store }: WriteOptions = {}): Promise<string | null> {
   const db = withWriteStatements(database);
   const storedItemId: ResolveItemId = id => sqliteText(catalog.storedItemIds?.get(id) ?? id);
   const storedUserId = (id: string) => catalog.users.get(id)?.Id ?? id;
+  let ambiguousPolicies: ReadonlySet<string> | undefined;
   let adminId: string | undefined, createdAdminId: string | null = null;
   if (adminUser != null) {
     let matches = 0;
@@ -478,8 +481,16 @@ export async function writeJellyfin(database: WriterDatabase, changes: Iterable<
           const permission = admin
             ? name === 'IsAdministrator' || name === 'EnableMediaPlayback' || name === 'EnableAllFolders'
             : name === 'IsDisabled' ||
-              (failureProperty(failureProperty(original, 'Policy'), name) === true && !['IsAdministrator', 'EnableAllFolders'].includes(name));
+              (failureProperty(failureProperty(original, 'Policy'), name) === true &&
+                !['IsAdministrator', 'EnableAllFolders', 'EnableSubtitleManagement'].includes(name));
           insert(db, 'Permissions', { UserId: id, Kind: i, Value: permission ? 1 : 0, RowVersion: 0 });
+        }
+        if (!admin && account) {
+          ambiguousPolicies ??= ambiguousPolicyDirectories(source.users.values());
+          const grants = await importedSubtitlePolicy(embyRoot, original, account.guid, id, report, ambiguousPolicies);
+          for (const action of ['download', 'remove'] as const) {
+            if (grants[action]) insert(db, 'Permissions', { UserId: id, Kind: subtitlePermissionKinds[action], Value: 1, RowVersion: 0 });
+          }
         }
         if (!admin)
           report(

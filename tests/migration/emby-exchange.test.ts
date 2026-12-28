@@ -29,6 +29,7 @@ import { translatedRows } from '../../src/migration/emby/identities.js';
 import { changesBetween } from '../../src/migration/emby/reconcile.js';
 import { exchange } from '../../src/migration/emby/exchange.js';
 import { permissionNames } from '../../src/users/native.js';
+import { exportedSubtitlePolicy } from '../../src/migration/emby/subtitle-policy.js';
 import { authenticatePassword } from '../../src/core/password.js';
 import { projectStream } from '../../src/library/media-streams.js';
 import { collectAssets, projectAssetRows } from '../../src/migration/emby/assets.js';
@@ -220,6 +221,55 @@ test('resumed administrator imports verify the account identity and original pas
   await exchange(args);
   const user = withCatalog(output, 'jellyfin', db => db.prepare('SELECT Username,Password FROM Users').get());
   await authenticatePassword('Alice', adminPassword, user);
+});
+
+test('new accounts carry explicit Emby subtitle grants without acquiring native upload or administration', async t => {
+  const fixture = await exchangeFixture(t);
+  const put = fixture.emby.prepare('INSERT INTO accounts.LocalUsersv2 VALUES(?,?,?)');
+  const full = { EnableSubtitleDownloading: true, EnableSubtitleManagement: true };
+  const alias = exchangeId(7).replaceAll('-', '');
+  for (const [i, Name] of ['Owner', 'Modern', 'Legacy', 'Duplicates', 'Inline', 'FormerAdmin', 'Shared', alias].entries()) {
+    put.run(i + 1, toBlob(exchangeId(i + 1)), JSON.stringify({ Name, UsesIdForConfigurationPath: Name === 'Modern' || Name === 'Shared',
+      Policy: { ...full, IsAdministrator: Name === 'FormerAdmin' } }));
+  }
+  const source = await stoppedEmby(fixture);
+  const download = '<EnableSubtitleDownloading>true</EnableSubtitleDownloading>';
+  const remove = '<EnableSubtitleManagement>true</EnableSubtitleManagement>';
+  for (const [name, xml] of [[exchangeId(2).replaceAll('-', ''), download], ['Legacy', remove], ['Duplicates', download + download], [alias, remove]] as const) {
+    const user = path.join(source, 'config', 'users', name);
+    await fs.mkdir(user, { recursive: true });
+    await fs.writeFile(path.join(user, 'policy.xml'), '<UserPolicy>' + xml + '</UserPolicy>');
+  }
+  const output = path.join(fixture.directory, 'manager');
+  await exchange({ direction: 'import', source, output, adminUser: 'Owner', adminPassword: 'new test password' });
+  const grants = withCatalog(output, 'jellyfin', db => {
+    const accounts = db.prepare('SELECT Id, Username FROM Users ORDER BY Username').all();
+    const permission = db.prepare('SELECT Value FROM Permissions WHERE UserId=? AND Kind=?');
+    const saved = new Map<string, ReturnType<typeof exportedSubtitlePolicy>>();
+    for (const user of accounts) {
+      const read = (key: typeof permissionNames[number]) => permission.get(user.Id, permissionNames.indexOf(key))?.Value;
+      assert.equal(read('EnableSubtitleManagement'), 0);
+      assert.equal(read('IsAdministrator'), Number(user.Username === 'Owner'));
+      assert.equal(read('IsDisabled'), Number(user.Username !== 'Owner'));
+      saved.set(String(user.Username), exportedSubtitlePolicy(db, String(user.Id)));
+    }
+    return saved;
+  });
+  assert.deepEqual(grants.get('Modern'), { download: true, remove: false });
+  assert.deepEqual(grants.get('Legacy'), { download: false, remove: true });
+  assert.deepEqual(grants.get('Inline'), { download: true, remove: true });
+  for (const name of ['Owner', 'FormerAdmin', 'Duplicates', 'Shared', alias]) assert.deepEqual(grants.get(name), { download: false, remove: false });
+
+  const target = await exchangeFixture(t);
+  const rows = new Map<string, ExchangeRow>([['user/' + exchangeId(9), { Username: 'Reissued' }]]);
+  const changes = [...rows].map(([key, value]) => ({ key, value, fields: ['Username'] }));
+  await writeEmby(target.emby, changes, target.readEmby(), { rows }, target.report, target.directory, {
+    subtitleGrants: () => grants.get('Legacy'),
+  });
+  const user = path.join(target.directory, 'config', 'users', exchangeId(9).replaceAll('-', ''), 'policy.xml');
+  const xml = await fs.readFile(user, 'utf8');
+  assert.ok(xml.includes('<IsDisabled>true</IsDisabled>') && xml.includes('<IsAdministrator>false</IsAdministrator>'));
+  assert.ok(xml.includes(remove) && xml.includes('<EnableSubtitleDownloading>false</EnableSubtitleDownloading>'));
 });
 
 test('first import selects one administrator by normalized login and publishes no instance for invalid choices', async t => {

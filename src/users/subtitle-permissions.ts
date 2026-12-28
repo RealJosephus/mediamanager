@@ -4,10 +4,11 @@ import type { UserPolicy } from './native.js';
 // Keep the native nonnegative PermissionKind space and upload permission
 // intact. Only the Emby routes interpret these server-owned rows. They
 // travel with the account through the same database exchange as its ACL.
-const kinds = { download: -0x4d4d5301, remove: -0x4d4d5302 } as const;
+export const subtitlePermissionKinds = Object.freeze({ download: -0x4d4d5301, remove: -0x4d4d5302 });
+const kinds = subtitlePermissionKinds;
 export type SubtitlePermissions = Record<keyof typeof kinds, boolean>;
 
-export function subtitlePermissions(rows: readonly PermissionRow[]): SubtitlePermissions {
+export function subtitlePermissions(rows: readonly Pick<PermissionRow, 'Kind' | 'Value'>[]): SubtitlePermissions {
   const granted = (kind: number) => {
     const matches = rows.filter(row => row.Kind === kind);
     return matches.length === 1 && matches[0]!.Value === true;

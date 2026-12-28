@@ -8,6 +8,8 @@ import { failureProperty } from '../../core/operation-failure.js';
 import { searchHistoryKey } from '../../sessions/search-history.js';
 import { int64 } from '../../sessions/user-data.js';
 import { exists } from './files.js';
+import { configName } from './subtitle-policy.js';
+import type { SubtitlePermissions } from '../../users/subtitle-permissions.js';
 import {
   itemTypes,
   scalarFields,
@@ -39,9 +41,8 @@ type EmbyWriterDatabase = Pick<DatabaseSync, 'prepare' | 'exec'>;
 type EmbyInteger = number | bigint;
 type EmbyCatalog = ReturnType<typeof embyCatalog>;
 type EmbyWriteSource = { rows: ExchangeRows; ambiguous?: ReadonlyMap<string, ReadonlySet<string>> };
-type EmbyWriteOptions = { store?: CatalogStore; retainRowBaseline?: RetainRowBaseline | null; retainFieldBaseline?: RetainFieldBaseline };
-const configName = (name: unknown): name is string => typeof name === 'string' && name.length > 0 && !/[/\\:*?"<>|\u0000-\u001f]/u.test(name) &&
-  !['.', '..'].includes(name) && !/[. ]$/u.test(name);
+type EmbyWriteOptions = { store?: CatalogStore; retainRowBaseline?: RetainRowBaseline | null; retainFieldBaseline?: RetainFieldBaseline;
+  subtitleGrants?(id: string): SubtitlePermissions | undefined };
 const isNamedRelation = (name: string): name is NamedRelation => Object.hasOwn(valueTypes, name);
 const isChange = (value: ExchangeChange | undefined): value is ExchangeChange => value !== undefined;
 function embyInteger(value: unknown): EmbyInteger {
@@ -381,7 +382,7 @@ function relation(db: EmbyWriterDatabase, field: string, id: string, integer: Em
   }
 }
 export async function writeEmby(database: EmbyWriterDatabase, changes: Iterable<ExchangeChange>, catalog: EmbyCatalog,
-  source: EmbyWriteSource, report: ExchangeReport, root: string, { retainRowBaseline, retainFieldBaseline, store }: EmbyWriteOptions = {}) {
+  source: EmbyWriteSource, report: ExchangeReport, root: string, { retainRowBaseline, retainFieldBaseline, store, subtitleGrants }: EmbyWriteOptions = {}) {
   const db = withWriteStatements(database);
   const ids = catalogMap<string, EmbyInteger>(store), userIds = catalogMap<string, EmbyInteger>(store);
   for (const [id, row] of catalog.items) ids.set(id, embyInteger(row.Id));
@@ -448,10 +449,14 @@ export async function writeEmby(database: EmbyWriterDatabase, changes: Iterable<
           UsesIdForConfigurationPath: true,
         };
         const userDir = path.join(root, 'config', 'users', id.replaceAll('-', '').toLowerCase());
+        const grants = subtitleGrants?.(id);
         await mkdir(userDir, { recursive: true, mode: 0o700 });
         await writeFile(
           path.join(userDir, 'policy.xml'),
-          '<UserPolicy><IsAdministrator>false</IsAdministrator><IsDisabled>true</IsDisabled><EnableAllFolders>false</EnableAllFolders><EnableMediaPlayback>false</EnableMediaPlayback><EnableRemoteAccess>false</EnableRemoteAccess></UserPolicy>',
+          '<UserPolicy><IsAdministrator>false</IsAdministrator><IsDisabled>true</IsDisabled><EnableAllFolders>false</EnableAllFolders>' +
+          '<EnableMediaPlayback>false</EnableMediaPlayback><EnableRemoteAccess>false</EnableRemoteAccess>' +
+          '<EnableSubtitleDownloading>' + !!grants?.download + '</EnableSubtitleDownloading>' +
+          '<EnableSubtitleManagement>' + !!grants?.remove + '</EnableSubtitleManagement></UserPolicy>',
           { mode: 0o600, flag: 'wx' },
         );
         const r = insert(
