@@ -255,7 +255,7 @@ test('a transferable local administrator keeps the Emby login across an interrup
   const put = fixture.emby.prepare('INSERT INTO accounts.LocalUsersv2 VALUES(?,?,?)');
   const password = 'Original 本地 🎬', Password = createHash('sha1').update(password).digest('hex');
   for (const [i, policy] of [
-    {}, { IsDisabled: true }, { IsAdministrator: false }, { LockedOutDate: 123 },
+    { EnableRemoteAccess: true, EnablePublicSharing: false }, { IsDisabled: true }, { IsAdministrator: false }, { LockedOutDate: 123 },
     { AuthenticationProviderId: 'external' }, { EnableAllDevices: false }, { AccessSchedules: [{ DayOfWeek: 'Monday', StartHour: 1, EndHour: 2 }] },
   ].entries()) put.run(i + 1, toBlob(exchangeId(i + 1)), JSON.stringify({
     Name: 'Local' + i, Password, Policy: { IsDisabled: false, IsAdministrator: true, ...policy },
@@ -277,6 +277,12 @@ test('a transferable local administrator keeps the Emby login across an interrup
   await assert.rejects(exchange({ ...args, adminPassword: password }), /different inputs/);
   await assert.rejects(exchange({ ...args, adminUser: 'local2' }), /different inputs/);
   await exchange(args);
+  withCatalog(output, 'jellyfin', db => {
+    const granted = db.prepare('SELECT Value FROM Permissions WHERE UserId=(SELECT Id FROM Users WHERE Username=?) AND Kind=?');
+    assert.equal(Number(granted.get('Local0', permissionNames.indexOf('EnableRemoteAccess'))?.Value), 1);
+    assert.equal(Number(granted.get('Local0', permissionNames.indexOf('EnablePublicSharing'))?.Value), 0);
+  });
+  assert.match(await fs.readFile(path.join(output, 'config/network.xml'), 'utf8'), /<EnableRemoteAccess>false<\/EnableRemoteAccess>/);
   const user = withCatalog(output, 'jellyfin', db => db.prepare("SELECT Username,Password FROM Users WHERE Username='Local0'").get());
   assert.ok(user);
   assert.notEqual(user.Password, Password);

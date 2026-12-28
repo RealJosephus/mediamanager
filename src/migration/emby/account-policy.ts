@@ -179,29 +179,14 @@ export async function ownerPassword(root: string, account: unknown, guid: unknow
   if (canKeepLogin(policy)) return localPassword(account, policy);
 }
 
-// An explicitly selected owner gets the local playback capabilities of
-// a normal first account. Preserve source opt-outs. Do not copy the full
-// default grant set (it includes sharing, downloading and remote access).
-export async function ownerPermissions(root: string | undefined, account: unknown, guid: unknown, ambiguous: ReadonlySet<string>) {
-  const permissions = new Set<UserPermission>(['IsAdministrator', 'EnableAllFolders']);
-  const policy = await sourcePolicy(root, account, guid, ambiguous);
-  if (excludedOwner(policy)) throw new Error('Choose an active Emby administrator. Assigning a password cannot change the account role or unlock it.');
-  const defaults = defaultPermissions();
-  for (const name of ['EnableMediaPlayback', 'EnablePlaybackRemuxing', 'EnableAudioPlaybackTranscoding',
-    'EnableVideoPlaybackTranscoding', 'ForceRemoteSourceTranscoding'] as const) {
-    if (policy[name] ?? defaults[name]) permissions.add(name);
-  }
-  if ((policy.IsHidden ?? defaults.IsHidden) || policy.IsHiddenRemotely || policy.IsHiddenFromUnusedDevices)
-    permissions.add('IsHidden');
-  return permissions;
-}
-
 /** Read the stopped source before aliasing its ID or changing its login.
  * The native policy file supersedes the older inline policy. */
 export async function importedAccount(root: string | undefined, account: unknown, guid: unknown, id: string,
-  report: ExchangeReport, ambiguous: ReadonlySet<string>, folder: (value: string) => string, freshServer = false): Promise<AccountAccess> {
+  report: ExchangeReport, ambiguous: ReadonlySet<string>, folder: (value: string) => string,
+  role: 'owner' | 'preserve' | 'member'): Promise<AccountAccess> {
   try {
     const policy = await sourcePolicy(root, account, guid, ambiguous);
+    if (role === 'owner' && excludedOwner(policy)) throw Error('Invalid owner');
     const access = restricted();
     const getNumber = (key: string) => {
       const n = policy[key] ?? 0;
@@ -216,21 +201,26 @@ export async function importedAccount(root: string | undefined, account: unknown
     };
     if (list('ExcludedSubFolders').length || list('RestrictedFeatures').length || policy.AllowTagOrRating)
       throw Error('The access restrictions need individual review');
+    // Choosing which administrator signs in first must not reset that
+    // person's access. A legacy bootstrap with no verified role gets no
+    // implicit sharing, deletion, download or remote permissions.
+    const bootstrap = role === 'owner' && !activeAdministrator(policy);
     for (const name of permissionNames) {
       if (['IsAdministrator', 'IsDisabled', 'IsHidden', 'EnableSubtitleManagement', 'EnableLyricManagement',
         'EnableCollectionManagement'].includes(name)) continue;
-      if (policy[name] === true) access.permissions.add(name);
+      if (!bootstrap && policy[name] === true) access.permissions.add(name);
     }
     if (policy.IsHidden === false && !policy.IsHiddenRemotely && !policy.IsHiddenFromUnusedDevices)
       access.permissions.delete('IsHidden');
-    if (!policy.IsAdministrator) access.subtitles = {
+    if (role !== 'owner' && !policy.IsAdministrator) access.subtitles = {
       download: policy.EnableSubtitleDownloading === true, remove: policy.EnableSubtitleManagement === true,
     };
     const preference = (key: typeof preferenceNames[number], values: string[]) => {
       if (values.length) access.preferences.push({ Kind: preferenceNames.indexOf(key), Value: values.join(',') });
     };
     if (!policy.EnableAllFolders) preference('EnabledFolders', list('EnabledFolders').map(folder));
-    if (!policy.EnableContentDeletion) preference('EnableContentDeletionFromFolders', list('EnableContentDeletionFromFolders').map(folder));
+    if (!bootstrap && !policy.EnableContentDeletion)
+      preference('EnableContentDeletionFromFolders', list('EnableContentDeletionFromFolders').map(folder));
     if (!policy.EnableAllDevices) preference('EnabledDevices', list('EnabledDevices'));
     if (!policy.EnableAllChannels) preference('EnabledChannels', list('EnabledChannels').map(nativeGuid));
     const tags = list('BlockedTags'), include = list('IncludeTags');
@@ -254,17 +244,25 @@ export async function importedAccount(root: string | undefined, account: unknown
       MaxActiveSessions: getNumber('SimultaneousStreamLimit'), RemoteClientBitrateLimit: getNumber('RemoteClientBitrateLimit'),
     };
     if (policy.MaxParentalRating != null) access.settings.MaxParentalRatingScore = getNumber('MaxParentalRating');
-    access.password = await localPassword(account, policy);
-    if (!policy.IsDisabled && !policy.LockedOutDate) {
-      if (access.password && policy.IsDisabled === false && policy.IsAdministrator === false) access.permissions.delete('IsDisabled');
-      else if (freshServer && access.password && canKeepLogin(policy)) {
-        access.permissions.add('IsAdministrator');
-        access.permissions.delete('IsDisabled');
+    if (role !== 'owner') access.password = await localPassword(account, policy);
+    if (role === 'owner' || role === 'preserve' && access.password && canKeepLogin(policy)) {
+      access.permissions.add('IsAdministrator');
+      access.permissions.delete('IsDisabled');
+      const defaults = defaultPermissions();
+      for (const name of ['EnableMediaPlayback', 'EnablePlaybackRemuxing', 'EnableAudioPlaybackTranscoding',
+        'EnableVideoPlaybackTranscoding', 'ForceRemoteSourceTranscoding'] as const) {
+        if (policy[name] ?? defaults[name]) access.permissions.add(name);
       }
+      if (policy.EnableAllFolders === true || policy.EnableAllFolders == null && !list('EnabledFolders').length)
+        access.permissions.add('EnableAllFolders');
+      if (policy.EnableUserPreferenceAccess == null) access.settings.EnableUserPreferenceAccess = 1;
+    } else if (!policy.IsDisabled && !policy.LockedOutDate) {
+      if (access.password && policy.IsDisabled === false && policy.IsAdministrator === false) access.permissions.delete('IsDisabled');
       else report('requires-action', 'user', id, 'login', 'set a local password and review access before enabling this account');
     }
     return access;
   } catch {
+    if (role === 'owner') throw Error('Choose an active Emby administrator with transferable access rules.');
     report('requires-action', 'user', id, 'account policy', 'review the original restrictions before enabling this account');
     return restricted();
   }

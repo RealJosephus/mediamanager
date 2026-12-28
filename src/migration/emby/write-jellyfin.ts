@@ -17,7 +17,7 @@ import { tableDefinition, quoteIdentifier as q } from '../../database/model.js';
 import { searchHistoryClient, searchHistoryKey } from '../../sessions/search-history.js';
 import { failureProperty } from '../../core/operation-failure.js';
 import { subtitlePermissionKinds } from '../../users/subtitle-permissions.js';
-import { administratorOptions, ambiguousPolicyDirectories, importedAccount, ownerPassword, ownerPermissions } from './account-policy.js';
+import { administratorOptions, ambiguousPolicyDirectories, importedAccount, ownerPassword } from './account-policy.js';
 import { importedPreferences } from './account-preferences.js';
 import {
   itemTypes,
@@ -490,9 +490,9 @@ export async function writeJellyfin(database: WriterDatabase, changes: Iterable<
         const original: unknown = account ? JSON.parse(String(account.data)) : {};
         const admin = id === adminId;
         ambiguousPolicies ??= ambiguousPolicyDirectories(source.users.values());
-        const access = admin ? undefined : await importedAccount(embyRoot, original, account?.guid, id, report,
-          ambiguousPolicies, folderId, freshServer === true && !catalog.users.size && !!adminId);
-        const permissions = access?.permissions ?? await ownerPermissions(embyRoot, original, account?.guid, ambiguousPolicies);
+        const role = admin ? 'owner' : freshServer && !catalog.users.size && adminId ? 'preserve' : 'member';
+        const access = await importedAccount(embyRoot, original, account?.guid, id, report, ambiguousPolicies, folderId, role);
+        const { permissions } = access;
         if (expectedAdmins && permissions.has('IsAdministrator')) {
           if (expectedAdmins.get(id) !== value.Username) throw new Error('Administrator identity changed since review.');
           expectedAdmins.delete(id);
@@ -507,23 +507,20 @@ export async function writeJellyfin(database: WriterDatabase, changes: Iterable<
           NormalizedUsername: upperInvariant(value.Username),
           AuthenticationProviderId: AUTHENTICATION_PROVIDER,
           PasswordResetProviderId: PASSWORD_RESET_PROVIDER,
-          Password: admin ? adminHash : access?.password ?? inaccessible,
-          EnableUserPreferenceAccess: 1,
+          Password: admin ? adminHash : access.password ?? inaccessible,
           ...profile.settings,
-          ...access?.settings,
+          ...access.settings,
         });
         if (admin) createdAdminId = id;
         for (const [i, name] of permissionNames.entries()) {
           insert(db, 'Permissions', { UserId: id, Kind: i, Value: permissions.has(name) ? 1 : 0, RowVersion: 0 });
         }
         for (const custom of profile.custom) insert(db, 'CustomItemDisplayPreferences', custom);
-        for (const pref of [...profile.preferences, ...access?.preferences ?? []])
+        for (const pref of [...profile.preferences, ...access.preferences])
           insert(db, 'Preferences', { UserId: id, ...pref, RowVersion: 0 });
-        if (access) {
-          for (const schedule of access.schedules) insert(db, 'AccessSchedules', { UserId: id, ...schedule });
-          for (const action of ['download', 'remove'] as const) {
-            if (access.subtitles[action]) insert(db, 'Permissions', { UserId: id, Kind: subtitlePermissionKinds[action], Value: 1, RowVersion: 0 });
-          }
+        for (const schedule of access.schedules) insert(db, 'AccessSchedules', { UserId: id, ...schedule });
+        for (const action of ['download', 'remove'] as const) {
+          if (access.subtitles[action]) insert(db, 'Permissions', { UserId: id, Kind: subtitlePermissionKinds[action], Value: 1, RowVersion: 0 });
         }
       } else if (fields.includes('Username'))
         update(

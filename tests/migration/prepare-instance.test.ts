@@ -224,7 +224,9 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   const users = fixture.emby.prepare('INSERT INTO accounts.LocalUsersv2 VALUES(?,?,?)');
   users.run(1, toBlob(exchangeId(1)), JSON.stringify({ Name: 'Viewer', Password: 'never print credentials' }));
   users.run(2, toBlob(exchangeId(2)), JSON.stringify({ Name: 'Alice', Password: createHash('sha1').update(randomUUID()).digest('hex'),
-    Policy: { IsDisabled: false, IsAdministrator: true, EnableVideoPlaybackTranscoding: false } }));
+    Policy: { IsDisabled: false, IsAdministrator: true, EnableVideoPlaybackTranscoding: false,
+      EnableContentDownloading: true, EnableAllDevices: true, EnableUserPreferenceAccess: false,
+      RemoteClientBitrateLimit: 7000000, SimultaneousStreamLimit: 3, BlockedTags: ['Spoiler'] } }));
   const readerPassword = randomUUID();
   const readerVerifier = await createPasswordHash(readerPassword);
   users.run(3, toBlob(exchangeId(3)), JSON.stringify({ Name: 'Reader', Password: readerVerifier, UsesIdForConfigurationPath: true,
@@ -384,6 +386,12 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
     assert.equal(User.Policy.EnableAudioPlaybackTranscoding, true);
     assert.equal(User.Policy.EnableVideoPlaybackTranscoding, false);
     assert.equal(User.Policy.EnablePlaybackRemuxing, true);
+    assert.equal(User.Policy.EnableContentDownloading, true);
+    assert.equal(User.Policy.EnableAllDevices, true);
+    assert.equal(User.Policy.EnableUserPreferenceAccess, false);
+    assert.equal(User.Policy.RemoteClientBitrateLimit, 7000000);
+    assert.equal(User.Policy.MaxActiveSessions, 3);
+    assert.deepEqual(User.Policy.BlockedTags, ['Spoiler']);
     assert.equal(User.Policy.EnableContentDeletion, false);
     assert.equal(User.Policy.EnableRemoteAccess, false);
     assert.equal(User.Configuration.PlayDefaultAudioTrack, true);
