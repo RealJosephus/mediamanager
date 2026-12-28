@@ -18,7 +18,7 @@ test('hosted Emby Web saves accessible captions and selects an SDH track after a
       // the movie, and the default audio is deliberately the last choice.
       const saved = await server.administratorRequest('/emby/Users/' + server.userId + '/Configuration/Partial', {
         method: 'POST', body: { AudioLanguagePreference: order, SubtitleLanguagePreference: order,
-          PlayDefaultAudioTrack: false, RememberSubtitleSelections: true, ShowSubtitlesOnSkipBack: false, SubtitleMode: 'Default' },
+          PlayDefaultAudioTrack: false, RememberSubtitleSelections: true, ShowSubtitlesOnSkipBack: true, SubtitleMode: 'Default' },
       });
       assert.equal(saved.status, 204);
     });
@@ -30,7 +30,8 @@ test('hosted Emby Web saves accessible captions and selects an SDH track after a
   };
   const visible = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
   const mode = page.locator('.selectSubtitlePlaybackMode:visible');
-  const skip = page.locator('.chkShowSubtitlesOnSkipBack:visible');
+  const skip = page.locator('.chkShowSubtitlesOnSkipBack');
+  const remember = page.locator('.chkRememberSubtitles:visible');
   const preference = () => reply(account + '/Configuration/Partial', 'POST');
   inspectOnFailure(async () => {
     t.diagnostic(JSON.stringify({ screen: new URL(page.url()).hash.split('?')[0],
@@ -53,21 +54,27 @@ test('hosted Emby Web saves accessible captions and selects an SDH track after a
   await page.locator('.chkRememberSubtitles:visible:checked').waitFor();
   await mode.waitFor();
   assert.equal(await mode.inputValue(), 'Default');
-  assert.equal(await skip.isChecked(), false);
+  // The hosted application hides skip-back editing on our 4.9.5.0
+  // compatibility profile. An existing setting must survive edits to
+  // visible preferences and still affect playback on capable clients.
+  assert.equal((await read('/emby/System/Info/Public')).Version, '4.9.5.0');
+  assert.equal(await skip.locator('xpath=ancestor::*[@data-minserverversion]').getAttribute('data-minserverversion'), '4.11.0.5');
+  assert.equal(await skip.isVisible(), false);
   const languages = () => page.locator('.selectSubtitleLanguage').evaluate(element =>
     (element as HTMLSelectElement & { values: string[] }).values);
   assert.deepEqual(await languages(), order.split(','));
-  progress.phase = 'enable skip-back captions';
-  const [toggle] = await Promise.all([preference(), skip.locator('..').click()]);
+  progress.phase = 'change the visible track memory setting';
+  const [toggle] = await Promise.all([preference(), remember.locator('..').click()]);
   assert.equal(toggle.status(), 204);
-  assert.equal(toggle.request().postDataJSON().ShowSubtitlesOnSkipBack, true);
-  assert.equal(await skip.isChecked(), true);
+  assert.equal(toggle.request().postDataJSON().RememberSubtitleSelections, false);
+  assert.equal(await remember.isChecked(), false);
   progress.phase = 'prefer subtitles with sound descriptions';
   const [selection] = await Promise.all([preference(), mode.selectOption('HearingImpaired')]);
   assert.equal(selection.status(), 204);
   assert.equal(selection.request().postDataJSON().SubtitleMode, 'HearingImpaired');
   const saved = (await read('/emby' + account)).Configuration;
   assert.equal(saved.SubtitleMode, 'HearingImpaired');
+  assert.equal(saved.RememberSubtitleSelections, false);
   assert.equal(saved.ShowSubtitlesOnSkipBack, true);
   assert.equal(saved.AudioLanguagePreference, order);
   assert.equal(saved.SubtitleLanguagePreference, order);
@@ -80,7 +87,9 @@ test('hosted Emby Web saves accessible captions and selects an SDH track after a
   progress.phase = 'restore personal subtitle settings';
   await settled();
   await page.reload();
-  await page.locator('.chkShowSubtitlesOnSkipBack:visible:checked').waitFor();
+  await page.waitForFunction(() => document.querySelector<HTMLSelectElement>('.selectSubtitlePlaybackMode')?.value === 'HearingImpaired');
+  assert.equal(await remember.isChecked(), false);
+  assert.equal(await skip.isVisible(), false);
   assert.equal(await mode.inputValue(), 'HearingImpaired');
   assert.deepEqual(await languages(), order.split(','));
   await settled();
