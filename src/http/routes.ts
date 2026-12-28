@@ -368,7 +368,9 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     // Editing them requires Emby's policy contract or a matching account revision.
     const check = accountRevisionCheck(context, users);
     const updated = await users.updatePolicy(guid(context, 'userId'), body, { currentToken: context.auth.Token,
-      embySubtitleDownload: context.embyClient && typeof body.EnableSubtitleDownloading === 'boolean' ? body.EnableSubtitleDownloading : undefined,
+      embySubtitlePolicy: context.embyClient ? {
+        download: typeof body.EnableSubtitleDownloading === 'boolean' ? body.EnableSubtitleDownloading : undefined,
+      } : undefined,
       editBlockedAccess: context.embyClient || (check !== undefined && context.request.headers['if-match']?.trim() !== '*'),
       check });
     await accountNotice(updated, 'policy');

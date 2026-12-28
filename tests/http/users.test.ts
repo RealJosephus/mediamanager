@@ -652,20 +652,29 @@ test('Emby reports effective subtitle operations without persisting elevation or
   assert.equal(await save({ ...await read(), EnableSubtitleDownloading: 'true' }), 400);
   assert.equal(await save({ ...await read(), EnableSubtitleDownloading: true }), 400);
   assert.equal(await save({ ...await read(), EnableSubtitleManagement: true }), 400);
+  assert.equal(await save({ ...reader.Policy, EnableSubtitleManagement: true }), 400);
   assert.deepEqual(rights(await read('')), [undefined, false]);
   assert.equal(await save({ ...reader.Policy, EnableSubtitleManagement: true }, ''), 204);
   const editor = await read();
   assert.deepEqual(rights(editor), [true, false]);
+  const legacy = { ...editor };
+  delete legacy.EnableSubtitleDownloading;
+  assert.equal(await save(legacy), 204);
+  assert.deepEqual(rights(await read('')), [undefined, true]);
   assert.equal(await save({ ...editor, EnableContentDownloading: false }), 204);
   assert.deepEqual(rights(await read('')), [undefined, true]);
   assert.equal(await save({ ...editor, EnableSubtitleDownloading: false }), 204);
   assert.deepEqual(rights(await read('')), [undefined, false]);
-  assert.equal(await save({ ...reader.Policy, IsAdministrator: true }, ''), 204);
-  const elevated = await read();
-  assert.deepEqual(rights(elevated), [true, true]);
-  assert.equal(await save({ ...elevated, IsAdministrator: false }), 204);
-  assert.deepEqual(rights(await read('')), [undefined, false]);
-  assert.deepEqual(rights(await read()), [false, false]);
+  for (const includeDownload of [true, false]) {
+    assert.equal(await save({ ...reader.Policy, IsAdministrator: true }, ''), 204);
+    const elevated = await read();
+    assert.deepEqual(rights(elevated), [true, true]);
+    const demote = { ...elevated, IsAdministrator: false };
+    if (!includeDownload) delete demote.EnableSubtitleDownloading;
+    assert.equal(await save(demote), 204);
+    assert.deepEqual(rights(await read('')), [undefined, false]);
+    assert.deepEqual(rights(await read()), [false, false]);
+  }
 });
 
 test('Emby parental controls round-trip inclusive tags without reversing native restrictions', async t => {
