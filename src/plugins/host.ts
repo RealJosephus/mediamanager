@@ -852,6 +852,7 @@ export class PluginHost {
   #tail: Promise<unknown>=Promise.resolve();
   #closing?: Promise<void>;
   #closed=false;
+  #activations = new AbortController();
   #services: PluginCapabilities | undefined;
   #lifecycle?: (scope: PluginScope) => ReturnType<typeof metadataLifecycleAccess>;
   #sinks=new Map<PluginExtensionKind, ExtensionSink>();
@@ -1033,9 +1034,15 @@ export class PluginHost {
     const capabilities = scopedCapabilities(services, active.scope, this.#lifecycle?.(active.scope));
     const handlers = [...active.readyHandlers];
     for (const handler of handlers) {
-      await active.scope.track(Promise.resolve().then(() => handler(capabilities)));
+      await active.scope.track(Promise.resolve().then(() => {
+        active.scope.controller.signal.throwIfAborted();
+        return handler(capabilities);
+      }));
     }
-    await active.scope.track(Promise.resolve().then(() => callMember(active.module, 'connect', [capabilities], true)));
+    await active.scope.track(Promise.resolve().then(() => {
+      active.scope.controller.signal.throwIfAborted();
+      return callMember(active.module, 'connect', [capabilities], true);
+    }));
   }
   async connect(services: unknown) {
     const capabilities = buildPluginCapabilities(services);
@@ -1044,7 +1051,9 @@ export class PluginHost {
     for(const [id,active]of [...this.#active])try{await this.#runReady(active,capabilities);}
     catch(e){await this.#stop(id).catch(cleanup=>this.onError(cleanup));this.#failures.set(id,failureMessage(e));this.onError(e);}
   }
-  async #start(id: string, record: InstalledPluginRecord, { admit=true }={}) {
+  async #start(id: string, record: InstalledPluginRecord, { admit = true, signal }: { admit?: boolean; signal?: AbortSignal } = {}) {
+    const preparing = signal ? AbortSignal.any([this.#activations.signal, signal]) : this.#activations.signal;
+    preparing.throwIfAborted();
     const root=this.#openedDirectory();
     const directory=await verifyRelease(root,record.package), scope=new PluginScope(this.#segmentProviders);
     const active: ActivePlugin={id,scope,entries:[],readyHandlers:[],module:{}};
@@ -1137,14 +1146,23 @@ export class PluginHost {
         if (!scope.active) throw error(503,'The plugin is stopped.');
         return wrapped;
       }};
+    // A cooperative activate/onReady may itself be waiting for cancellation.
+    // Abort the candidate without queueing behind the mutation it is holding.
+    // The transaction still owns disposal, recovery and admission.
+    preparing.throwIfAborted();
+    const interrupt = () => scope.beginClose();
+    preparing.addEventListener('abort', interrupt, { once: true });
     this.#active.set(id,active);
     try {
       if (typeof record.package.manifest.mediamanager.entry !== 'string') throw new TypeError('Invalid Node plugin manifest.');
       const module: unknown=await import(pathToFileURL(path.join(directory,record.package.manifest.mediamanager.entry)).href+'?activation='+randomUUID());
       if(typeof fields(module).activate!=='function')throw new TypeError('Plugin entry must export activate(context).');
+      preparing.throwIfAborted();
       await callMember(module,'validateConfiguration',()=>[clone(binding.getCurrent())],true);
+      preparing.throwIfAborted();
       active.module=await callMember(module,'activate',[Object.freeze(context)])??{};
       if(fields(active.module).close)scope.own(()=>callMember(active.module,'close',[]));
+      preparing.throwIfAborted();
       const settings = record.package.manifest.mediamanager.settings;
       if (settings) {
         const document = pluginSettingsDocument(settings, binding.getCurrent(), fields(active.module).configuration);
@@ -1153,8 +1171,16 @@ export class PluginHost {
         }
       }
       if(this.#services)await this.#runReady(active,this.#services);
+      preparing.throwIfAborted();
       if (admit) { scope.admit(); this.#failures.delete(id); }
-    }catch(e){await this.#stop(id).catch(cleanup=>this.onError(cleanup));throw e;}
+    } catch (cause) {
+      await this.#stop(id).catch(cleanup => this.onError(cleanup));
+      preparing.throwIfAborted();
+      throw cause;
+    } finally {
+      // A completed installation outlives its initiating request and timeout.
+      preparing.removeEventListener('abort', interrupt);
+    }
   }
   async #stop(id: string) {
     const active=this.#active.get(id);if(!active)return;
@@ -1283,11 +1309,12 @@ export class PluginHost {
       if (settings) pluginSettingsDocument(settings, this.#binding(id, next).getCurrent());
       await callMember(module,'validateConfiguration',()=>[clone(this.#binding(id,next).getCurrent())],true);
     }
+    signal?.throwIfAborted();
     const directory=this.#openedDirectory();
     await atomicJson(path.join(directory,'transaction.json'),{id,baseGeneration:this.#state.generation,previous:previous??null,next});
     try {
       await this.#stop(id);
-      if(isInstalled(next)&&next.enabled)await this.#start(id,next,{admit:false});
+      if(isInstalled(next)&&next.enabled)await this.#start(id,next,{admit:false,signal});
       signal?.throwIfAborted();
       check?.();
       await this.#commitRecord(id, next);
@@ -1295,7 +1322,7 @@ export class PluginHost {
       this.#failures.delete(id);
     }catch(e){
       await this.#stop(id).catch(cleanup=>this.onError(cleanup));
-      if(isInstalled(previous)&&previous.enabled)try{await this.#start(id,previous);}
+      if(!this.#closed&&isInstalled(previous)&&previous.enabled)try{await this.#start(id,previous);}
       catch(recovery){this.#failures.set(id,failureMessage(recovery));throw new AggregateError([e,recovery],'Plugin change and recovery failed.');}
       throw e;
     }finally{await this.#clearTransaction();}
@@ -1497,6 +1524,7 @@ export class PluginHost {
   }
   beginClose() {
     this.#closed = true;
+    this.#activations.abort(error(503, 'The plugin host is closing.'));
     this.#images.clear();
     this.#imageBytes = 0;
     const images = this.#tail.then(async () => { await Promise.allSettled(this.#imageReads.values()); });

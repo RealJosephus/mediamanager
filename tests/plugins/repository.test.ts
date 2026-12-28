@@ -20,7 +20,7 @@ import { localRepositoryPath, PluginCatalog, repositoryIdentity, updateAddress, 
 import { updatePlugins } from '../../src/tasks/plugin-update-task.js';
 import { createTestApplication } from '../helpers/application.ts';
 import { localStateStorage } from '../helpers/local-state-storage.ts';
-import { pluginFixture } from './fixture.ts';
+import { fixturePackage, pluginFixture } from './fixture.ts';
 
 const manifest = { name: '@example/example', version: '1.2.3', type: 'module', description: 'Repository example',
   mediamanager: { id: 'example', name: 'Example', entry: 'index.js', imagePath: 'icon.png', targetAbi: '13.0.0.0' } };
@@ -692,4 +692,94 @@ test('an explicitly declared remote Node archive is verified, cancellable, and i
   stop();
   await host.uninstall('example');
   assert.equal(events.length, 6);
+});
+
+for (const stage of ['activate', 'ready', 'connect', 'shutdown'] as const) {
+  test('a cancelled candidate releases the plugin queue during ' + stage, { timeout: 30000 }, async t => {
+    const entered = Promise.withResolvers<AbortSignal>(), release = Promise.withResolvers<void>();
+    const events: string[] = [], changes: string[] = [];
+    const fixture = await pluginFixture(t, { options: { fixture: {
+      record: (name: string) => events.push(name),
+      async wait(signal: AbortSignal) {
+        entered.resolve(signal);
+        // Keep a release path so even a failed cancellation assertion drains
+        // the fixture instead of leaving the process stuck in teardown.
+        await Promise.race([once(signal, 'abort'), release.promise]);
+      },
+    } } });
+    const { host, root } = fixture;
+    await host.connect({});
+    const initial = await host.install(await fixturePackage(root));
+    await host.configure('fixture', { message: 'Preserved' });
+    const feed = path.join(root, 'catalog');
+    await mkdir(feed);
+    const candidate = await fixturePackage(feed, { version: '2.0.0' });
+    await writeFile(path.join(candidate, 'index.js'), `
+export async function activate(context) {
+  const stage = ${JSON.stringify(stage)};
+  const { wait, record } = context.options;
+  context.own(() => record('dispose'));
+  if (stage === 'activate' || stage === 'shutdown') await wait(context.signal);
+  else {
+    context.onReady(async () => { if (stage === 'ready') await wait(context.signal); });
+    context.onReady(() => record('ready'));
+  }
+  return {
+    async connect() {
+      record('connect');
+      if (stage === 'connect') await wait(context.signal);
+    },
+    close() { record('close'); },
+  };
+}
+`);
+    const repositories = [{ Name: 'Test packages', Enabled: true, Url: pathToFileURL(feed).href }];
+    const [{ guid }] = await host.catalog.list(repositories);
+    const installationId = 'c'.repeat(32);
+    host.catalog.subscribe(event => changes.push(event.type));
+    const operation = stage === 'shutdown' ? host.update('fixture', candidate)
+      : host.catalog.install(repositories, { guid, installationId });
+    const result = assert.rejects(operation, stage === 'shutdown' ? /host is closing/u : /installation was cancelled/u);
+    try {
+      const signal = await Promise.race([entered.promise, result.then(() => assert.fail('The candidate never started.'))]);
+      assert.equal(signal.aborted, false);
+      const closing = stage === 'shutdown' ? host.close() : host.catalog.cancel(guid, installationId);
+      assert.equal(signal.aborted, true);
+      await Promise.all([result, closing]);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([operation, result]);
+    }
+    assert.equal(events.filter(item => item === 'dispose').length, 1);
+    assert.equal(events.filter(item => item === 'close').length, 1);
+    assert.deepEqual(events.filter(item => !['dispose', 'close'].includes(item)), stage === 'connect' ? ['ready', 'connect'] : []);
+    if (stage !== 'shutdown') {
+      assert.deepEqual(changes, ['PackageInstalling', 'PackageInstallationCancelled']);
+      assert.equal(host.get('fixture').status, 'active');
+      assert.equal(host.get('fixture').digest, initial.digest);
+    }
+    const restored = await fixture.reopen();
+    assert.equal(restored.get('fixture').status, 'active');
+    assert.equal(restored.get('fixture').digest, initial.digest);
+    assert.deepEqual(restored.get('fixture').configuration, { message: 'Preserved' });
+  });
+}
+
+test('retiring the initiating request cannot close an admitted plugin', async t => {
+  const startup = Promise.withResolvers<AbortSignal>();
+  const { host, root } = await pluginFixture(t, { options: { fixture: { report: startup.resolve } } });
+  const feed = path.join(root, 'feed');
+  await mkdir(feed);
+  const source = await fixturePackage(feed);
+  await writeFile(path.join(source, 'index.js'), 'export function activate(context) { context.options.report(context.signal); }');
+  const repositories = [{ Name: 'Feed', Url: pathToFileURL(feed).href, Enabled: true }];
+  const [{ guid }] = await host.catalog.list(repositories);
+  const request = new AbortController();
+  await host.catalog.install(repositories, { guid }, request.signal);
+  const active = await startup.promise;
+  request.abort();
+  assert.equal(active.aborted, false);
+  assert.equal(host.get('fixture').status, 'active');
+  await host.setEnabled('fixture', false);
+  assert.equal(active.aborted, true);
 });

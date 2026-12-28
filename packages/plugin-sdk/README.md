@@ -46,6 +46,10 @@ Use three numeric version components, as in `1.2.3`. Each must fit a signed 32-b
 
 Place `package.json` at the root of the ZIP and omit the `scripts` field. Include only regular files and directories. Exclude `node_modules`, hidden entries and links. ZIP entries may be stored uncompressed or compressed with Deflate. The archive can contain up to 4,096 entries. The ZIP file and its total uncompressed contents are each limited to 32 MiB.
 
+### Cancellation during startup
+
+Pass `context.signal` to work that can block in `activate`, `onReady` or `connect`. Register resources with `context.own` as soon as they are opened. Cancelling an installation or shutting down during activation aborts the candidate's signal. The host drains its resources before restoring the previous release. A completed installation is independent of the client that started it.
+
 ## Extension contracts
 
 Import `PluginActivationContext` and `PluginExtensionMap` from `@mediamanager/plugin-sdk/plugin-context`. The first argument to `register` selects the exact registration contract. For example, a separately declared route can use `satisfies PluginExtensionMap['route']`.
