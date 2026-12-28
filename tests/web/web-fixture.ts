@@ -149,7 +149,7 @@ export async function serveWebClient(root: string) {
 }
 
 export type WebLibrary = boolean | 'photos' | 'collections' | 'series' | 'concert' | 'album' | 'lyrics' | 'books' | 'spoken'
-  | 'captions' | 'search' | 'track-preferences' | 'accessible-tracks' | 'styled-captions';
+  | 'captions' | 'search' | 'track-preferences' | 'accessible-tracks' | 'styled-captions' | 'extras';
 
 /** Import the current native database, then use the production entry and public APIs. */
 export async function createWebServerFixture({ populated = false, audioFixture, resumePlayback = false, timeline = false,
@@ -317,6 +317,12 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
       await copyFile(new URL('../images/fixtures/processor/single.png', import.meta.url), path.join(movieDirectory, 'poster.png'));
       const files: Partial<Record<string, { bytes: number; sha256: string; }>> = {};
       const entries = [path.basename(filename), 'movie.nfo', 'poster.png'];
+      if (populated === 'extras') {
+        for (const name of ['Web feature (2026)-trailer.mp4', 'Recording the score-behindthescenes.mp4']) {
+          await copyFile(filename, path.join(movieDirectory, name));
+          entries.push(name);
+        }
+      }
       if (populated === 'captions' || populated === 'track-preferences' || populated === 'accessible-tracks') {
         const captions = ['spa', 'por'];
         if (populated === 'accessible-tracks') captions.push('por.sdh');
