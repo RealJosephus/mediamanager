@@ -44,6 +44,7 @@ async function embyInstallations(environment: NodeJS.ProcessEnv) {
 // Only inspect server-defined locations. Selection of a discovered folder
 // is checked again on review and after shutdown, without opening a live DB.
 export async function installationChoices(args: MigrationOptions, direction: unknown, env: NodeJS.ProcessEnv) {
+  if (direction === 'to-emby' && !args['--template']) return embyInstallations(env);
   if (direction !== 'from-emby' && direction !== 'from-jellyfin') return [];
   const emby = direction === 'from-emby';
   const configured = args[emby ? '--emby' : '--jellyfin'];
@@ -82,6 +83,8 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
   if (!['create', 'from-jellyfin', 'to-jellyfin', 'from-emby', 'to-emby'].includes(direction)) reject('request');
   const inbound = direction.startsWith('from-'), emby = direction.endsWith('emby'), fresh = direction === 'create';
   if (inbound && input.stopped !== true) reject('stopped');
+  if (!inbound && (input.source !== undefined || !emby && input.installation !== undefined)) reject('source');
+  if (direction !== 'to-emby' && input.templateFolder !== undefined) reject('template');
   const workspace = await directory(args['--workspace'] ?? homedir());
   if (input.receiver === true) {
     const alias = args['--ssh-receiver'], instance = args['--instance'];
@@ -126,8 +129,8 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
   if (input.source !== undefined && input.source !== override) reject('source');
   let source = inbound ? args[emby ? '--emby' : '--jellyfin'] : args['--instance'] ?? env.MEDIAMANAGER_INSTANCE;
   const discovered = inbound && !override && (!source || source === 'auto');
-  if (input.installation !== undefined) {
-    if (!inbound || override || typeof input.installation !== 'string' ||
+  if (inbound && input.installation !== undefined) {
+    if (override || typeof input.installation !== 'string' ||
       !(await installationChoices(args, direction, env)).includes(input.installation)) reject('source');
     source = input.installation;
   } else if (override) {
@@ -161,9 +164,27 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       metadata: review.paths.metadata, command: [...command, '--expect-server-id', review.serverId, '--stopped', 'confirmed'] };
   }
   const needsTemplate = !inbound && !await readEmbyImportManifest(source);
-  const template = needsTemplate ? args['--template'] : undefined;
-  if (needsTemplate && !template) reject('template');
-  if (template && input.stopped !== true) reject('stopped');
+  let template = needsTemplate ? args['--template'] : undefined;
+  if (!inbound && (input.installation !== undefined || input.templateFolder !== undefined) && (!needsTemplate || template))
+    reject('template');
+  if (needsTemplate) {
+    if (input.stopped !== true) reject('stopped');
+    if (!template) {
+      if (input.templateFolder !== undefined) {
+        const folder = field(input.templateFolder);
+        if (!folder || input.installation !== undefined) reject('template');
+        template = path.resolve(workspace, folder);
+        if (!inside(workspace, template) || template === workspace) reject('template');
+      } else {
+        const choices = await installationChoices(args, direction, env);
+        if (typeof input.installation !== 'string' || !choices.includes(input.installation)) reject('template');
+        template = input.installation;
+      }
+    }
+    template = await directory(template);
+    if (inside(template, source) || inside(source, template) || inside(template, output) || inside(output, template))
+      reject('overlap');
+  }
   const embyRoot = inbound ? source : template;
   const details = embyRoot ? await runEmby('inspect', ['--source', embyRoot, '--accounts', 'list',
     ...template ? ['--compare-instance', source, ...pg] : []], env) : undefined;

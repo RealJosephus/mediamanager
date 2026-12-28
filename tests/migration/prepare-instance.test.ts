@@ -639,6 +639,39 @@ test('a new production instance completes startup and keeps its identity and acc
   // Only the real lifecycle owner can drain the source and admit a migration.
   const selected = { ...process.env, MEDIAMANAGER_INSTANCE: instance,
     MEDIAMANAGER_POSTGRES: postgresTestConnectionString!, MEDIAMANAGER_POSTGRES_SCHEMA: first };
+  // A fresh MediaManager server has no sealed Emby origin. An operator
+  // can provide the stopped installation in the workspace from Client.
+  {
+    const native = await exchangeFixture(t);
+    native.emby.prepare('INSERT INTO accounts.LocalUsersv2 VALUES(?,?,?)').run(1, toBlob(exchangeId(1)),
+      JSON.stringify({ Name: 'First Owner', Policy: { IsAdministrator: true, IsDisabled: false } }));
+    const template = await stoppedEmby(native);
+    const workspace = await realpath(native.directory);
+    const target = createMigrationService({ ...selected, MEDIAMANAGER_MIGRATION_WORKSPACE: workspace });
+    const review = { action: 'review', direction: 'to-emby', name: 'For Emby', templateFolder: 'emby', stopped: true };
+    const status = (await target.request('session', { action: 'status', direction: 'to-emby' })).body as { template?: boolean };
+    assert.equal(status.template, true);
+    for (const [extra, problem] of [[{ stopped: false }, 'stopped'], [{ templateFolder: '../outside' }, 'template'],
+      [{ installation: template }, 'template'], [{ templateFolder: undefined, installation: instance }, 'template']] as const) {
+      const refused = await target.request('session', { ...review, ...extra });
+      assert.deepEqual(refused.body, { problem });
+      assert.equal(refused.restart, undefined);
+    }
+    const mapping = (await target.request('session', review)).body as { id: string; plan: {
+      template: string; source: string; embyAccounts: { id: string }[]; managerAccounts: { id: string }[] } };
+    assert.equal(mapping.plan.template, await realpath(template));
+    assert.equal(mapping.plan.source, instance);
+    assert.equal(mapping.plan.embyAccounts[0]?.id, exchangeId(1));
+    assert.equal(mapping.plan.managerAccounts.length, 1);
+    const accepted = await target.request('session', { action: 'execute', id: mapping.id, confirm: true, maintenance: true,
+      users: { [mapping.plan.managerAccounts[0]!.id]: exchangeId(1) } });
+    assert.ok(accepted.restart);
+    accepted.restart.cancel();
+    assert.equal(await exists(path.join(workspace, review.name)), false);
+    const configured = createMigrationService({ ...selected, MEDIAMANAGER_MIGRATION_WORKSPACE: workspace,
+      MEDIAMANAGER_MIGRATION_EMBY_TEMPLATE: await realpath(template) });
+    assert.deepEqual((await configured.request('session', review)).body, { problem: 'template' });
+  }
   const migration = createMigrationService(selected);
   let listening = Promise.withResolvers<string>();
   const lifecycle = new SystemLifecycle<Awaited<ReturnType<typeof startProductionInstance>>>({

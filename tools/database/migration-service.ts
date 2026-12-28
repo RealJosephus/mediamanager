@@ -122,11 +122,13 @@ export function createMigrationService(environment: ProductionEnvironment, selec
         if (task) return task.owner === owner ? { body: { id: task.id, direction: task.direction,
           activation: task.activation?.summary, ...task.result } } : problem('active');
         try {
-          const template = input.direction === 'to-emby' && !!args['--template'] && !await readEmbyImportManifest(instance);
-          const installations = await installationChoices(args, input.direction, env).catch(() => []);
+          const template = input.direction === 'to-emby' && !await readEmbyImportManifest(instance);
+          const installations = input.direction === 'to-emby' && !template ? []
+            : await installationChoices(args, input.direction, env).catch(() => []);
           const suggestedName = await suggestFolder(args['--workspace'], input.direction);
           return { body: { state: 'idle', schema, workspace: args['--workspace'], instance, receiver: args['--ssh-receiver'],
-            ...suggestedName && { suggestedName }, ...installations.length && { installations }, ...template && { template: true } } };
+            ...suggestedName && { suggestedName }, ...installations.length && { installations },
+            ...template && { template: true, templatePath: args['--template'] } } };
         } catch { return problem('source'); }
       }
       if (input.action === 'recheck') {
@@ -199,7 +201,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           if (root === path.parse(root).root || root.startsWith('\\\\')) return problem('source');
           if (input.receiver !== undefined && typeof input.receiver !== 'boolean') return problem('receiver');
           const fields = { direction, name, source, schema: target, compact, reuse, stopped, port,
-            receiver: input.receiver, installation: input.installation };
+            receiver: input.receiver, installation: input.installation, templateFolder: input.templateFolder };
           return reviewed(owner, fields, await planMigration(args, fields, env), localOwner);
         }
         if (!pending || pending.owner !== owner || pending.id !== input.id) return problem('changed');
