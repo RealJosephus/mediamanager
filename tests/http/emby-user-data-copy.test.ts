@@ -316,7 +316,12 @@ test('Emby user copy preserves SQL histories, replaces settings and sends each c
     await runtime!.users.updateConfiguration(source.Id, { ...sourceUser.Configuration,
       AudioLanguagePreference: native('update-reader-configuration')!.requestBody!.AudioLanguagePreference,
       SubtitleLanguagePreference: native('update-reader-configuration')!.requestBody!.SubtitleLanguagePreference },
-      { emby: { IntroSkipMode: 'ShowButton', ResumeRewindSeconds: 15 } });
+      { emby: { IntroSkipMode: 'ShowButton', ResumeRewindSeconds: 15, ShowSubtitlesOnSkipBack: true } });
+    const sourcePreferences = await runtime!.users.embyPreferences(source.Id);
+    assert.deepEqual(sourcePreferences, {
+      IntroSkipMode: 'ShowButton', ResumeRewindSeconds: 15, ShowSubtitlesOnSkipBack: true,
+      AudioLanguages: '', SubtitleLanguages: '', PreferHearingImpaired: false,
+    });
     assert.equal((await post({ ToUserIds: [target.Id], CopyOptions: ['userconfiguration'] })).status, native('copy-user-settings')!.status);
     assert.deepEqual(await runtime!.displayPreferences.getUserSettings(target.Id), settings);
     assert.deepEqual(await runtime!.displayPreferences.getUserSettings(source.Id), settings);
@@ -337,6 +342,7 @@ test('Emby user copy preserves SQL histories, replaces settings and sends each c
     assert.equal(wireUser.status, 200);
     assert.equal(wireUser.body.Configuration.IntroSkipMode, 'ShowButton');
     assert.equal(wireUser.body.Configuration.ResumeRewindSeconds, 15);
+    assert.equal(wireUser.body.Configuration.ShowSubtitlesOnSkipBack, true);
     assert.equal(configurationMessage!.Data!.Id, target.Id);
     assert.deepEqual(configurationMessage!.Data!.Configuration, wireUser.body.Configuration);
     for (const list of [(await request('/Users')).body, (await request('/Users/Query')).body.Items]) {
@@ -348,6 +354,7 @@ test('Emby user copy preserves SQL histories, replaces settings and sends each c
     assert.equal(jellyfinUser.status, 200);
     assert.ok(!Object.hasOwn(jellyfinUser.body.Configuration, 'IntroSkipMode'));
     assert.ok(!Object.hasOwn(jellyfinUser.body.Configuration, 'ResumeRewindSeconds'));
+    assert.ok(!Object.hasOwn(jellyfinUser.body.Configuration, 'ShowSubtitlesOnSkipBack'));
     assert.deepEqual((await waitMessage(jellyfin, 'UserUpdated'))!.Data!.Configuration, jellyfinUser.body.Configuration);
     assert.equal(emby.messages.some(message => message.MessageType === 'UserUpdated'), false);
     assert.equal(jellyfin.messages.some(message => message.MessageType === 'UserConfigurationUpdated'), false);
@@ -427,11 +434,12 @@ test('Emby user copy preserves SQL histories, replaces settings and sends each c
     database = await PostgresDatabase.open({ connectionString: postgresTestConnectionString, schema: schemaName });
     phase = 'cold-reopen';
     await open();
-    assert.deepEqual(await runtime!.users.embyPreferences(target.Id), { IntroSkipMode: 'ShowButton', ResumeRewindSeconds: 15 });
+    assert.deepEqual(await runtime!.users.embyPreferences(target.Id), sourcePreferences);
     assert.deepEqual(await runtime!.displayPreferences.getUserSettings(target.Id), settings);
     assert.deepEqual(requireFixture(await runtime!.users.getUser(target.Id), 'persisted test user').Policy, policy);
     const restored = await request(`/Users/${target.Id}`);
     assert.equal(restored.status, 200);
+    assert.deepEqual(restored.body.Configuration, wireUser.body.Configuration);
     assert.deepEqual(restored.body.Policy, wirePolicy.body.Policy);
     assert.deepEqual(await database.rows('UserData', { where: { UserId: targetId } }), targetRows);
   } catch (error) {
