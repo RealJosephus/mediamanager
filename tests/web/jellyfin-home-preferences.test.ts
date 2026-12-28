@@ -138,14 +138,29 @@ test('Jellyfin Web restores a viewer’s reordered home, exclusions and movie la
   await buttons.first().waitFor({ state: 'visible' });
   assert.deepEqual(await buttons.locator('.homeLibraryText').allTextContents(), visible.map(view => view.Name));
   assert.equal(await next.page.locator('#indexPage .card[data-id="' + movie + '"]').count(), 0);
+  const movieLibrary = buttons.filter({ hasText: movies.Name });
+  assert.equal(await movieLibrary.count(), 1);
+  const link = new URL(await movieLibrary.getAttribute('href') ?? '', client.origin);
+  assert.match(link.hash, /^#\/movies\?/u);
+  assert.equal(new URLSearchParams(link.hash.split('?')[1]).get('topParentId'), movies.Id);
+  const observed: string[] = [];
+  const query = (url: URL) => new Map([...url.searchParams].map(([key, value]) => [key.toLowerCase(), value]));
   const [favorites] = await Promise.all([
     next.page.waitForResponse(response => {
       const url = new URL(response.url());
-      return url.origin === fixture.origin && /\/Items$/iu.test(url.pathname)
-        && [...url.searchParams].some(([key, value]) => key.toLowerCase() === 'isfavorite' && value.toLowerCase() === 'true');
+      if (url.origin !== fixture.origin || response.request().method() !== 'GET') return false;
+      const params = query(url);
+      if (observed.length < 24) observed.push(JSON.stringify([url.pathname, response.status(),
+        params.get('parentid'), params.get('includeitemtypes'), params.get('isfavorite')]));
+      return /\/Items$/iu.test(url.pathname) && params.get('parentid') === movies.Id
+        && params.get('includeitemtypes') === 'Movie';
+    }).catch(error => {
+      t.diagnostic(JSON.stringify({ observed, page: new URL(next.page.url()).hash.split('?')[0] }));
+      throw error;
     }),
-    buttons.nth(visible.indexOf(movies)).click(),
+    movieLibrary.click(),
   ]);
+  assert.equal(query(new URL(favorites.url())).get('isfavorite')?.toLowerCase(), 'true', JSON.stringify(observed));
   assert.equal(favorites.status(), 200);
   assert.deepEqual(ids((await favorites.json()).Items), [movie]);
   await next.page.locator('.page:not(.hide) .card[data-id="' + movie + '"]:visible').first().waitFor();
