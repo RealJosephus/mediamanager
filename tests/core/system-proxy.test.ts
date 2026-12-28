@@ -6,14 +6,17 @@ import { initialOutboundSettings, outboundSelector } from '../../src/network/out
 
 test('Windows uses the signed-in user’s separate protocol gateways and desktop exclusion masks', async () => {
   const desktop = windowsProxySettings('http=proxy.example:8118;https=secure.example:3128;socks=socks.example:8080',
-    '<local>;*.corp.test;10.*;lab-*-media*:8443;192.168.10.0/24');
+    '<local>;*.corp.test;10.*;lab-*-media*.test:8443;192.168.10.0/24');
   const env = await systemProxyEnvironment({ NO_PROXY: 'public.example' }, async () => desktop);
   const route = outboundSelector(initialOutboundSettings(), env);
-  for (const host of ['nas', '10.5.0.4', 'video.corp.test', 'public.example', 'lab-eu-media123', '192.168.10.2']) {
+  for (const host of ['nas', '10.5.0.4', 'video.corp.test', 'public.example', 'lab-eu-media123.test', '192.168.10.2']) {
     assert.equal(route('https:', host, 8443), undefined, host);
   }
   assert.equal(route('http:', 'public.test', 8000)?.origin, 'http://proxy.example:8118');
-  assert.equal(route('https:', 'lab-eu-media123', 443)?.origin, 'http://secure.example:3128');
+  // An unqualified name always matches <local>, independent of any port mask.
+  assert.equal(route('https:', 'lab-eu-media123', 443), undefined);
+  assert.equal(route('https:', 'lab-eu-media123.test', 443)?.origin, 'http://secure.example:3128');
+  assert.equal(route('https:', 'lab-eu-media123.test.other', 8443)?.origin, 'http://secure.example:3128');
   assert.equal(route('https:', '2001:db8::1', 443)?.origin, 'http://secure.example:3128');
   const shared = windowsProxySettings('proxy.example:3128', '');
   assert.equal(shared.https, shared.http);
