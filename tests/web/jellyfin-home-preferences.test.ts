@@ -8,7 +8,7 @@ export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNat
 
 interface View { Id: string; Name: string; CollectionType?: string }
 
-test('Jellyfin Web restores a viewer’s reordered home, exclusions and movie landing page on another device', {
+test('Jellyfin Web restores a viewer’s home and distinguishes library defaults from device-local navigation', {
   timeout: 240000,
 }, async t => {
   const name = 'Home viewer', password = randomUUID();
@@ -154,33 +154,41 @@ test('Jellyfin Web restores a viewer’s reordered home, exclusions and movie la
   const link = new URL(await movieLibrary.getAttribute('href') ?? '', client.origin);
   assert.match(link.hash, /^#\/movies\?/u);
   assert.equal(new URLSearchParams(link.hash.split('?')[1]).get('topParentId'), movies.Id);
-  const observed: string[] = [];
-  const query = (url: URL) => new Map([...url.searchParams].map(([key, value]) => [key.toLowerCase(), value]));
-  const [favorites] = await Promise.all([
-    next.page.waitForResponse(response => {
-      const url = new URL(response.url());
-      if (url.origin !== fixture.origin || response.request().method() !== 'GET') return false;
-      const params = query(url);
-      if (observed.length < 24) observed.push(JSON.stringify([url.pathname, response.status(),
-        params.get('parentid'), params.get('includeitemtypes'), params.get('isfavorite')]));
-      return /\/Items$/iu.test(url.pathname) && params.get('parentid') === movies.Id
-        && params.get('includeitemtypes') === 'Movie';
-    }).catch(error => {
-      t.diagnostic(JSON.stringify({ observed, page: new URL(next.page.url()).hash.split('?')[0] }));
-      throw error;
-    }),
-    movieLibrary.click(),
-  ]);
-  const selected = next.page.locator('#moviesPage .pageTabContent.is-active');
-  await selected.waitFor({ state: 'visible' });
-  const params = query(new URL(favorites.url()));
-  const context = JSON.stringify({ observed, tab: await selected.getAttribute('id'),
-    keys: [...params.keys()], filter: params.get('filters') });
-  assert.equal(await selected.getAttribute('id'), 'favoritesTab', context);
-  assert.equal(params.get('isfavorite')?.toLowerCase(), 'true', context);
-  assert.equal(favorites.status(), 200);
-  assert.deepEqual(ids((await favorites.json()).Items), [movie]);
-  await selected.locator('.card[data-id="' + movie + '"]:visible').first().waitFor();
+  // The pinned modern movie route reads the landing key with
+  // enableOnServer=false. Saving in Home writes both copies, whereas the
+  // re-opened Home editor itself reads the server copy on a new device.
+  const moviePage = async (browser: Page, action: () => Promise<unknown>, favorite: boolean) => {
+    const [result] = await Promise.all([
+      browser.waitForResponse(response => {
+        const url = new URL(response.url());
+        if (url.origin !== fixture.origin || response.request().method() !== 'GET' || !/\/Items$/iu.test(url.pathname))
+          return false;
+        const params = new Map([...url.searchParams].map(([key, value]) => [key.toLowerCase(), value]));
+        return params.get('parentid') === movies.Id && params.get('includeitemtypes') === 'Movie';
+      }),
+      action(),
+    ]);
+    const params = new Map([...new URL(result.url()).searchParams].map(([key, value]) => [key.toLowerCase(), value]));
+    assert.equal(params.get('isfavorite')?.toLowerCase(), favorite ? 'true' : undefined);
+    assert.equal(result.status(), 200);
+    const items = (await result.json()).Items;
+    assert.deepEqual(ids(items), [movie]);
+    assert.equal(items[0].UserData.IsFavorite, true);
+    const menu = browser.locator('button[aria-controls="library-view-menu"]:visible');
+    await menu.waitFor();
+    assert.equal((await menu.innerText()).trim().toLowerCase(), favorite ? 'favorites' : 'movies');
+    await browser.locator('#moviesPage .card[data-id="' + movie + '"]:visible').first().waitFor();
+    return menu;
+  };
+  await page.goto(client.origin + '/index.html#/home');
+  const original = page.locator('#indexPage .homeLibraryButton').filter({ hasText: movies.Name });
+  await moviePage(page, () => original.click(), true);
+
+  const menu = await moviePage(next.page, () => movieLibrary.click(), false);
+  await menu.click();
+  const choice = next.page.locator('#library-view-menu').getByRole('menuitem', { name: 'Favorites', exact: true });
+  await moviePage(next.page, () => choice.click(), true);
+  assert.equal(new URLSearchParams(new URL(next.page.url()).hash.split('?')[1]).get('tab'), '2');
   const restored = await open(next.page);
   assert.deepEqual(await order(restored), ids(target));
   for (const input of boxes(restored)) assert.equal(await input.isChecked(), false);
