@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { searchRemoteSubtitles, readRemoteSubtitle } from '../../src/playback/remote-subtitles.js';
 import { copyLyricProviderResult } from '../../src/lyrics/contract.js';
+import { searchRemoteLyrics } from '../../src/lyrics/providers.js';
 import { fixturePackage, pluginFixture } from './fixture.ts';
 
 async function provider(root: string, id: string, name: string, kinds: string[], duplicate = false) {
@@ -51,6 +52,40 @@ test('independent packages retain the native timed text identity until their own
   assert.equal(host.entries('subtitle')[0]!.order, null);
   assert.equal((await search())[0]!.Id, original!.Id);
   assert.equal(await read(), 'next-text/release_2');
+});
+
+test('concurrent lyric providers have independent requests, artists and lookup IDs', async t => {
+  const { root, host } = await pluginFixture(t);
+  for (const id of ['local-lyrics', 'other-lyrics']) {
+    const directory = await fixturePackage(root, { id });
+    await writeFile(path.join(directory, 'index.js'), `export async function activate(context) {
+      const first = context.id === 'local-lyrics';
+      await context.register('lyric', {
+        name: context.id, order: first ? -1 : 0,
+        async search(request) {
+          if (first) {
+            request.artistNames[0] = 'Changed';
+            request.albumArtistsNames.push('Guest');
+            request.providerIds.set('source', 'private');
+            request.songName = 'Unrelated';
+            request.isAutomated = false;
+          } else {
+            await Promise.resolve();
+            if (request.artistNames.join() !== 'Artist' || request.albumArtistsNames.join() !== 'Ensemble'
+              || request.songName !== 'Evening' || !request.isAutomated || request.providerIds.size) return [];
+          }
+          return [{ id: 'song', providerName: context.id, metadata: null,
+            lyrics: {format: 'lrc', bytes: Buffer.from('[00:01.00]First line')} }];
+        },
+        getLyrics() { return null; }
+      });
+    }`);
+    await host.install(directory);
+  }
+  const item = { Id: 'song', Name: 'Evening', Artists: ['Artist'], AlbumArtists: ['Ensemble'] };
+  const results = await searchRemoteLyrics({ providers: () => host.entries('lyric') }, item, { isAutomated: true });
+  assert.deepEqual(results.map(entry => entry.ProviderName), ['local-lyrics', 'other-lyrics']);
+  assert.deepEqual(item, { Id: 'song', Name: 'Evening', Artists: ['Artist'], AlbumArtists: ['Ensemble'] });
 });
 
 test('one package can own an ordered native lyric chain and releases every member on disable', async t => {

@@ -33,9 +33,6 @@ const copiedNames = (value: readonly (string | null)[] | null | undefined) => va
 export async function searchRemoteLyrics(service: LyricProviderService, item: LyricItem,
   { signal, isAutomated = false, libraryOptions = {} }: LyricSearchOptions = {}) {
   signal?.throwIfAborted();
-  const request: LyricProviderRequest = { mediaPath: item.Path, songName: item.Name, albumName: item.Album,
-    albumArtistsNames: copiedNames(item.AlbumArtists), artistNames: copiedNames(item.Artists),
-    duration: item.RunTimeTicks, isAutomated, providerIds: new Map() };
   const disabled = libraryOptions.DisabledLyricFetchers ?? [], order = libraryOptions.LyricFetcherOrder ?? [];
   const rank = (provider: LyricExtension) => {
     const position = order.findIndex(name => ordinalIgnoreCaseEquals(name, provider.name));
@@ -45,6 +42,9 @@ export async function searchRemoteLyrics(service: LyricProviderService, item: Ly
     .sort((a, b) => rank(a) - rank(b));
   const results = await Promise.all(providers.map(async provider => {
     try {
+      const request: LyricProviderRequest = { mediaPath: item.Path, songName: item.Name, albumName: item.Album,
+        albumArtistsNames: copiedNames(item.AlbumArtists), artistNames: copiedNames(item.Artists),
+        duration: item.RunTimeTicks, isAutomated, providerIds: new Map() };
       const id = lyricProviderId(provider.name), results = await provider.search(request, { signal }), parsed: RemoteLyricResult[] = [];
       for (const entry of results) {
         const lyrics = parse(entry.lyrics);

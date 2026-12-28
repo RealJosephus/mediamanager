@@ -29,7 +29,11 @@ test('available library options reflect active extensions, content types and new
     { id: 'disabled-search', name: 'Disabled provider', kind: 'remote', itemTypes: ['Movie'] },
   ] });
   const similarItems = new SimilarItemsManager({ providers: [{ name: 'TheMovieDb', kind: 'remote', itemTypes: ['Movie', 'Series'] }] });
-  const initialExtensions = { subtitle: [{ name: 'Subtitles', supportedMediaTypes: ['Episode'] }], lyric: [{ name: 'Lyrics' }] };
+  const initialExtensions = {
+    subtitle: [{ name: 'Last', order: 2 }, { name: 'Subtitles', order: null }, { name: 'Dialogue', order: 0 },
+      { name: 'First', order: -1 }].map(provider => ({ ...provider, supportedMediaTypes: ['Episode'] })),
+    lyric: [{ name: 'Lyrics', order: 9 }, { name: 'Voices' }, { name: 'Lyrics', order: -3 }, { name: 'Lines', order: -1 }],
+  };
   const extensions: typeof initialExtensions & { [key: string]: unknown } = initialExtensions;
   const authentication = new AuthenticationService({ store: testDouble<import('../../src/database/query-contracts.js').PostgresStore<import('../../src/users/device-contracts.js').DeviceDatabase>>({}), users: testDouble<NonNullable<NonNullable<ConstructorParameters<typeof AuthenticationService>[0]>["users"]>>({}), serverId: 'library-options', isLocalNetwork: () => true });
   authentication.authenticate = async request => fixtureAuthentication(authentication, request, { IsAuthenticated: fixtureField(request.headers, 'x-user') !== 'anonymous',
@@ -67,11 +71,18 @@ test('available library options reflect active extensions, content types and new
   const shows = (await get('?libraryContentType=TVShows&isNewLibrary=true')).body;
   assert.deepEqual(shows.TypeOptions.map((type: { Type: unknown }) => type.Type), ['Series', 'Season', 'Episode']);
   assert.deepEqual(shows.MetadataSavers, [names('Nfo', false)]);
-  assert.deepEqual(shows.SubtitleFetchers, [names('Subtitles', true)]);
+  assert.deepEqual(shows.SubtitleFetchers, ['First', 'Subtitles', 'Dialogue', 'Last'].map(name => names(name, true)));
   assert.deepEqual(shows.TypeOptions.map((type: { MetadataFetchers: unknown }) => type.MetadataFetchers), [[names('TheMovieDb', true)],
     [names('TheMovieDb', false)], [names('TheMovieDb', false)]]);
   assert.deepEqual(shows.TypeOptions[0].ImageFetchers, [names('TheMovieDb', false)]);
-  assert.deepEqual((await get('?libraryContentType=books')).body.LyricFetchers, [names('Lyrics', true)]);
+  assert.deepEqual((await get('?libraryContentType=books')).body.LyricFetchers,
+    ['Lyrics', 'Lines', 'Voices'].map(name => names(name, true)));
+  extensions.subtitle.shift();
+  extensions.lyric.splice(2, 1);
+  assert.deepEqual((await get('?libraryContentType=tvshows')).body.SubtitleFetchers,
+    ['First', 'Subtitles', 'Dialogue'].map(name => names(name, true)));
+  assert.deepEqual((await get('?libraryContentType=music')).body.LyricFetchers,
+    ['Lines', 'Voices', 'Lyrics'].map(name => names(name, true)));
   assert.deepEqual((await get('?libraryContentType=invalid')).body.TypeOptions.map((type: { Type: unknown }) => type.Type), ['Series', 'Season', 'Episode', 'Movie']);
   assert.equal((await get('?isNewLibrary=invalid')).status, 400);
   assert.equal((await get('', 'anonymous')).status, 401);

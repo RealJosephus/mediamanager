@@ -17,8 +17,9 @@ providers must honor it for remote work. There is no seekable CLR stream API.
 The search request contains `mediaPath`, `songName`, `albumName`,
 `albumArtistsNames`, `artistNames`, exact nullable `duration` ticks,
 `isAutomated`, and an empty `providerIds` Map, as used by the retained audio
-controller. The manual HTTP search asks all enabled providers in provider order;
-it does not apply the library's automated-fetch settings.
+controller. Each provider receives its own request, artist arrays and map.
+Manual HTTP searches ask all enabled providers in provider order and ignore
+the library's automated-fetch settings.
 
 `metadata` is nullable public lyric metadata: `Artist`, `Album`, `Title`,
 `Author`, `By`, `Creator`, `Version`, nullable Int64 ticks `Length`/`Offset`,

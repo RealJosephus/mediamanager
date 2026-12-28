@@ -95,7 +95,8 @@ export async function availableLibraryOptions(services: LibraryOptionsInspection
   const globalOptions = configuration.MetadataOptions ?? [], registry = services.metadata?.registry;
   const saverDefaults = globalOptions.filter((entry): entry is NonNullable<MetadataTypeOptions> => types.some(type => matchesType(entry, type)));
   const allSavers: NamedProvider[] = [], allReaders: NamedProvider[] = [], subtitles: NamedProvider[] = [], lyrics: NamedProvider[] = [], segments: NamedProvider[] = [], typeOptions = [];
-  const subtitleProviders = services.plugins?.entries('subtitle') ?? [], lyricProviders = services.plugins?.entries('lyric') ?? [];
+  const subtitleProviders = (services.plugins?.entries('subtitle') ?? []).toSorted((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const lyricProviders = (services.plugins?.entries('lyric') ?? []).toSorted((a, b) => (a.order ?? 0) - (b.order ?? 0));
   const segmentProviders = services.mediaSegments?.providers() ?? [];
   const compare = new Intl.Collator(services.localization?.context?.culture || 'en-US').compare;
   for (const type of types) {

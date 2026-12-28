@@ -318,6 +318,10 @@ test('Jellyfin Web searches, uploads, reopens and removes a subtitle on the scan
   await assert.rejects(readFile(track.Path), { code: 'ENOENT' });
   step = 'search two installed caption packages';
   await installCaptionSources(fixture);
+  const options = await fixture.administratorRequest('/Libraries/AvailableOptions?libraryContentType=movies');
+  assert.deepEqual(options.SubtitleFetchers, [
+    { Name: 'Cinema Dialogue', DefaultEnabled: true }, { Name: 'Cinema Captions', DefaultEnabled: true },
+  ]);
   const search = '/Items/' + film.Id + '/RemoteSearch/Subtitles/';
   async function findCaptions() {
     await editor.locator('#selectLanguage').selectOption('eng');
