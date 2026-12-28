@@ -564,13 +564,21 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       if (rawFault === 'length') forwarded['content-length'] = '4';
       if (rawFault === 'encoding') forwarded['content-encoding'] = 'gzip';
       res.writeHead(result.status, forwarded);
-      if (['body', 'truncated', 'track', 'timestamp', 'unsafe-ticks', 'lace', 'gap'].includes(windowFault)) {
+      if (['body', 'truncated', 'track', 'timestamp', 'unsafe-ticks', 'duration', 'duplicate-duration', 'lace', 'gap'].includes(windowFault)) {
         await result.body?.cancel();
         const damaged = Buffer.from(stripped);
         if (windowFault === 'track') damaged[17] = 0x82;
         if (windowFault === 'lace') { damaged[20] = 0x84; damaged[21] = 2; }
         if (windowFault === 'timestamp') damaged[12] = 0x9b;
-        if (windowFault === 'unsafe-ticks') {
+        if (windowFault === 'duration' || windowFault === 'duplicate-duration') {
+          // A complete, authorized frame and correct Cluster clock can still
+          // carry an unrepresentable or conflicting display interval.
+          const block = Buffer.from([0xa1, 0x85, 0x81, 0, 0, 0, 0x24]);
+          const group = windowFault === 'duration'
+            ? Buffer.concat([block, Buffer.from([0x9b, 0x87, 0x20, 0, 0, 0, 0, 0, 1])])
+            : Buffer.concat([Buffer.from([0x9b, 0x81, 7]), block, Buffer.from([0x9b, 0x81, 8])]);
+          res.end(Buffer.concat([damaged.subarray(0, 15), Buffer.from([0xa0, 0x80 | group.length]), group]));
+        } else if (windowFault === 'unsafe-ticks') {
           res.write(damaged.subarray(0, 13));
           res.end(Buffer.concat([Buffer.from([0x88, 0, 0x20, 0, 0, 0, 0, 0, 1]), damaged.subarray(15)]));
         } else if (windowFault === 'gap') res.end(Buffer.concat([damaged, Buffer.from([0xec, 0x84, 0xff, 0xff, 0xff, 0xff])]));
@@ -639,7 +647,8 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       assert.deepEqual(Buffer.from(await result.arrayBuffer()), method === 'HEAD' ? Buffer.alloc(0) : stripped);
     }
   }
-  for (windowFault of ['body', 'truncated', 'track', 'timestamp', 'unsafe-ticks', 'lace', 'x-stream-retained-bytes', 'x-stream-stripped-tracks', 'x-stream-stripped-bytes', 'ambiguous', 'date']) {
+  for (windowFault of ['body', 'truncated', 'track', 'timestamp', 'unsafe-ticks', 'duration', 'duplicate-duration', 'lace',
+    'x-stream-retained-bytes', 'x-stream-stripped-tracks', 'x-stream-stripped-bytes', 'ambiguous', 'date']) {
     const result = await fetch(app + '/media/remote/movie.mkv?' + window);
     assert.equal(result.headers.get('x-stream-strip-mode'), 'server', windowFault);
     assert.deepEqual(Buffer.from(await result.arrayBuffer()), stripped);
