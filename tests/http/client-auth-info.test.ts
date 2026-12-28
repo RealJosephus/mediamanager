@@ -157,7 +157,8 @@ test('the configured Web entry redirects GET and HEAD only to the operator-suppl
       assert.equal(await response.text(), '');
     }
   }
-  for (const webClientUrl of ['relative/path', 'file:///local/index.html', 'https://name:password@web.example']) {
+  for (const webClientUrl of ['relative/path', 'file:///local/index.html', 'https://name:password@web.example',
+    'https://web.example/client/?secret=private#add-source']) {
     assert.throws(() => registerClientDiscoveryRoutes(() => {}, testDouble<NonNullable<Parameters<typeof registerClientDiscoveryRoutes>[1]>>({ webClientUrl })), /MEDIAMANAGER_WEB_CLIENT_URL/u);
   }
 });

@@ -10,7 +10,8 @@ export const requiredValidationServices = ['browser', 'postgres'];
 test('browser landing copies just the public base and follows first-run state without affecting discovery', {
   timeout: 90000,
 }, async t => {
-  const instance = await freshInstance(t), supply = await browserInputs();
+  const client = 'https://client.example/app/';
+  const instance = await freshInstance(t, { webClientUrl: client + '#add-source' }), supply = await browserInputs();
   const browser = await chromium.launch({ executablePath: supply.executable, headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 320, height: 480 } });
@@ -33,6 +34,9 @@ test('browser landing copies just the public base and follows first-run state wi
   await page.goto(base + '/web/?returnUrl=https://invalid.example&private=discard#ignore');
   const address = page.locator('#server');
   assert.equal(await address.inputValue(), base);
+  const link = page.getByRole('link');
+  assert.equal(await link.getAttribute('href'), client + '#add-source=' + encodeURIComponent(base));
+  assert.equal(await link.getAttribute('rel'), 'noreferrer');
   await page.locator('#copy').click();
   await page.locator('output').filter({ hasText: '已复制' }).waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), base);
@@ -40,6 +44,7 @@ test('browser landing copies just the public base and follows first-run state wi
   for (const prefix of ['', '/emby', '/mediabrowser']) {
     await page.goto(base + prefix + '/web/index.html');
     assert.equal(await address.inputValue(), base);
+    assert.equal(await link.getAttribute('href'), client + '#add-source=' + encodeURIComponent(base));
     const info = await page.evaluate(async url => (await fetch(url, { headers: { Accept: 'text/html' } })).json(), base + prefix + '/web/');
     assert.equal(info.ProductName, 'MediaManager');
     assert.equal(info.StartupWizardCompleted, false);

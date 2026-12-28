@@ -2,7 +2,9 @@
 
 Run a focused test on the three CI platforms with the pinned Chromium build and a stopped Jellyfin SQLite input from the same run. For Emby, select `emby_web=true` in place of `web_clients=true` and use the Emby test path. Jellyfin serves the designated Web build on a separate origin. Emby uses the client captured from its official host for that run. [Workflow inputs](../../.github/workflows/ci.yml)
 
-The server root redirects to `web/`. To enter a separately hosted client there, set `MEDIAMANAGER_WEB_CLIENT_URL` to its absolute HTTP or HTTPS entry URL before starting the server. Without this setting, `web` and `web/` serve the same public discovery JSON as `GET System/Info/Public`. Both Web entry paths also accept HEAD. Hosted Emby clients use the independent discovery resources at `web/manifest.json`, `web/index.html`, and `web/strings/en-US.json`.
+The server root redirects to `web/`. A browser navigation opens the first-run or sign-in page. API requests to `web` and `web/` receive the public discovery JSON from `GET System/Info/Public`. Both paths also accept HEAD. Hosted Emby clients use the independent discovery resources at `web/manifest.json`, `web/index.html`, and `web/strings/en-US.json`.
+
+To redirect directly to a separately hosted client, set `MEDIAMANAGER_WEB_CLIENT_URL` to its absolute HTTP or HTTPS entry URL before starting the server. For MediaManager Client you can instead set it to a trusted deployment such as `https://client.example/app/#add-source`. This exact fragment enables a link on the landing page. It passes the public server origin and base path in the fragment for the user to verify in the client. The configured URL must omit credentials and query parameters. The client must be able to reach the server from the browser.
 
 ```sh
 gh workflow run ci.yml --ref main -f platform=all -f native_reference=true -f native_instance=true -f native_sqlite=true -f web_clients=true -f test_files=tests/web/jellyfin-backup.test.ts

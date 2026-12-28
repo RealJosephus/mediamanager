@@ -11,7 +11,8 @@ export function registerClientDiscoveryRoutes(add: RouteRegistrar,
   { webClientUrl, publicSystemInfo, language, isReady }: {
     webClientUrl?: string | null; publicSystemInfo: RouteHandler; language(): string; isReady(): boolean;
   }) {
-  const index: RouteHandler = context => serverLanding(language(), isReady(), context.embyPath, !!webClientUrl);
+  let invitation: URL | undefined;
+  const index: RouteHandler = context => serverLanding(language(), isReady(), context.embyPath, !!webClientUrl, invitation);
   let webEntry: RouteHandler = context => {
     const { headers } = context.request;
     const mode = headers['sec-fetch-mode'], dest = headers['sec-fetch-dest'];
@@ -29,7 +30,10 @@ export function registerClientDiscoveryRoutes(add: RouteRegistrar,
     if (!['http:', 'https:'].includes(client.protocol) || client.username || client.password) {
       throw new TypeError('MEDIAMANAGER_WEB_CLIENT_URL must be an HTTP or HTTPS client URL without credentials.');
     }
-    webEntry = () => new BinaryResult((_request, response) => {
+    if (client.hash === '#add-source') {
+      if (client.search) throw new TypeError('The add-source Web client entry must not contain a query.');
+      invitation = client;
+    } else webEntry = () => new BinaryResult((_request, response) => {
       response.writeHead(302, { Location: client.href, 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' });
       response.end();
     });

@@ -49,6 +49,8 @@ const origin = location.origin;
 let path = location.pathname.replace(/\/web(?:\/index\.html)?\/?$/i, '');
 if (box.dataset.alias === 'yes') path = path.slice(0, path.lastIndexOf('/'));
 box.value = origin + path;
+const link = document.getElementById('invite');
+if (link) link.hash = 'add-source=' + encodeURIComponent(box.value);
 document.getElementById('address').hidden = false;
 document.getElementById('copy').addEventListener('click', async () => {
   const status = document.getElementById('result');
@@ -66,9 +68,10 @@ const integrity = (value: string) => "'sha256-" + createHash('sha256').update(va
 const security = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; style-src "
   + integrity(css) + '; script-src ' + integrity(script);
 
-export function serverLanding(culture: string, ready: boolean, alias: boolean, client: boolean) {
+export function serverLanding(culture: string, ready: boolean, alias: boolean, client: boolean, invitation?: URL) {
   const [language, setup, connected, start, create, signIn, label, copy, copied, selected, open] = translation(culture);
   const title = ready ? connected : setup;
+  const href = invitation?.href.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') ?? './';
   const html = `<!doctype html>
 <html lang="${language}" dir="${language === 'he' || language === 'ar' ? 'rtl' : 'ltr'}">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -81,7 +84,7 @@ export function serverLanding(culture: string, ready: boolean, alias: boolean, c
 <div class="row"><input id="server" dir="ltr" spellcheck="false" readonly data-alias="${alias ? 'yes' : 'no'}">
 <button id="copy" type="button">${copy}</button></div>
 <output id="result" aria-live="polite" data-copied="${copied}" data-selected="${selected}"></output></div>
-<p>${ready ? signIn : create}</p>${client ? '<a href="./" rel="noreferrer">' + open + '</a>' : ''}
+<p>${ready ? signIn : create}</p>${client ? '<a ' + (invitation ? 'id="invite" ' : '') + 'href="' + href + '" rel="noreferrer">' + open + '</a>' : ''}
 </main><script>${script}</script></body></html>`;
   return BinaryResult.bytes(Buffer.from(html), 'text/html; charset=utf-8', { headers: {
     'Content-Security-Policy': security, 'Content-Language': language, 'Cache-Control': 'no-store',
