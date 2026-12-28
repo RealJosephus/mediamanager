@@ -84,10 +84,39 @@ function rewindSource(source: Record<string, unknown>, viewer?: Viewer | null) {
   return index == null ? source : { ...source, FullSubtitleStreamIndex: index };
 }
 
-export function embyPlaybackSources(value: unknown, selected?: unknown, viewer?: Viewer | null): unknown {
+interface AttachmentAccess { item: string; token: string }
+
+// Emby Web reads ASS fonts from Attachment streams and appends their
+// delivery paths to its server address. The native attachment collection
+// remains credential-free, including for metadata and administrative reads.
+function attachmentStreams(source: Record<string, unknown>, access?: AttachmentAccess) {
+  if (!access || !access.token || !/^[a-f\d]{32}$/iu.test(access.item)
+    || typeof source.Id !== 'string' || !/^[a-f\d]{32}$/iu.test(source.Id)
+    || source.LiveStreamId || source.IsInfiniteStream || !Array.isArray(source.MediaAttachments)
+    || !Array.isArray(source.MediaStreams) || !source.MediaStreams.some(row => isObject(row) && row.Type === 'Video')) return source;
+  const entries = source.MediaAttachments.filter(isObject);
+  const counts = new Map<number, number>();
+  for (const { Index } of entries) {
+    if (typeof Index === 'number') counts.set(Index, (counts.get(Index) ?? 0) + 1);
+  }
+  const fonts = [];
+  for (const { Index, FileName, Codec, MimeType } of entries) {
+    if (typeof Index !== 'number' || !Number.isSafeInteger(Index) || Index < 0 || counts.get(Index) !== 1) continue;
+    const name = typeof FileName === 'string' ? FileName.split(/[\\/]/u).at(-1)?.trim() : undefined;
+    if (!name || name.length > 512 || /[\x00-\x1f\x7f]/u.test(name)) continue;
+    const codec = typeof Codec === 'string' && Codec ? Codec.toLowerCase() : /\.(tt[fc]|ot[fc])$/iu.exec(name)?.[1]?.toLowerCase();
+    if (!codec || !/^(?:tt[fc]|ot[fc])$/u.test(codec)) continue;
+    const path = `/Videos/${access.item}/${source.Id}/Attachments/${Index}`;
+    fonts.push({ Type: 'Attachment', Index, Codec: codec.startsWith('ot') ? 'otf' : 'ttf', DisplayTitle: name, MimeType,
+      IsExternal: false, DeliveryUrl: path + '?api_key=' + encodeURIComponent(access.token) });
+  }
+  return fonts.length ? { ...source, MediaStreams: [...source.MediaStreams, ...fonts] } : source;
+}
+
+export function embyPlaybackSources(value: unknown, selected?: unknown, viewer?: Viewer | null, access?: AttachmentAccess): unknown {
   if (!isObject(value) || !Array.isArray(value.MediaSources)) return value;
   const sources = value.MediaSources;
-  const projected = sources.map(source => isObject(source) ? rewindSource(audioTracks(source, selected), viewer) : source);
+  const projected = sources.map(source => isObject(source) ? attachmentStreams(rewindSource(audioTracks(source, selected), viewer), access) : source);
   if (projected.every((source, i) => source === sources[i])) return value;
   return { ...value, MediaSources: projected };
 }

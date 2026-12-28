@@ -192,7 +192,9 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
     const id = itemId(context), viewer = await user(context, options.UserId);
     const info = await playback.info(id, { ...options, auth: context.auth, user: viewer,
       posted: method === 'POST', embyClient: context.embyClient, remoteEndPoint: context.remoteEndPoint, request: context.request, signal: context.signal });
-    const result = context.embyClient ? embyPlaybackSources(info, options.SubtitleStreamIndex, viewer) : info;
+    const access = context.embyClient && id && viewer?.Policy.EnableMediaPlayback && !context.auth.IsApiKey && context.auth.Token
+      ? { item: id, token: context.auth.Token } : undefined;
+    const result = context.embyClient ? embyPlaybackSources(info, options.SubtitleStreamIndex, viewer, access) : info;
     return new HttpResult(200, result, { headers: { 'Cache-Control': 'private, no-store' } });
   }, { body: method === 'POST', optionalBody: true, bindBody: validatePlaybackBody });
   for (const method of ['GET', 'HEAD']) add(method, '/Audio/{itemId}/universal', async context => {
