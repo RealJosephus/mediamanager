@@ -277,7 +277,7 @@ if (isCliEntry(import.meta)) {
     try {
       const result = await runEmby(process.argv[2], argv);
       if ('loginAccountIds' in result) {
-        const { loginAccountIds: _private, ...summary } = result;
+        const { loginAccountIds: _private, loginNames: _names, ...summary } = result;
         console.log(JSON.stringify(summary, null, 2));
       } else console.log(JSON.stringify(result, null, 2));
     } catch (error) {

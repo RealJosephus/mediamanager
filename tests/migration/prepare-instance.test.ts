@@ -440,12 +440,15 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
     assert.equal(localUser.Configuration.PlayDefaultAudioTrack, false);
     assert.equal(localUser.Configuration.EnableLocalPassword, false);
     assert.equal(await outstanding(), 0);
+    await runtime.users.createUser({ Name: 'New member', Password: readerPassword });
   } finally { await runtime.close(); }
   const returned = path.join(fixture.directory, 'Returned');
   const exported = await runEmby('export', ['--source', instance, '--output', returned, ...args]);
   assert.doesNotMatch(await readFile(exported.report, 'utf8'), /Emby\.Server\.Implementations\.Playlists\.PlaylistsFolder/);
   assert.equal(await readFile(path.join(returned, path.relative(source, reader), 'config.xml'), 'utf8'), playbackSettings);
-  assert.equal((await runEmby('inspect', ['--source', returned])).counts.users, 6);
+  assert.equal((await runEmby('inspect', ['--source', returned])).counts.users, 7);
+  assert.equal(exported.loginReviews, 1);
+  assert.deepEqual(exported.loginNames, ['New member']);
   const savedId = (await readFile(path.join(instance, 'data/data/device.txt'), 'utf8')).trim();
   const restore = await runEmby('inspect', ['--source', returned, '--accounts', 'list']);
   assert.equal(restore.restoredServerId, savedId);
@@ -479,6 +482,11 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
       body: JSON.stringify({ Username: 'Alice', Pw: password }) });
     assert.equal(auth.status, 200);
     assert.equal((await auth.json()).User.Policy.IsAdministrator, true);
+    const newMember = await fetch(url + '/Users/AuthenticateByName', { method: 'POST', signal: t.signal,
+      headers: { 'Content-Type': 'application/json', Authorization: 'MediaBrowser Client="Setup", Device="Isolated", DeviceId="member", Version="1"' },
+      body: JSON.stringify({ Username: 'New member', Pw: readerPassword }) });
+    assert.equal(newMember.status, 200);
+    assert.equal((await newMember.json()).User.Policy.IsAdministrator, false);
   } finally { await restored.close(); }
 });
 

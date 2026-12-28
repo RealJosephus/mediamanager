@@ -372,6 +372,7 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
         administratorIds: reviewedAdministrators?.map(a => a.id),
         ...'restoredServerId' in plan && plan.restoredServerId && { restoredServerId: plan.restoredServerId },
         issueCounts: result.issueCounts, loginReviews: result.loginReviews, loginAccountIds: result.loginAccountIds,
+        ...direction === 'to-emby' && result.loginNames && { loginNames: result.loginNames },
         playbackNotes: result.playbackNotes,
         verified: !result.conflicts && !result.issues, schema: plan.schema };
     } finally {

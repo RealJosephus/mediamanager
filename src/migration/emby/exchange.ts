@@ -51,7 +51,7 @@ const emptyCounts = (): Record<ExchangeStatus, number> => ({
 });
 export type ExchangeResult = ExchangeStats & {
   output: string; issues: number; conflicts: number; report: string;
-  issueCounts: Record<ExchangeStatus, number>; loginReviews: number; loginAccountIds: string[]; playbackNotes: number;
+  issueCounts: Record<ExchangeStatus, number>; loginReviews: number; loginAccountIds: string[]; loginNames?: string[]; playbackNotes: number;
 };
 type ProviderIndex<Entry> = Map<string, Map<string, Entry>>;
 type InputAssets = CollectedAssets & { targetLibrary: string; libraryRoots: string[] };
@@ -295,6 +295,8 @@ function assertExchangeResult(value: unknown, output: string): asserts value is 
     || !count(value.issues) || !count(value.conflicts) || !count(value.loginReviews) || !count(value.playbackNotes) || !record(value.issueCounts)
     || !Array.isArray(value.loginAccountIds) || value.loginAccountIds.length !== value.loginReviews
     || new Set(value.loginAccountIds).size !== value.loginReviews
+    || value.loginNames !== undefined && (!Array.isArray(value.loginNames) || value.loginNames.length !== value.loginReviews ||
+      value.loginNames.some(name => typeof name !== 'string' || !name.trim()) || new Set(value.loginNames).size !== value.loginReviews)
     || !value.loginAccountIds.every(id => typeof id === 'string' && nativeGuid(id) === id)) {
     throw new Error('Invalid prepared migration result');
   }
@@ -663,8 +665,16 @@ export async function exchange({
     // comparison projections have gone out of scope. Only conflicts need
     // rows from the previous target when sealing its new receipt.
     const committedDb = connect(target, targetType, true);
+    let loginNames: string[] | undefined;
     try {
       const committed = getCatalog(targetType, committedDb, targetId, silent, store);
+      // The target may have different user IDs or names. Use only its
+      // committed rows. Do not copy entire accounts into the receipt.
+      if (targetType === 'emby' && loginAccountIds.length) {
+        const names = loginAccountIds.map(id => committed.rows.get('user/' + id)?.Username);
+        if (names.every((name): name is string => typeof name === 'string' && !!name.trim()) &&
+          new Set(names).size === names.length && names.join('\n').length + 2 * names.length <= 2048) loginNames = names;
+      }
       await removeDeletedLibraries?.(committed.rows);
       importedMarkerReader = targetType === 'jellyfin' && Boolean(committedDb.prepare(
         'SELECT 1 FROM MediaSegments WHERE SegmentProviderId=? LIMIT 1').get(markerProviderId));
@@ -736,6 +746,7 @@ export async function exchange({
       issueCounts,
       loginReviews,
       loginAccountIds,
+      ...loginNames && { loginNames },
       playbackNotes,
       report: path.join(output, stateDirectory, 'report.json'),
     };
