@@ -297,7 +297,8 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
       const storage = await planStorage(['--instance', receipt.output, '--schema', plan.schema, '--postgres-url-env', pgVariable,
         ...['--paths', '--rclone-mounts'].flatMap(k => args[k] ? [k, args[k]] : []),
         '--output', plan.output + '.storage.json'], env, mappings(original));
-      return { ...receipt, storage: storage.output, ready: storage.ready && !!storage.output };
+      if (!storage.ready || !storage.output) return { ...receipt, ready: false };
+      return { ...receipt, storage: storage.output, ready: true };
     } catch { return { ...receipt, ready: false }; }
   }
   return { ...receipt, ready: plan.storage?.ready === true &&
