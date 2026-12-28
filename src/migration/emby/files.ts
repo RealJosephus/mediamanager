@@ -16,6 +16,7 @@ import {
   mkdir,
   readdir,
   realpath,
+  rename,
   readFile,
   rm,
   rmdir,
@@ -360,10 +361,28 @@ export async function sealState(
   providerState: ProviderReceipts,
 ) {
   const state = path.join(root, stateDirectory);
-  const captured = await cloneDirectory(source, path.join(state, 'origin'), { skipState: true, metadataRoot: inputAssets.directory });
+  // Both sources here are disposable verified copies in the same private
+  // publication. Rename them into the receipt instead of duplicating a
+  // potentially huge Emby library, database and artwork a second time.
+  const build = await directory(path.dirname(root));
+  if (root !== path.join(build, 'target') || path.basename(build) !== 'build'
+    || !/^\.mm-exchange-[0-9a-f]{32}$/u.test(path.basename(path.dirname(build))))
+    throw new Error('Expected a private exchange build');
+  await directory(state);
+  async function retain(input: string, name: string, output: string) {
+    const destination = path.join(state, output);
+    if (input !== path.join(build, name) || await directory(input) !== input || await exists(destination))
+      throw new Error('Refusing to move data outside the private exchange');
+    const before = await inventory(input);
+    await rename(input, destination);
+    const after = await inventory(destination);
+    if (JSON.stringify(before) !== JSON.stringify(after)) throw new Error('The retained exchange generation changed');
+    return after;
+  }
+  const captured = await retain(source, 'source', 'origin');
   const external = inputAssets.extra && inputAssets.directory;
   const assetHash = external
-    ? hash(JSON.stringify(await cloneDirectory(external, path.join(state, 'source-metadata'), { metadataRoot: external })))
+    ? hash(JSON.stringify(await retain(external, 'input-metadata', 'source-metadata')))
     : null;
   const base = { ...rowChunks, assets, aliases, providerState };
   await writeJson(path.join(state, 'base.json'), base);

@@ -600,6 +600,11 @@ export async function exchange({
     );
     const assets = { ...metadata, libraries: libraryAssets, paths: pathMaps,
       libraryRoots: { source: inputAssets.libraryRoots, target: [libraryRoot(output, targetType)] } };
+    // This is the last consumer of the private input path. No PostgreSQL
+    // commit is allowed until the entire return generation has been sealed.
+    const inputHash = prepareTarget
+      ? await prepareTarget(target, jellyDb(target), sourceId, targetId, work, { capturedSource: captured })
+      : null;
     await sealState(
       target,
       targetType,
@@ -626,9 +631,6 @@ export async function exchange({
       yield buffer + ']}\n';
     }
     await writeFile(path.join(target, stateDirectory, 'report.json'), reportJson(), { mode: 0o600 });
-    const inputHash = prepareTarget
-      ? await prepareTarget(target, jellyDb(target), sourceId, targetId, work, { capturedSource: captured })
-      : null;
     const result = {
       output,
       ...stats,
