@@ -15,6 +15,7 @@
     "test": "npm run build && npm run typecheck:tools && npm run typecheck:tests && node tools/validation/run.ts --profile full",
     "test:core": "node --test tests/core/*.test.ts tests/compat/*.test.ts tests/users/*.test.ts tests/library/*.test.ts tests/playback/*.test.ts tests/sessions/*.test.ts tests/http/*.test.ts tests/database/domain-store.test.ts",
     "start": "node src/main.js",
+    "instance:prepare": "node tools/database/prepare-instance.ts",
     "plugins": "node tools/plugins.ts",
     "test:startup": "node --test tests/core/main.test.ts",
     "db:import": "node tools/database/import-jellyfin.ts",

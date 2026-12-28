@@ -48,7 +48,7 @@ async function smokeRuntime(root: string) {
   const { createCanvas } = await import('@napi-rs/canvas'); assert.ok(createCanvas(1, 1).toBuffer('image/png').length);
   assert.equal(typeof (await import('koffi')).default.load, 'function');
   await import(pathToFileURL(path.join(root, 'src/main.js')).href);
-  for (const filename of ['import-jellyfin.ts', 'export-jellyfin.ts']) {
+  for (const filename of ['prepare-instance.ts', 'import-jellyfin.ts', 'export-jellyfin.ts']) {
     assert.match(await nodeCommand([path.join(root, 'tools/database', filename), '--help'], { cwd: root }), /Usage:/u);
   }
   assert.match(await nodeCommand([path.join(root, 'tools/publish-target.ts'), '--help'], { cwd: root }), /Usage:/u);

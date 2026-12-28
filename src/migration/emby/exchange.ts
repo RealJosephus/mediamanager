@@ -3,8 +3,7 @@ import { channel } from 'node:diagnostics_channel';
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
-import { canonicalNativeSqliteSchema } from '../../database/sqlite-schema.js';
-import { pinnedNativeSqliteMigrationHistory } from '../../database/native-envelope.js';
+import { createInstanceSeed } from '../instance-seed.js';
 import { nativeGuid } from '../../users/native.js';
 import { parsePasswordHash, verifyPasswordHash } from '../../core/password.js';
 import { failureProperty } from '../../core/operation-failure.js';
@@ -139,24 +138,8 @@ async function assertInput(root: string, type: ExchangeEndpoint) {
   }
 }
 async function createJellyfin(root: string, srcIdentity: string) {
-  await mkdir(path.join(root, 'data/data'), { recursive: true, mode: 0o700 });
-  await mkdir(path.join(root, 'config'), { mode: 0o700 });
   const id = nativeGuid(digest(srcIdentity).slice(0, 32)).replaceAll('-', '').toLowerCase();
-  await writeFile(path.join(root, 'data/data/device.txt'), id, { mode: 0o600 });
-  const db = new DatabaseSync(jellyDb(root));
-  try {
-    for (const ddl of canonicalNativeSqliteSchema().ddl.sort(
-      (a, b) => Number(!a.startsWith('CREATE TABLE')) - Number(!b.startsWith('CREATE TABLE')),
-    ))
-      db.exec(ddl);
-    const put = db.prepare('INSERT INTO __EFMigrationsHistory VALUES(?,?)');
-    db.exec('BEGIN');
-    for (const { MigrationId, ProductVersion } of pinnedNativeSqliteMigrationHistory)
-      put.run(MigrationId, ProductVersion);
-    db.exec('COMMIT');
-  } finally {
-    db.close();
-  }
+  await createInstanceSeed(root, id);
 }
 const phase = channel('mediamanager.emby.exchange.phase');
 const silent = () => {};
