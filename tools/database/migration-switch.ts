@@ -13,14 +13,14 @@ import { ReviewError } from './migration-plan.ts';
 type Destination = { output: string; storage?: string; verified: boolean; ready?: boolean; schema?: string;
   issues?: number; loginReviews?: number; conflicts?: number };
 
-// An administrator can finish setting passwords only after sign-in. Permit
-// that one follow-up when every other imported user is actually disabled.
+// Check the owner and pending accounts without treating other working
+// logins or accounts deliberately disabled at the source as failures.
 async function checkAccounts(env: ProductionEnvironment, schema: string, serverId: string, owner: string, expected: number) {
   const connectionString = env.MEDIAMANAGER_POSTGRES;
   if (!connectionString) throw new ReviewError('changed');
   const db = await PostgresDatabase.open({ connectionString, schema, deferRuntimeSchemaInitialization: true });
   try {
-    await db.transaction(async session => {
+    return await db.transaction(async session => {
       if ((await session.readInstanceBinding())?.serverId !== serverId) throw new ReviewError('changed');
       const users = await session.rows('Users', { columns: ['Id'] });
       const granted = async (permission: 'IsAdministrator' | 'IsDisabled') => new Set(
@@ -28,9 +28,10 @@ async function checkAccounts(env: ProductionEnvironment, schema: string, serverI
           where: { Kind: permissionNames.indexOf(permission), Value: true } }))
           .map(row => nativeGuid('UserId' in row && row.UserId)));
       const admins = await granted('IsAdministrator'), disabled = await granted('IsDisabled');
-      if (users.length !== expected + 1 || admins.size !== 1 || !admins.has(owner) || disabled.size !== expected ||
-        disabled.has(owner) || !users.every(user => 'Id' in user && (nativeGuid(user.Id) === owner || disabled.has(nativeGuid(user.Id)))))
+      const ids = users.map(user => nativeGuid('Id' in user && user.Id)).sort();
+      if (admins.size !== 1 || !admins.has(owner) || !ids.includes(owner) || disabled.size < expected || disabled.has(owner))
         throw new ReviewError('changed');
+      return JSON.stringify([ids, [...disabled].sort()]);
     }, { readOnly: true, isolation: 'repeatable-read' });
   } finally { await db.close(); }
 }
@@ -58,10 +59,8 @@ export async function planActivation(selector: string, env: ProductionEnvironmen
     .concat(path.join(output, 'data/data/device.txt'), ...(result.storage ? [result.storage] : [])).map(privateFile));
   const captured = await generation();
   const settings = await inspectInstanceConfiguration(output);
-  const verifyAccounts = async () => {
-    if (disabledAccounts && owner) await checkAccounts(env, next.postgresSchema, settings.serverId, owner, disabledAccounts);
-  };
-  await verifyAccounts();
+  const verifyAccounts = async () => owner ? checkAccounts(env, next.postgresSchema, settings.serverId, owner, disabledAccounts) : undefined;
+  const accounts = await verifyAccounts();
   const network = settings.networkConfiguration;
   if (!network || !Number.isInteger(network.InternalHttpPort) || !network.InternalHttpPort) return;
   const previous = path.join(path.dirname(selector), 'previous-' + randomUUID() + '.json');
@@ -73,7 +72,7 @@ export async function planActivation(selector: string, env: ProductionEnvironmen
     async prepare(failed: () => void): Promise<MigrationActivation> {
       if (await privateFile(selector) !== selected || (await generation()).some((hash, i) => hash !== captured[i]))
         throw new ReviewError('changed');
-      await verifyAccounts();
+      if (await verifyAccounts() !== accounts) throw new ReviewError('changed');
       const staged = path.join(path.dirname(selector), '.' + randomUUID() + '.json');
       const provision = { ...env };
       for (const name of ['MEDIAMANAGER_INSTANCE', 'MEDIAMANAGER_STORAGE', 'MEDIAMANAGER_POSTGRES_SCHEMA']) delete provision[name];

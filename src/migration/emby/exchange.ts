@@ -13,7 +13,7 @@ import { changedRows } from './reconcile.js';
 import { activeSystemRoots, alignIdentities, translatedKey, translatedRows } from './identities.js';
 import type { IdentityMap } from './identity-map.js';
 import { writeJellyfin } from './write-jellyfin.js';
-import { exportedSubtitlePolicy } from './subtitle-policy.js';
+import { exportedSubtitlePolicy } from './account-policy.js';
 import { writeEmby } from './write-emby.js';
 import { openPublication } from './publication.js';
 import type { ExchangeDirection, PreparedPublication, PublicationInputHash } from './publication.js';
@@ -32,7 +32,7 @@ import {
   mergeAssets,
 } from './files.js';
 import type { ExchangeBaseline } from './files.js';
-import { fromBlob } from './format.js';
+import { fromBlob, itemTypes } from './format.js';
 import { chapterMarkerName, isMarkerField, markerProviderId } from './chapter-markers.js';
 import { attachSkipper, projectSkipper } from '../intro-skipper.js';
 import type { ExchangeChange, ExchangeEndpoint, ExchangeReport, ExchangeRow, ExchangeRows, ExchangeStatus, NativeRow, ProviderConflictReceipt, ProviderEditReceipt, ProviderReceipts, RetainFieldBaseline, RetainRowBaseline } from './exchange-contracts.js';
@@ -530,6 +530,13 @@ export async function exchange({
           } else {
             createdAdminId = await writeJellyfin(targetDb, writes, targetView, aligned, report, {
               embyRoot: captured,
+              folderId(value) {
+                if (sourceView.endpoint !== 'emby') throw new Error('Expected an Emby account.');
+                const folder = /^\d{1,19}$/.test(value) ? sourceView.idMap.get(BigInt(value)) : nativeGuid(value);
+                if (!folder || sourceView.rows.get('item/' + folder)?.type !== itemTypes[4])
+                  throw new Error('Unknown library identity.');
+                return aliases.items[folder] ?? folder;
+              },
               adminUser,
               adminPassword,
               creditsEnd,

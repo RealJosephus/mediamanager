@@ -17,7 +17,7 @@ import { tableDefinition, quoteIdentifier as q } from '../../database/model.js';
 import { searchHistoryClient, searchHistoryKey } from '../../sessions/search-history.js';
 import { failureProperty } from '../../core/operation-failure.js';
 import { subtitlePermissionKinds } from '../../users/subtitle-permissions.js';
-import { ambiguousPolicyDirectories, importedSubtitlePolicy } from './subtitle-policy.js';
+import { ambiguousPolicyDirectories, importedAccount } from './account-policy.js';
 import {
   itemTypes,
   musicArtistType,
@@ -48,6 +48,7 @@ type WriterDatabase = Pick<DatabaseSync, 'prepare' | 'exec'>;
 type JellyfinCatalog = ReturnType<typeof jellyfinCatalog>;
 export type EmbySource = Pick<ReturnType<typeof embyCatalog>, 'users'> & { rows: ExchangeRows };
 type WriteOptions = { store?: CatalogStore; embyRoot?: string; adminUser?: string; adminPassword?: string; creditsEnd?: 'preserve' | 'runtime';
+  folderId?: (value: string) => string;
   skipperTarget?: AttachedSkipperLayout; previousSource?: ExchangeRows; previousTarget?: ExchangeRows;
   retainRowBaseline?: RetainRowBaseline | null; retainFieldBaseline?: RetainFieldBaseline };
 type ResolveItemId = (id: string) => string;
@@ -410,7 +411,7 @@ function refreshSeriesKeys(db: WriterDatabase, targetRows: ExchangeRows, sourceR
   }
 }
 export async function writeJellyfin(database: WriterDatabase, changes: Iterable<ExchangeChange>, catalog: JellyfinCatalog, source: EmbySource,
-  report: ExchangeReport, { embyRoot, adminUser, adminPassword, creditsEnd, skipperTarget, previousSource, previousTarget,
+  report: ExchangeReport, { embyRoot, adminUser, adminPassword, creditsEnd, skipperTarget, previousSource, previousTarget, folderId = nativeGuid,
     retainRowBaseline, retainFieldBaseline, store }: WriteOptions = {}): Promise<string | null> {
   const db = withWriteStatements(database);
   const storedItemId: ResolveItemId = id => sqliteText(catalog.storedItemIds?.get(id) ?? id);
@@ -462,6 +463,8 @@ export async function writeJellyfin(database: WriterDatabase, changes: Iterable<
         const account = source.users.get(id);
         const original: unknown = account ? JSON.parse(String(account.data)) : {};
         const admin = id === adminId;
+        const access = admin ? undefined : await importedAccount(embyRoot, original, account?.guid, id, report,
+          ambiguousPolicies ??= ambiguousPolicyDirectories(source.users.values()), folderId);
         const internal = writeStatement(db, 'SELECT COALESCE(MAX(InternalId),0)+1 AS next FROM Users').get()?.next;
         insert(db, 'Users', {
           ...defaults('Users'),
@@ -471,35 +474,26 @@ export async function writeJellyfin(database: WriterDatabase, changes: Iterable<
           NormalizedUsername: upperInvariant(value.Username),
           AuthenticationProviderId: AUTHENTICATION_PROVIDER,
           PasswordResetProviderId: PASSWORD_RESET_PROVIDER,
-          Password: admin ? adminHash : inaccessible,
+          Password: admin ? adminHash : access?.password ?? inaccessible,
           RememberAudioSelections: 1,
           RememberSubtitleSelections: 1,
           EnableUserPreferenceAccess: 1,
+          ...access?.settings,
         });
         if (admin) createdAdminId = id;
         for (const [i, name] of permissionNames.entries()) {
           const permission = admin
             ? name === 'IsAdministrator' || name === 'EnableMediaPlayback' || name === 'EnableAllFolders'
-            : name === 'IsDisabled' ||
-              (failureProperty(failureProperty(original, 'Policy'), name) === true &&
-                !['IsAdministrator', 'EnableAllFolders', 'EnableSubtitleManagement'].includes(name));
+            : access?.permissions.has(name);
           insert(db, 'Permissions', { UserId: id, Kind: i, Value: permission ? 1 : 0, RowVersion: 0 });
         }
-        if (!admin && account) {
-          ambiguousPolicies ??= ambiguousPolicyDirectories(source.users.values());
-          const grants = await importedSubtitlePolicy(embyRoot, original, account.guid, id, report, ambiguousPolicies);
+        if (access) {
+          for (const pref of access.preferences) insert(db, 'Preferences', { UserId: id, ...pref, RowVersion: 0 });
+          for (const schedule of access.schedules) insert(db, 'AccessSchedules', { UserId: id, ...schedule });
           for (const action of ['download', 'remove'] as const) {
-            if (grants[action]) insert(db, 'Permissions', { UserId: id, Kind: subtitlePermissionKinds[action], Value: 1, RowVersion: 0 });
+            if (access.subtitles[action]) insert(db, 'Permissions', { UserId: id, Kind: subtitlePermissionKinds[action], Value: 1, RowVersion: 0 });
           }
         }
-        if (!admin)
-          report(
-            'requires-action',
-            'user',
-            id,
-            'login',
-            'set a target password and review library access before enabling',
-          );
       } else if (fields.includes('Username'))
         update(
           db,

@@ -29,7 +29,7 @@ import { translatedRows } from '../../src/migration/emby/identities.js';
 import { changesBetween } from '../../src/migration/emby/reconcile.js';
 import { exchange } from '../../src/migration/emby/exchange.js';
 import { permissionNames } from '../../src/users/native.js';
-import { exportedSubtitlePolicy } from '../../src/migration/emby/subtitle-policy.js';
+import { exportedSubtitlePolicy } from '../../src/migration/emby/account-policy.js';
 import { authenticatePassword } from '../../src/core/password.js';
 import { projectStream } from '../../src/library/media-streams.js';
 import { collectAssets, projectAssetRows } from '../../src/migration/emby/assets.js';

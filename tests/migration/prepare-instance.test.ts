@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { PostgresDatabase } from '../../src/database/postgres.js';
+import { createPasswordHash } from '../../src/core/password.js';
 import { startProductionInstance } from '../../src/main.js';
 import { SystemLifecycle } from '../../src/system/lifecycle.js';
 import { createMigrationService } from '../../tools/database/migration-service.ts';
@@ -187,12 +188,24 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   const users = fixture.emby.prepare('INSERT INTO accounts.LocalUsersv2 VALUES(?,?,?)');
   users.run(1, toBlob(exchangeId(1)), JSON.stringify({ Name: 'Viewer', Password: 'never print credentials' }));
   users.run(2, toBlob(exchangeId(2)), JSON.stringify({ Name: 'Alice' }));
+  const readerPassword = randomUUID();
+  const readerVerifier = await createPasswordHash(readerPassword);
+  users.run(3, toBlob(exchangeId(3)), JSON.stringify({ Name: 'Reader', Password: readerVerifier, UsesIdForConfigurationPath: true,
+    Policy: { IsDisabled: true, EnableContentDeletion: true } }));
+  users.run(4, toBlob(exchangeId(4)), JSON.stringify({ Name: 'Inactive', Password: readerVerifier,
+    Policy: { IsDisabled: true, IsAdministrator: false, EnableMediaPlayback: true, EnableAllDevices: true } }));
   const source = await stoppedEmby(fixture), instance = path.join(fixture.directory, 'Imported');
+  const reader = path.join(source, 'config/users', exchangeId(3).replaceAll('-', ''));
+  await mkdir(reader, { recursive: true });
+  await writeFile(path.join(reader, 'policy.xml'), '<UserPolicy><IsAdministrator>false</IsAdministrator><IsDisabled>false</IsDisabled>' +
+    '<EnableAllDevices>true</EnableAllDevices><EnableMediaPlayback>true</EnableMediaPlayback><EnableAllFolders>true</EnableAllFolders>' +
+    '<BlockedTags><string>Restricted</string></BlockedTags><EnableRemoteAccess>false</EnableRemoteAccess>' +
+    '<MaxParentalRating>12</MaxParentalRating><SimultaneousStreamLimit>2</SimultaneousStreamLimit></UserPolicy>');
   const schema = 'emby_setup_' + randomUUID().replaceAll('-', '').slice(0, 20), password = randomUUID();
   const args = ['--postgres-url-env', 'MEDIAMANAGER_TEST_POSTGRES', '--schema', schema];
   const inspect = ['--source', source];
   assert.equal(Object.hasOwn(await runEmby('inspect', inspect), 'embyAccounts'), false);
-  const accounts = [{ id: exchangeId(1), name: 'Viewer' }, { id: exchangeId(2), name: 'Alice' }];
+  const accounts = ['Viewer', 'Alice', 'Reader', 'Inactive'].map((name, i) => ({ id: exchangeId(i + 1), name }));
   const inventory = await runEmby('inspect', [...inspect, '--accounts', 'list']);
   assert.deepEqual(inventory.embyAccounts, accounts);
   assert.doesNotMatch(JSON.stringify(inventory), /never print credentials/);
@@ -203,6 +216,7 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   assert.equal(imported.loginReviews, 1);
   assert.equal(imported.issueCounts['requires-action'], 1);
   assert.equal(imported.issues, 1);
+  assert.ok(!(await readFile(imported.report, 'utf8')).includes(readerVerifier));
   const root = await realpath(fixture.directory), selector = path.join(root, 'current.json');
   const previous = path.join(root, 'previous');
   const env = { MEDIAMANAGER_INSTANCE: previous, MEDIAMANAGER_POSTGRES_SCHEMA: 'prior',
@@ -242,10 +256,26 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
     const { User } = await login.json();
     assert.equal(User.Name, 'Alice');
     assert.equal(User.Policy.IsAdministrator, true);
+    const signIn = (Username: string) => fetch(base + '/Users/AuthenticateByName', { method: 'POST', signal: t.signal,
+      headers: { 'Content-Type': 'application/json', Authorization: 'MediaBrowser Client="Setup", Device="Isolated", DeviceId="reader", Version="1"' },
+      body: JSON.stringify({ Username, Pw: readerPassword }) });
+    const reply = await signIn('Reader');
+    assert.equal(reply.status, 200);
+    const { User: { Policy } } = await reply.json();
+    assert.equal(Policy.IsAdministrator, false);
+    assert.equal(Policy.IsDisabled, false);
+    assert.equal(Policy.EnableAllFolders, true);
+    assert.equal(Policy.EnableContentDeletion, false);
+    assert.equal(Policy.EnableMediaPlayback, true);
+    assert.equal(Policy.EnableRemoteAccess, false);
+    assert.equal(Policy.MaxParentalRating, 12);
+    assert.deepEqual(Policy.BlockedTags, ['Restricted']);
+    assert.equal(Policy.MaxActiveSessions, 2);
+    assert.ok([401, 403].includes((await signIn('Inactive')).status));
   } finally { await runtime.close(); }
   const returned = path.join(fixture.directory, 'Returned');
   await runEmby('export', ['--source', instance, '--output', returned, ...args]);
-  assert.equal((await runEmby('inspect', ['--source', returned])).counts.users, 2);
+  assert.equal((await runEmby('inspect', ['--source', returned])).counts.users, 4);
 });
 
 test('preparation rejects ambiguous plans before creating a directory or opening PostgreSQL', async t => {

@@ -8,7 +8,7 @@ import { failureProperty } from '../../core/operation-failure.js';
 import { searchHistoryKey } from '../../sessions/search-history.js';
 import { int64 } from '../../sessions/user-data.js';
 import { exists } from './files.js';
-import { configName } from './subtitle-policy.js';
+import { configName } from './account-policy.js';
 import type { SubtitlePermissions } from '../../users/subtitle-permissions.js';
 import {
   itemTypes,
