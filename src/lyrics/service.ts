@@ -19,7 +19,7 @@ import type { IdentityAccessMap } from '../storage/identity-mapping.js';
 import type { VirtualFileSystem } from '../storage/vfs.js';
 import type { UserSnapshot } from '../users/user-contracts.js';
 import type { LyricExtension } from './contract.js';
-import type { LyricItem, LyricLibrary, LyricMutationService, LyricRefreshService, LyricSignalOptions, LyricWriteOptions } from './mutations.js';
+import type { LyricItem, LyricLibrary, LyricMutationService, LyricRefreshService, LyricSignalOptions, LyricWriteOptions, LyricDownloadOptions } from './mutations.js';
 import type { LyricSearchOptions } from './providers.js';
 
 type Awaitable<Result> = Result | PromiseLike<Result>;
@@ -140,7 +140,7 @@ export class LyricService {
   queueRefresh(item: LyricItem) { return queueLyricRefresh(this, item); }
   search(item: LyricItem, options?: LyricSearchOptions) { return searchRemoteLyrics(this, item, options); }
   readRemote(id: string, options?: LyricSignalOptions) { return readRemoteLyrics(this, id, options); }
-  download(item: LyricItem, id: string, options?: LyricWriteOptions) { return downloadRemoteLyrics(this, item, id, options); }
+  download(item: LyricItem, id: string, options?: LyricDownloadOptions) { return downloadRemoteLyrics(this, item, id, options); }
 
   // WITH HOLD freezes the Native stream selection while file operations run
   // outside the read transaction. The later real metadata refresh can write.

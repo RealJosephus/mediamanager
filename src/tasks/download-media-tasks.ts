@@ -8,9 +8,11 @@ import { idKey, sameId } from '../library/records.js';
 import { movieNativeType } from '../library/video-file-resolver.js';
 import type { downloadSubtitle } from '../playback/subtitle-storage.js';
 import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
-import { probeCompleteMedia } from '../storage/probe-lifecycle.js';
+import { probeCompleteMedia, probeFileProtocol } from '../storage/probe-lifecycle.js';
+import { identityPathStyle } from '../storage/uri.js';
+import { StorageError } from '../storage/errors.js';
 import { nativeGuid } from '../users/native.js';
-import { lyricRefreshOptions } from '../lyrics/mutations.js';
+import { LyricAlreadyPresent, lyricRefreshOptions, type LyricDownloadOptions } from '../lyrics/mutations.js';
 import { ScheduledTaskWorker } from './refresh-library-task.js';
 import type { PostgresDatabase } from '../database/postgres.js';
 import type { PostgresStore } from '../database/query-contracts.js';
@@ -47,7 +49,7 @@ interface DownloadMediaServices extends SubtitleDestinationOptions {
   lyrics: {
     search(item: DownloadTaskItem, input: { signal: AbortSignal; isAutomated: true; libraryOptions: DownloadLibraryOptions }):
       readonly { Id: string }[] | PromiseLike<readonly { Id: string }[]>;
-    download(item: DownloadTaskItem, id: string, input: { signal: AbortSignal }): unknown;
+    download(item: DownloadTaskItem, id: string, input: LyricDownloadOptions & { signal: AbortSignal }): unknown;
   };
   metadata?: { refreshLiveItem(item: DownloadTaskItem, options: DownloadRefreshOptions): unknown };
   plugins: { entries(kind: 'lyric'): readonly { name: string }[]; entries(kind: 'subtitle'): readonly SubtitleExtension[] };
@@ -60,16 +62,55 @@ function refreshDownloadedMedia(services: DownloadMediaServices, item: DownloadT
   return metadata.refreshLiveItem(item, options);
 }
 
+// A provider can take much longer than a local scan. Do not retain a
+// database connection during that interval or save on a replaced edition.
+async function guardDownload(services: DownloadMediaServices, item: DownloadTaskItem, signal: AbortSignal) {
+  const read = async () => (await services.store.run(db => db.rows('BaseItems', {
+    columns: ['Path', 'Data', 'DateModified'], where: { Id: item.Id }, limit: 1,
+  }), { signal }))[0];
+  const original = await read();
+  if (!original) throw new StorageError('not-found', 'Media item removed before download.');
+  const vfs = services.playback?.vfs ?? services.storage?.vfs;
+  const identity = services.playback?.identityMap ?? services.storage?.identityMap;
+  const path = item.Path;
+  const resolve = () => path && probeFileProtocol(item)
+    ? identity?.resolve({ itemId: item.Id, identityPath: path, style: identityPathStyle(path) }) : undefined;
+  const access = resolve();
+  const version = access && vfs?.capabilities(access).reliableVersion === true
+    ? (await vfs.stat(access, { signal })).version : undefined;
+  return async () => {
+    signal.throwIfAborted();
+    const current = await read();
+    if (!current || current.Path !== original.Path || current.Data !== original.Data || current.DateModified !== original.DateModified
+      || resolve() !== access || version != null && access && (await vfs!.stat(access, { signal })).version !== version) {
+      throw new StorageError('version-changed', 'Media changed during sidecar download.');
+    }
+  };
+}
+
 async function downloadLyrics(services: DownloadMediaServices, item: DownloadTaskItem, options: DownloadLibraryOptions, signal: AbortSignal) {
-  const existing = await services.store.run(db => db.rows('MediaStreamInfos', {
+  const existing = () => services.store.run(db => db.rows('MediaStreamInfos', {
     columns: ['StreamIndex'], where: { ItemId: item.Id, StreamType: 5 }, limit: 1,
   }), { signal });
-  if (existing.length) return;
+  if ((await existing()).length) return;
+  const checkVersion = await guardDownload(services, item, signal);
   const [result] = await services.lyrics.search(item, { signal, isAutomated: true, libraryOptions: options });
   signal.throwIfAborted();
-  if (result && await services.lyrics.download(item, result.Id, { signal })) {
-    await refreshDownloadedMedia(services, item, { ...lyricRefreshOptions(), signal });
+  if (!result) return;
+  try {
+    const downloaded = await services.lyrics.download(item, result.Id, {
+      signal, onlyIfMissing: true, async commit(write) {
+        await checkVersion();
+        if ((await existing()).length) throw new LyricAlreadyPresent('Lyrics were indexed during download.');
+        await write();
+      },
+    });
+    if (!downloaded) return;
+  } catch (error) {
+    signal.throwIfAborted();
+    if (!(error instanceof LyricAlreadyPresent)) throw error;
   }
+  await refreshDownloadedMedia(services, item, { ...lyricRefreshOptions(), signal });
 }
 
 async function downloadSubtitles(services: DownloadMediaServices, item: DownloadTaskItem, options: DownloadLibraryOptions,
@@ -81,7 +122,8 @@ async function downloadSubtitles(services: DownloadMediaServices, item: Download
   const streams = sources.find(source => sameId(source.Id, item.Id))?.MediaStreams ?? [];
   const all = sources.flatMap(source => source.MediaStreams ?? []);
   if (!hasMissingSubtitles(options, all)) return;
-  const downloaded = await downloadMissingSubtitles(services, providers, item, options, streams, signal, onError);
+  const checkVersion = await guardDownload(services, item, signal);
+  const downloaded = await downloadMissingSubtitles(services, providers, item, options, streams, signal, onError, checkVersion);
   if (downloaded) await refreshDownloadedMedia(services, item, { MetadataRefreshMode: 'Default', ImageRefreshMode: 'Default', IsAutomated: true, signal });
 }
 

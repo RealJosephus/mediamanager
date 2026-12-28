@@ -28,6 +28,8 @@ export interface LyricSignalOptions { signal?: AbortSignal }
 export interface LyricWriteOptions extends LyricSignalOptions {
   commit?: (write: () => Promise<void>) => Promise<void>;
 }
+export interface LyricDownloadOptions extends LyricWriteOptions { onlyIfMissing?: boolean }
+export class LyricAlreadyPresent extends Error {}
 export interface LyricLogger { error?(error: unknown, message?: string): unknown }
 export type LyricLibrary = Parameters<typeof itemLibraryOptions<LyricItem>>[0] & {
   options: { metadataPath?: string | null };
@@ -88,7 +90,7 @@ export async function saveLyricBytes(service: LyricMutationService, item: LyricI
 }
 
 export async function writeLyricBytes(service: LyricMutationService, item: LyricItem, format: unknown, bytes: Uint8Array,
-  options: Pick<LibraryOptions, 'SaveLyricsWithMedia'>, { signal }: LyricSignalOptions = {}) {
+  options: Pick<LibraryOptions, 'SaveLyricsWithMedia'>, { signal, onlyIfMissing }: LyricDownloadOptions = {}) {
   if (typeof format !== 'string' || !format.length || /[\\/\0]/u.test(format)) {
     throw libraryError(400, "Invalid lyric format. (Parameter 'format')");
   }
@@ -115,14 +117,28 @@ export async function writeLyricBytes(service: LyricMutationService, item: Lyric
       const { vfs } = service;
       if (!vfs) throw new TypeError("Cannot read properties of undefined (reading 'resolveFileHandle')");
       if (!fileSystem) throw new TypeError("Cannot read properties of undefined (reading 'accessPath')");
-      vfs.resolveFileHandle(fileSystem.accessPath(target), 'w');
+      vfs.resolveFileHandle(fileSystem.accessPath(target), onlyIfMissing ? 'wx' : 'w');
       await fileSystem.mkdir(imagePathApi(target).dirname(target), { recursive: true, signal });
-      await fileSystem.writeFile(target, bytes, { signal });
+      try {
+        await fileSystem.writeFile(target, bytes, onlyIfMissing ? { signal, flag: 'wx' } : { signal });
+      } catch (error) {
+        const code = failureProperty(error, 'code');
+        if (onlyIfMissing && (code === 'EEXIST' || code === 'already-exists')) {
+          // A local file won the race. Do not fork the lyrics into the
+          // private metadata directory via the read-only mount fallback.
+          throw new LyricAlreadyPresent('Lyrics appeared while downloading.');
+        }
+        throw error;
+      }
       await service.directoryService?.invalidate(target);
       return;
     } catch (error) {
       failed = true; primary = error;
       if (signal?.aborted) throw error;
+      if (error instanceof LyricAlreadyPresent) {
+        await service.directoryService?.invalidate(target);
+        throw error;
+      }
       errors.push(error);
     }
     finally {

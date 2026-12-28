@@ -73,6 +73,8 @@ test('daily workers select missing media streams, honor provider and language se
   vfs.mount({ path: '/fixture', instanceId: 'local', capabilities: { create: true, replace: true, mkdir: true, delete: true } });
   identityMap.addPrefix({ identityRoot: media, accessRoot: '/fixture', style: process.platform === 'win32' ? 'windows' : 'posix', returnAccess: 'Private task media' });
   const fileSystem = new StorageFileSystem({ vfs, identityMap });
+  await fileSystem.writeFile(song.Path, 'Song');
+  await fileSystem.writeFile(movie.Path, 'Movie');
   const library = { options: { metadataPath: path.join(media, 'metadata'), libraryOptions: new Map([[collection, {
     ...defaultLibraryOptions(), SaveLyricsWithMedia: true, DisabledLyricFetchers: ['BAD'], LyricFetcherOrder: ['Preferred'],
     SubtitleDownloadLanguages: ['deu', 'ita', 'eng'], DisabledSubtitleFetchers: ['BAD'],
@@ -81,28 +83,39 @@ test('daily workers select missing media streams, honor provider and language se
       run(requireFixture(items.get(Id), 'download worker media row')),
     getMediaSources: async (Id: string) => [{ Id, MediaStreams: await loadStreams(db, items.get(Id)!, {}) }] };
   const calls: Array<unknown[]> = [], errors: unknown[] = [], refresh: Array<string[]> = [];
+  let whileDownloading: (() => Promise<void>) | undefined;
   const lyric = (name: string): LyricExtension => ({ name, search: async request => {
     calls.push([name, request.songName, request.isAutomated]);
     return [{ id: 'found', providerName: name, lyrics: { format: 'txt', bytes: Buffer.from(name) }, metadata: {} }];
-  }, getLyrics: async () => ({ format: 'txt', bytes: Buffer.from(name) }) });
+  }, async getLyrics() {
+    await whileDownloading?.();
+    return { format: 'txt', bytes: Buffer.from(name) };
+  } });
   const subtitle = (name: string): SubtitleExtension => ({ name, supportedMediaTypes: ['Movie'], search: async request => {
     calls.push([name, request.Language, request.IsAutomated, request.IsPerfectMatch]); return [{ id: 'result' }];
-  }, getSubtitles: async () => ({ format: 'srt', bytes: Buffer.from('Subtitle text'), language: 'eng', forced: false, hearingImpaired: false }) });
+  }, async getSubtitles() {
+    await whileDownloading?.();
+    return { format: 'srt', bytes: Buffer.from('Subtitle text'), language: 'eng', forced: false, hearingImpaired: false };
+  } });
   function entries(kind: 'lyric'): ReturnType<typeof lyric>[];
   function entries(kind: 'subtitle'): ReturnType<typeof subtitle>[];
   function entries(kind: 'lyric' | 'subtitle') { return kind === 'lyric' ? ['Bad', 'Other', 'Preferred'].map(lyric) : ['Bad', 'Subtitle'].map(subtitle); }
   const initialServices = { store, library, plugins: { entries },
     storage: { vfs, identityMap }, fileSystem, runBackground: <Result>(fn: () => Result) => fn(), onError: (error: unknown) => errors.push(error),
     metadata: { queue() { assert.fail('Downloads must refresh the admitted media item'); }, refreshLiveItem: async (item: { Id: string }) => {
-      const isSong = item.Id === song.Id;
-      const filename = path.join(media, isSong ? 'song.txt' : 'movie.eng.srt');
+      const isSong = item.Id !== movie.Id;
+      const filename = isSong ? items.get(item.Id)!.Path.replace(/\.mp3$/, '.txt') : path.join(media, 'movie.eng.srt');
       refresh.push([item.Id, await fileSystem.readFile(filename, 'utf8')]);
       if (isSong) await stream(item, 0, 5, 'eng');
     } } };
   const services = { ...initialServices, lyrics: createLyricService(initialServices) };
-  for (const key of ['DownloadLyrics', 'DownloadSubtitles'] as const) {
+  function createWorker(key: 'DownloadLyrics' | 'DownloadSubtitles') {
     const worker = new DownloadMediaTaskWorker({ key, services, onError: services.onError });
     t.after(() => worker.close());
+    return worker;
+  }
+  for (const key of ['DownloadLyrics', 'DownloadSubtitles'] as const) {
+    const worker = createWorker(key);
     assert.deepEqual(worker.definition.defaultTriggers, [{ Type: 'IntervalTrigger', IntervalTicks: 864000000000n }]);
     assert.equal((await worker.execute()).Status, 'Completed');
     if (key === 'DownloadLyrics') assert.equal((await worker.execute()).Status, 'Completed');
@@ -111,4 +124,23 @@ test('daily workers select missing media streams, honor provider and language se
   assert.deepEqual(calls, [['Preferred', 'song', true], ['Other', 'song', true], ['Subtitle', 'eng', true, true]]);
   assert.equal(await fileSystem.readFile(path.join(media, 'song.txt'), 'utf8'), 'Preferred');
   assert.deepEqual(refresh, [[song.Id, 'Preferred'], [movie.Id, 'Subtitle text']]);
+
+  const late = await put(57, 'local', 'Audio');
+  await fileSystem.writeFile(late.Path, 'Second song');
+  const localLyrics = path.join(media, 'local.txt');
+  whileDownloading = () => fileSystem.writeFile(localLyrics, 'Local lyrics', { flag: 'wx' });
+  assert.equal((await createWorker('DownloadLyrics').execute()).Status, 'Completed');
+  assert.equal(await fileSystem.readFile(localLyrics, 'utf8'), 'Local lyrics');
+  assert.deepEqual(refresh[2], [late.Id, 'Local lyrics']);
+  assert.deepEqual(errors, []);
+
+  const stale = createWorker('DownloadSubtitles');
+  whileDownloading = () => fileSystem.writeFile(movie.Path, 'Replaced film');
+  assert.equal((await stale.execute()).Status, 'Completed');
+  whileDownloading = async () => { await db.update('BaseItems', { Id: movie.Id }, { Path: path.join(media, 'replaced.mkv') }); };
+  assert.equal((await stale.execute()).Status, 'Completed');
+  assert.equal(errors.length, 2);
+  for (const error of errors) assert.match(String(error), /Media changed during sidecar download/);
+  assert.equal(refresh.length, 3);
+  await assert.rejects(fileSystem.readFile(path.join(media, 'movie.eng.0.srt')), { code: 'ENOENT' });
 });
