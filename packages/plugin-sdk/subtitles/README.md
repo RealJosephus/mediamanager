@@ -22,10 +22,10 @@ export async function activate(context) {
 
 ## Contract
 
-- `name`: non-empty provider display name used for library fetcher order and disable lists.
+- `name` is a non-empty display name used for library fetcher order, disable lists and native download IDs. Active subtitle providers must have distinct names after invariant lowercasing. The host captures the name, order and media types at registration.
 - `supportedMediaTypes`: subset of `['Movie', 'Episode']`.
 - `order` (optional): 32-bit signed integer fallback sort key when not listed in `SubtitleFetcherOrder`.
-- `search(request, { signal })`: receives a `SubtitleSearchRequest` and returns an array of `SubtitleSearchResult` entries, each with a non-empty `id`.
+- `search(request, { signal })` receives a `SubtitleSearchRequest` and returns an array of `SubtitleSearchResult` entries. Give each result a non-empty `id` unique within that response. Independent providers can use the same result ID.
 - `getSubtitles(id, { signal })`: returns a `SubtitleResponse` with owned `bytes` (`Uint8Array`), `format`, `language`, and optional `forced` / `hearingImpaired` flags.
 - Respect `options.signal` for cancellation; the host aborts admitted work when a request cancels or when the plugin is disabled or unloaded.
 

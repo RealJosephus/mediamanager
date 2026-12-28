@@ -82,9 +82,12 @@ export function copySubtitleProviderResult(method: keyof typeof subtitleSignalPo
 export function copySubtitleProviderResult(method: string, result: unknown): SubtitleSearchResult[] | SubtitleResponse {
   if (method === 'search') {
     if (!Array.isArray(result)) throw new TypeError('Subtitle search must return an array.');
+    const seen = new Set<string>();
     return result.map((entry: unknown) => {
       const id = failureProperty(entry, 'id');
       if (typeof id !== 'string' || !id) throw new TypeError('A subtitle search result requires an identifier.');
+      if (seen.has(id)) throw new TypeError('Duplicate subtitle search result identifier.');
+      seen.add(id);
       return { id, ...structuredClone(Object.fromEntries(resultFields
         .filter(field => failureProperty(entry, field) != null).map(field => [field, failureProperty(entry, field)]))) };
     });

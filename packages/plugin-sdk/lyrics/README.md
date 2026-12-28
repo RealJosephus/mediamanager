@@ -1,4 +1,5 @@
 Register a `lyric` extension with `context.register('lyric', provider)`.
+The host captures the name and order at registration. Active lyric providers must have distinct names after invariant lowercasing so native download IDs identify a single provider. Subtitle providers have a separate namespace. Give every search result a non-empty ID unique within its response.
 The provider has a nonempty `name`, optional Int32 `order` (default 0), and:
 
 - `search(request, { signal })` returns an array of

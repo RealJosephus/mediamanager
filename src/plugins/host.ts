@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { failureProperty, withCleanup } from '../core/operation-failure.js';
+import { lowerInvariant, md5Guid } from '../core/identity.js';
 import { captureOutboundScope } from '../network/outbound-dispatcher.js';
 import { validateMetadataExtension } from '../metadata/registry.js';
 import { pluginSettingsDocument, pluginSettingOverrides } from './settings.js';
@@ -368,10 +369,18 @@ class PluginScope {
     const rawProfiles=profileOwner?liveTvDeviceProfiles(fields(value).deviceProfiles):undefined;
     const storageSettings=kind==='storage'?instanceSettings(fields(value).instanceSettings):undefined;
     const programEtagPrefix=kind==='listings'?fields(value).programEtagPrefix:undefined;
+    // The native download route carries the provider identity, not a package
+    // id. A plugin mutation must never retarget an already published result.
+    const timedText = kind === 'subtitle' || kind === 'lyric'
+      ? { name: fields(value).name, order: fields(value).order } : undefined;
+    const types = kind === 'subtitle' ? fields(value).supportedMediaTypes : undefined;
+    const mediaTypes = Array.isArray(types) ? Object.freeze([...types]) : types;
     let proxy: PluginFields;
     const detachedProvider = kind !== undefined && Object.hasOwn(detachedProviders,kind) ? detachedProviders[kind] : undefined;
     return proxy=new Proxy(Object.create(liveTv?null:Object.getPrototypeOf(value)),{get(_target,key){
       const target=value;
+      if (timedText && (key === 'name' || key === 'order')) return timedText[key];
+      if (kind === 'subtitle' && key === 'supportedMediaTypes') return mediaTypes;
       if(profileOwner&&key==='deviceProfiles')return rawProfiles;
       if(kind==='storage'&&key==='instanceSettings')return structuredClone(storageSettings);
       if(kind==='listings'&&key==='programEtagPrefix')return programEtagPrefix;
@@ -858,6 +867,7 @@ export class PluginHost {
   #sinks=new Map<PluginExtensionKind, ExtensionSink>();
   #pages=new PluginPageRegistry();
   #segmentProviders: SegmentProviderRegistry;
+  #timedTextKeys = new Set<string>();
   #listeners=new Set<(description: PluginDescription) => unknown>();
   #images=new Map<StoredPluginPackageDescriptor, Buffer>();
   #imageBytes=0;
@@ -1091,8 +1101,6 @@ export class PluginHost {
           throw new TypeError('Invalid plugin HTTP route.');
         }
         if(kind==='intro'&&typeof fields(value).getIntros!=='function')throw new TypeError('An intro provider requires getIntros.');
-        if(kind==='lyric')validateLyricExtension(value);
-        if(kind==='subtitle')validateSubtitleExtension(value);
         if(isLiveTvExtensionKind(kind))validateLiveTvExtension(kind,value);
         const wrapped=kind==='similar'
           ? hostedSimilarProvider(value,cachePath,(method,args)=>scope.call(value,method,args,cursorSignals))
@@ -1114,6 +1122,8 @@ export class PluginHost {
           : isExtensionKind(entry,'mediaSegment') ? scope.wrap(segmentProvider(entry.value),kind)
           : scope.wrap(value,kind);
         entry.value=wrapped;
+        if (kind === 'lyric') validateLyricExtension(wrapped);
+        if (kind === 'subtitle') validateSubtitleExtension(wrapped);
         if (isExtensionKind(entry, 'authentication') && active.entries.some(other =>
           isExtensionKind(other, 'authentication') && other.value.id === entry.value.id)) {
           throw new TypeError('Duplicate authentication provider key.');
@@ -1129,17 +1139,28 @@ export class PluginHost {
         const removePage = kind === 'configurationPage'
           ? this.#pages.register(id, value, scope.admission.isAdmitted) : undefined;
         const segment = isExtensionKind(entry, 'mediaSegment') ? scope.segmentProviders.reserve(entry.value) : undefined;
+        let releaseProvider: (() => void) | undefined;
+        if (isExtensionKind(entry, 'subtitle') || isExtensionKind(entry, 'lyric')) {
+          // Reserve before awaiting the sink, including concurrent registrations
+          // in the same activation. The two routes have independent namespaces.
+          const key = entry.kind + ':' + md5Guid(lowerInvariant(entry.value.name));
+          if (this.#timedTextKeys.has(key)) throw new TypeError('Duplicate ' + entry.kind + ' provider name.');
+          this.#timedTextKeys.add(key);
+          releaseProvider = () => { this.#timedTextKeys.delete(key); };
+        }
         try {
           const install=this.#sinks.get(kind);
           if(install)await this.#installExtension(active,entry,install,true);
           else active.entries.push(entry);
           if (removePage) scope.own(removePage);
+          if (releaseProvider) scope.own(releaseProvider);
           if (segment) {
             scope.own(segment.release);
             if (scope.active) segment.publish();
           }
         } catch (failure) {
           removePage?.();
+          releaseProvider?.();
           segment?.release();
           throw failure;
         }

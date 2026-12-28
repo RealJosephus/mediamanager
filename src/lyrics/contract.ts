@@ -89,10 +89,13 @@ export function copyLyricProviderResult(method: PropertyKey, value: unknown): Ly
   if (method === 'getLyrics') return value === null ? null : response(value);
   if (!Array.isArray(value)) throw new TypeError('Lyric search must return an array.');
   const entries: readonly unknown[] = value;
+  const seen = new Set<string>();
   return entries.map(entry => {
-    if (!object(entry) || typeof entry.id !== 'string' || typeof entry.providerName !== 'string') {
+    if (!object(entry) || typeof entry.id !== 'string' || !entry.id || typeof entry.providerName !== 'string') {
       throw new TypeError('A lyric search entry requires id and providerName strings.');
     }
+    if (seen.has(entry.id)) throw new TypeError('Duplicate lyric search result identifier.');
+    seen.add(entry.id);
     return { id: entry.id, providerName: entry.providerName, metadata: metadata(entry.metadata), lyrics: response(entry.lyrics) };
   });
 }
