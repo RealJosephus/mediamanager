@@ -15,6 +15,12 @@ function applicationData(env: ProductionEnvironment) {
   return path.join(env.XDG_DATA_HOME || path.join(home, '.local/share'), 'mediamanager');
 }
 
+export function managedSelector(input: ProductionEnvironment) {
+  if (['MEDIAMANAGER_TARGET', 'MEDIAMANAGER_INSTANCE', 'MEDIAMANAGER_POSTGRES_SCHEMA', 'MEDIAMANAGER_STORAGE']
+    .some(name => input[name] !== undefined)) return;
+  return path.join(applicationData(input), 'current.json');
+}
+
 // Only the command-line application owns first use. A caller selecting
 // an instance or target always gets the normal strict production checks.
 export async function serverSelection(input: ProductionEnvironment) {

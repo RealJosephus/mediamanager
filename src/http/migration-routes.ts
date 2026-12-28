@@ -4,12 +4,19 @@ import { BinaryResult } from './binary-result.js';
 import { HttpResult } from './binding.js';
 import type { RouteRegistrar } from './route-contracts.js';
 import type { LifecycleControl } from '../system/lifecycle.js';
+import type { ProductionEnvironment } from '../production-target.js';
+
+export interface MigrationActivation {
+  environment: ProductionEnvironment;
+  commit(): Promise<void>;
+  cancel(): Promise<void>;
+}
 
 export interface MigrationControl {
   request(owner: string, input: Record<string, unknown>): Promise<{
     body: object; restart?: { commit(): void; cancel(): void };
   }>;
-  beforeStart(): Promise<void>;
+  beforeStart(): Promise<MigrationActivation | void>;
 }
 
 /** Admission to a cold conversion is a management operation. Grant it
@@ -22,7 +29,7 @@ export function registerMigrationRoutes(add: RouteRegistrar, { migration, system
     if (!auth.IsAuthenticated || !auth.IsAdministrator || !auth.Token || query.size ||
       !(request.headers.authorization || request.headers['x-emby-authorization'])) return new HttpResult(403);
     if (!body || typeof body !== 'object' || Array.isArray(body)) return new HttpResult(400);
-    const owner = createHash('sha256').update(auth.Token).digest('hex');
+    const owner = createHash('sha256').update(auth.IsApiKey ? 'key:' + auth.Token : 'user:' + auth.UserId).digest('hex');
     const result = await migration.request(owner, body as Record<string, unknown>);
     const headers = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' };
     const restart = result.restart;

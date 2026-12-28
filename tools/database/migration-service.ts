@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import type { MigrationControl } from '../../src/http/migration-routes.js';
+import type { MigrationActivation, MigrationControl } from '../../src/http/migration-routes.js';
+import { planActivation } from './migration-switch.ts';
 import type { ProductionEnvironment } from '../../src/production-target.js';
 import { directory, inside } from '../../src/migration/emby/files.js';
 import { describePlan, executeMigration, planMigration, ReviewError, reviewFolders } from './migration-plan.ts';
@@ -8,20 +9,21 @@ import type { Input, Job } from './migration-plan.ts';
 
 type Plan = Awaited<ReturnType<typeof planMigration>>;
 type Review = { id: string; input: Input; plan: Plan; expires: number; owner: string };
-type Task = { id: string; owner: string; direction: string; result: Job; expires: number };
+type Task = { id: string; owner: string; direction: string; result: Job; expires: number;
+  activation?: Awaited<ReturnType<typeof planActivation>> };
 const life = 15 * 60_000;
 const issue = (error: unknown) => error instanceof ReviewError ? error.message : 'operator';
 
 /** One operation per server. The lifecycle owner retains this object while
  * the HTTP listener, application services and PostgreSQL pool are drained.
  * Never reopen the source until the cold operation has finished. */
-export function createMigrationService(environment: ProductionEnvironment): MigrationControl {
+export function createMigrationService(environment: ProductionEnvironment, selector?: string): MigrationControl {
   const env = { ...environment };
   const instance = env.MEDIAMANAGER_INSTANCE;
   const schema = env.MEDIAMANAGER_POSTGRES_SCHEMA;
   if (!instance || !schema || !env.MEDIAMANAGER_POSTGRES) throw new Error('Production selection required.');
   const args = {
-    '--workspace': env.MEDIAMANAGER_MIGRATION_WORKSPACE || path.dirname(instance),
+    '--workspace': env.MEDIAMANAGER_MIGRATION_WORKSPACE || path.dirname(selector ?? instance),
     '--instance': instance,
     '--jellyfin': env.MEDIAMANAGER_MIGRATION_JELLYFIN,
     '--emby': env.MEDIAMANAGER_MIGRATION_EMBY,
@@ -36,7 +38,7 @@ export function createMigrationService(environment: ProductionEnvironment): Migr
   };
   if (!path.isAbsolute(args['--workspace'])) throw new Error('An absolute migration workspace is required.');
   let busy = false, pending: Review | undefined, task: Task | undefined;
-  let queued: (() => Promise<void>) | undefined;
+  let queued: (() => Promise<MigrationActivation | void>) | undefined;
 
   function reviewed(owner: string, input: Input, plan: Plan) {
     if (inside(instance!, plan.output) || inside(plan.output, instance!) ||
@@ -50,7 +52,7 @@ export function createMigrationService(environment: ProductionEnvironment): Migr
     async beforeStart() {
       const run = queued;
       queued = undefined;
-      if (run) await run();
+      if (run) return run();
     },
     async request(owner, input) {
       if (task && task.expires <= Date.now()) task = undefined;
@@ -58,13 +60,41 @@ export function createMigrationService(environment: ProductionEnvironment): Migr
       const problem = (problem: string) => ({ body: { problem } });
       if (busy) return problem('active');
       if (input.action === 'status') {
-        if (task) return task.owner === owner ? { body: { id: task.id, direction: task.direction, ...task.result } } : problem('active');
+        if (task) return task.owner === owner ? { body: { id: task.id, direction: task.direction,
+          activation: task.activation?.summary, ...task.result } } : problem('active');
         return { body: { state: 'idle', schema, workspace: args['--workspace'], instance } };
       }
       if (input.action === 'acknowledge') {
         if (!task || task.result.state === 'running' || task.owner !== owner || input.id !== task.id) return problem('changed');
         task = undefined;
         return { body: { state: 'idle' } };
+      }
+      if (input.action === 'activate') {
+        const active = task;
+        if (!active?.activation || active.owner !== owner || input.id !== active.id || active.result.state !== 'done')
+          return problem('changed');
+        const activation = active.activation;
+        if (input.confirm !== true || input.serverId !== activation.summary.serverId ||
+          activation.summary.remote && input.remote !== true) return problem('confirm');
+        let decided = false;
+        busy = true;
+        return { body: { id: active.id, state: 'switching' }, restart: {
+          cancel() { if (!decided) { decided = true; busy = false; } },
+          commit() {
+            if (decided) return;
+            decided = true;
+            active.activation = undefined;
+            active.result = { state: 'running' };
+            const failed = () => {
+              active.result = { state: 'failed', problem: 'startup' };
+              busy = false;
+            };
+            queued = async () => {
+              try { return await activation.prepare(failed); }
+              catch { failed(); }
+            };
+          },
+        } };
       }
       if (task) return problem('active');
       busy = true;
@@ -112,6 +142,9 @@ export function createMigrationService(environment: ProductionEnvironment): Migr
               try {
                 const receipt = await executeMigration(args, original, plan, input, env);
                 active.result = { state: 'done', receipt };
+                if (selector && plan.direction.startsWith('from-')) {
+                  active.activation = await planActivation(selector, env, receipt, args['--workspace']).catch(() => undefined);
+                }
               } catch (error) {
                 active.result = { state: 'failed', problem: issue(error) };
               } finally {

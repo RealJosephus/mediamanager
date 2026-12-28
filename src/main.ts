@@ -151,21 +151,41 @@ export async function startProductionInstance({ environment = process.env, args 
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  // A published target selects the next process. Runtime restarts keep this
-  // process's captured instance, database and storage selection.
-  const startup: { serverSelection(env: ProductionEnvironment): Promise<ProductionEnvironment> } =
+  // Ordinary restarts retain the process selection. An explicitly approved
+  // import may switch only a target managed by the first-start installer.
+  const startup: { serverSelection(env: ProductionEnvironment): Promise<ProductionEnvironment>;
+    managedSelector(env: ProductionEnvironment): string | undefined } =
     await import(new URL('../tools/database/first-start.ts', import.meta.url).href);
-  const environment = startup.serverSelection(process.env);
+  const selector = startup.managedSelector(process.env);
+  const tools: { createMigrationService(env: ProductionEnvironment, selector?: string): MigrationControl } =
+    await import(new URL('../tools/database/migration-service.ts', import.meta.url).href);
+  let environment = startup.serverSelection(process.env);
   let migration: MigrationControl | undefined;
   const lifecycle = new SystemLifecycle<RunningProductionInstance>({
     async start(ownership) {
       const selected = await environment;
       if (!migration && selected.MEDIAMANAGER_INSTANCE && selected.MEDIAMANAGER_POSTGRES_SCHEMA && selected.MEDIAMANAGER_POSTGRES) {
-        const tools: { createMigrationService(env: ProductionEnvironment): MigrationControl } =
-          await import(new URL('../tools/database/migration-service.ts', import.meta.url).href);
-        migration = tools.createMigrationService(selected);
+        migration = tools.createMigrationService(selected, selector);
       }
-      await migration?.beforeStart();
+      const activation = await migration?.beforeStart();
+      if (activation) {
+        let next: RunningProductionInstance | undefined;
+        try {
+          const replacement = tools.createMigrationService(activation.environment, selector);
+          next = await startProductionInstance({ environment: activation.environment, args: process.argv.slice(2),
+            migration: replacement, ...ownership });
+          if (ownership.systemLifecycle.closing) throw new Error('Activation interrupted.');
+          await activation.commit();
+          migration = replacement;
+          environment = Promise.resolve(activation.environment);
+          return next;
+        } catch {
+          try { await next?.close(); }
+          finally { await activation.cancel(); }
+          if (ownership.systemLifecycle.closing) throw Object.assign(new Error('Closed'), { code: 'closed' });
+          console.error('Imported instance could not start. Restoring the previous server.');
+        }
+      }
       return startProductionInstance({ environment: selected, args: process.argv.slice(2), migration, ...ownership });
     },
     onReady(application) {
