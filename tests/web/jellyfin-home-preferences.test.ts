@@ -92,7 +92,10 @@ test('Jellyfin Web restores a viewer’s reordered home, exclusions and movie la
   }
   await form.locator('#selectHomeSection1').selectOption('librarybuttons');
   await form.locator('#selectHomeSection2').selectOption('latestmedia');
-  for (let index = 3; index <= 10; ++index) await form.locator('#selectHomeSection' + index).selectOption('none');
+  // Jellyfin Web changes the default option's value to the empty string.
+  // For sections eight to ten that default is already "None".
+  for (let index = 3; index <= 10; ++index)
+    await form.locator('#selectHomeSection' + index).selectOption(index < 8 ? 'none' : '');
   await landing(form).selectOption('favorites');
   const posted = (pattern: RegExp) => page.waitForResponse(response => {
     const url = new URL(response.url());
@@ -111,6 +114,11 @@ test('Jellyfin Web restores a viewer’s reordered home, exclusions and movie la
     assert.deepEqual(configuration[key], value, key + ' persisted');
   }
   const preferences = (await read(display(id))).CustomPrefs;
+  for (let index = 7; index < 10; ++index) {
+    const key = 'homesection' + index;
+    assert.equal(settings.request().postDataJSON().CustomPrefs[key], '', key + ' sent as default');
+    assert.equal(preferences[key], 'none', key + ' resolved');
+  }
   for (const [key, value] of Object.entries({ homesection0: 'librarybuttons', homesection1: 'latestmedia',
     homesection6: 'none', ['landing-' + movies.Id]: 'favorites' })) {
     assert.equal(settings.request().postDataJSON().CustomPrefs[key], value, key + ' sent');
