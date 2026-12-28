@@ -241,8 +241,12 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
         signal: context.signal, delivery: delivery(context) }), { corsExposeHeaders: fileResponseHeaders, abortOnDisconnect: true });
     add(method, '/Items/{itemId}/File', context => playback.file(itemId(context), { user: context.auth.User,
       signal: context.signal, delivery: delivery(context) }), { corsExposeHeaders: fileResponseHeaders, abortOnDisconnect: true });
-    add(method, '/Items/{itemId}/Download', context => playback.download(itemId(context), { user: context.auth.User,
-      auth: context.auth, recordActivity: method === 'GET' }), { policy: 'Download', corsExposeHeaders: fileResponseHeaders });
+    add(method, '/Items/{itemId}/Download', context => {
+      const sources = context.embyClient ? [...context.query].filter(([key]) => key.toLowerCase() === 'mediasourceid') : [];
+      if (sources.length > 1) throw httpError(400, 'Only one download source can be selected.');
+      return playback.download(itemId(context), { user: context.auth.User, auth: context.auth,
+        recordActivity: method === 'GET', mediaSourceId: sources[0]?.[1] });
+    }, { policy: 'Download', corsExposeHeaders: fileResponseHeaders });
   }
   for (const kind of ['Videos', 'Audio'] as const) for (const method of ['GET', 'HEAD']) {
     add(method, [`/${kind}/{itemId}/stream`, `/${kind}/{itemId}/stream.{container}`], async context => {

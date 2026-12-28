@@ -89,4 +89,16 @@ test('UNC downloads resolve either separator on the same mount and suggest only 
     assert.equal(deniedOrigin.headers.get('access-control-expose-headers'), null);
     assert.equal((await head({ Origin: origin })).status, 401);
   }
+  const other = nativeGuid('60810000000000000000000000000002');
+  await writeFile(path.join(media, 'other.mkv'), Buffer.from('another movie'));
+  await database.insert('BaseItems', postgresTestRow('BaseItems', { Id: other, Type: 'MediaBrowser.Controller.Entities.Movies.Movie',
+    Name: 'Other', MediaType: 'Video', Path: path.win32.join(path.win32.dirname(identity), 'other.mkv'),
+    SortName: 'other', PresentationUniqueKey: idKey(other), DateCreated: MIN_DATE, DateModified: MIN_DATE,
+    DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE }));
+  const download = (item: string, version: string) => fetch('http://127.0.0.1:' + port + '/emby/Items/' + idKey(item)
+    + '/Download?mediaSourceId=' + version, { headers: { 'X-Emby-Token': token }, signal: t.signal });
+  assert.equal(await (await download(other, idKey(other))).text(), 'another movie');
+  const unrelated = await download(id, other);
+  assert.equal(unrelated.status, 404);
+  assert.equal(unrelated.headers.get('content-disposition'), null);
 });

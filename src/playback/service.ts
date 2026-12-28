@@ -22,7 +22,7 @@ import { audioCodecList } from '../media-execution/audio.js';
 import { applySubtitleIndexDefaults, hasStreamType, isHlsManifest, liveHttpHlsUrl, mediaStreams, requireSourceValue } from '../media-execution/input.js';
 import { MatroskaKeyframeService } from './matroska-keyframes.js';
 import { readTrickplayResolutions } from './trickplay.js';
-import { guid, idKey, nonemptyId } from '../library/records.js';
+import { guid, idKey, nonemptyId, VIDEO_TYPES } from '../library/records.js';
 import { canDownloadItem } from '../library/download-permission.js';
 import { substitutePath } from '../library/path-substitution.js';
 import { selectDefaultTracks } from '../library/media-streams.js';
@@ -639,13 +639,26 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       : vfsStreamResult(storage, access, { contentType, includeEntityTag: !playback, filename: downloadName });
   }
 
-  async download(itemId: ItemId, { user, auth = {}, recordActivity = true }:
-    PlaybackAccess & { auth?: ActivityAuth; recordActivity?: boolean } = {}) {
+  async download(itemId: ItemId, { user, auth = {}, recordActivity = true, mediaSourceId }:
+    PlaybackAccess & { auth?: ActivityAuth; recordActivity?: boolean; mediaSourceId?: string } = {}) {
     if (!nonemptyId(itemId)) throw httpError(400, "Guid can't be empty. (Parameter 'id')");
     let item: PlaybackItem;
-    try { item = await this.library.getItemRecord(itemId, { user }); }
-    catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
-    if (!canDownloadItem(item, user)) throw httpError(400, 'Item does not support downloading');
+    try {
+      item = await this.library.getItemRecord(itemId, { user });
+      if (!canDownloadItem(item, user)) throw httpError(400, 'Item does not support downloading');
+      // An Emby edition selection must resolve through this movie's own library
+      // sources. A channel provider ID is never authority to read another item.
+      if (mediaSourceId && sourceIdKey(mediaSourceId) !== idKey(item.Id)) {
+        const selected = sourceIdKey(mediaSourceId);
+        if (!VIDEO_TYPES.has(item.Type) || item.SourceType === 'Channel' || !/^[a-f0-9]{32}$/u.test(selected)) return notFound();
+        const sources = await this.library.getMediaSources(item.Id, { user });
+        const source = sources.find(entry => entry.Id && sourceKey(entry) === selected);
+        if (!source?.Id) return notFound();
+        item = await this.library.getItemRecord(source.Id, { user });
+        if (!VIDEO_TYPES.has(item.Type) || idKey(item.Id) !== selected) return notFound();
+        if (!canDownloadItem(item, user)) throw httpError(400, 'Item does not support downloading');
+      }
+    } catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
     if (user && recordActivity) {
       // LibraryController commits this best-effort activity before preparing
       // the file response, including failed and partial media requests.

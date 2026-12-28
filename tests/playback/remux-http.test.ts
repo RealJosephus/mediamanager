@@ -283,6 +283,25 @@ test('native progressive remux HTTP, packet hashes, shared output, multi-version
     const beforeOriginal = fixture.requests.length;
     await checkRange(originalVersion, 320);
     assert.ok(fixture.requests.slice(beforeOriginal).some(entry => entry.path === '/version.mkv' && entry.method === 'GET'));
+    const downloadPath = '/Items/' + id + '/Download?mediaSourceId=' + alternateId;
+    const downloadVersion = origin + '/emby' + downloadPath + '&api_key=' + token;
+    const selectedHead = await fetch(downloadVersion, { method: 'HEAD' });
+    assert.equal(selectedHead.status, 200);
+    assert.match(selectedHead.headers.get('content-disposition') ?? '', /filename=version\.mkv/u);
+    const beforeDownload = fixture.requests.length;
+    await checkRange(downloadVersion, 64);
+    assert.ok(fixture.requests.slice(beforeDownload).some(entry => entry.path === '/version.mkv' && entry.method === 'GET'));
+    const ordinary = await fetch(origin + downloadPath, { headers, method: 'HEAD' });
+    assert.equal(ordinary.status, 200);
+    assert.doesNotMatch(ordinary.headers.get('content-disposition') ?? '', /version\.mkv/u);
+    const beforeDenied = fixture.requests.length;
+    assert.equal((await fetch(downloadVersion + '&MediaSourceId=' + id)).status, 400);
+    assert.equal((await fetch(downloadVersion.replace(alternateId, user.Id))).status, 404);
+    await runtime.users.updatePolicy(user.Id, { ...policy, EnableContentDownloading: false });
+    // The administrator clears the route policy but the item still denies the download.
+    assert.equal((await fetch(downloadVersion)).status, 400);
+    await runtime.users.updatePolicy(user.Id, policy);
+    assert.equal(fixture.requests.length, beforeDenied);
     await database.update('BaseItems', { Id: itemId }, { TotalBitrate: 50000000 });
     const automatic = await embyInfo('MaxStreamingBitrate=10000000');
     assert.deepEqual(automatic.MediaSources.map((source: { Id: string }) => source.Id), [alternate, id]);
@@ -299,6 +318,8 @@ test('native progressive remux HTTP, packet hashes, shared output, multi-version
     const restrictedReads = fixture.requests.length;
     assert.equal((await fetch(versionUrl)).status, 404);
     assert.equal((await fetch(originalVersion)).status, 404);
+    assert.equal((await fetch(downloadVersion)).status, 404);
+    assert.equal((await fetch(downloadVersion, { method: 'HEAD' })).status, 404);
     for (const url of [...versionPaths, selectedRemux]) assert.equal((await fetch(origin + url, { headers })).status, 404, url);
     const unavailable = await fetch(origin + `/Items/${id}/PlaybackInfo`, { method: 'POST', headers, body: JSON.stringify({ DeviceProfile: reference.profiles[0].profile, MediaSourceId: alternate }) });
     assert.deepEqual(await unavailable.json(), { MediaSources: [], ErrorCode: 'NoCompatibleStream' });
