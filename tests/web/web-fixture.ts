@@ -146,7 +146,8 @@ export async function serveWebClient(root: string) {
     }) };
 }
 
-export type WebLibrary = boolean | 'photos' | 'collections' | 'series' | 'concert' | 'album' | 'books' | 'spoken' | 'captions' | 'search' | 'track-preferences';
+export type WebLibrary = boolean | 'photos' | 'collections' | 'series' | 'concert' | 'album' | 'books' | 'spoken'
+  | 'captions' | 'search' | 'track-preferences' | 'accessible-tracks';
 
 /** Import the current native database, then use the production entry and public APIs. */
 export async function createWebServerFixture({ populated = false, audioFixture, resumePlayback = false, timeline = false,
@@ -284,15 +285,17 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
       await mkdir(movieDirectory, { recursive: true });
       const filename = path.join(movieDirectory, 'Web feature (2026).mp4');
       const mediaPreparation = await prepareMovieMedia({ root: directory, filename, preparation, signal,
-        alternateAudio: populated === 'track-preferences' });
+        alternateAudio: populated === 'track-preferences' || populated === 'accessible-tracks' });
       const credits = populated === 'search'
         ? '<mpaa>TV-Y7-FV</mpaa><actor><name>Web feature lead</name><role>Skipper</role></actor><studio>Web feature studio</studio>' : '';
       await writeFile(path.join(movieDirectory, 'movie.nfo'), '<movie><title>Web feature</title><year>2026</year><plot>Controlled media for the unmodified Web client.</plot><runtime>2</runtime>' + credits + '</movie>');
       await copyFile(new URL('../images/fixtures/processor/single.png', import.meta.url), path.join(movieDirectory, 'poster.png'));
       const files: Partial<Record<string, { bytes: number; sha256: string; }>> = {};
       const entries = ['Web feature (2026).mp4', 'movie.nfo', 'poster.png'];
-      if (populated === 'captions' || populated === 'track-preferences') {
-        for (const language of ['spa', 'por']) {
+      if (populated === 'captions' || populated === 'track-preferences' || populated === 'accessible-tracks') {
+        const captions = ['spa', 'por'];
+        if (populated === 'accessible-tracks') captions.push('por.sdh');
+        for (const language of captions) {
           const name = 'Web feature (2026).' + language + '.srt';
           await writeFile(path.join(movieDirectory, name), '1\n00:00:00,000 --> 00:04:00,000\nReceiver captions ' + language + '\n\n');
           entries.push(name);

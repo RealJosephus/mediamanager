@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { embyDashboard } from './fixtures/dashboard/emby.mts';
+
+export const requiredValidationServices = ['browser', 'embyWeb', 'currentNativeSqlite', 'postgres'];
+
+interface Stream {
+  Index: number; Type: string; Language?: string; IsDefault?: boolean; IsHearingImpaired?: boolean;
+}
+
+test('hosted Emby Web saves accessible captions and selects an SDH track after a language fallback', {
+  timeout: 240000,
+}, async t => {
+  const order = 'fr,pt,es';
+  const { page, fixture, settled, progress, reply, check, inspectOnFailure } = await embyDashboard(t,
+    { populated: 'accessible-tracks' }, async server => {
+      // The first language is absent. Both of the others are available in
+      // the movie, and the default audio is deliberately the last choice.
+      const saved = await server.administratorRequest('/emby/Users/' + server.userId + '/Configuration/Partial', {
+        method: 'POST', body: { AudioLanguagePreference: order, SubtitleLanguagePreference: order,
+          PlayDefaultAudioTrack: false, RememberSubtitleSelections: true, ShowSubtitlesOnSkipBack: false, SubtitleMode: 'Default' },
+      });
+      assert.equal(saved.status, 204);
+    });
+  const account = '/Users/' + fixture.userId;
+  const read = async (path: string) => {
+    const response = await fixture.administratorRequest(path);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const visible = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
+  const mode = page.locator('.selectSubtitlePlaybackMode:visible');
+  const skip = page.locator('.chkShowSubtitlesOnSkipBack:visible');
+  const preference = () => reply(account + '/Configuration/Partial', 'POST');
+  inspectOnFailure(async () => {
+    t.diagnostic(JSON.stringify({ screen: new URL(page.url()).hash.split('?')[0],
+      controls: await page.locator('[data-settingowner="userconfiguration"]:visible')
+        .evaluateAll(rows => rows.map(row => row.getAttribute('data-settingfield'))) }));
+  });
+  const ready = async () => {
+    await visible('Web feature').waitFor();
+    await settled();
+  };
+  await ready();
+  const home = page.url();
+  progress.phase = 'personal subtitle settings';
+  await page.locator('.headerSettingsButton:visible').click();
+  await visible('App Settings').click();
+  await visible('Subtitles').click();
+  await page.locator('.chkRememberSubtitles:visible:checked').waitFor();
+  await mode.waitFor();
+  assert.equal(await mode.inputValue(), 'Default');
+  assert.equal(await skip.isChecked(), false);
+  const languages = () => page.locator('.selectSubtitleLanguage').evaluate(element =>
+    (element as HTMLSelectElement & { values: string[] }).values);
+  assert.deepEqual(await languages(), order.split(','));
+  progress.phase = 'enable skip-back captions';
+  const [toggle] = await Promise.all([preference(), skip.locator('..').click()]);
+  assert.equal(toggle.status(), 204);
+  assert.equal(toggle.request().postDataJSON().ShowSubtitlesOnSkipBack, true);
+  assert.equal(await skip.isChecked(), true);
+  progress.phase = 'prefer subtitles with sound descriptions';
+  const [selection] = await Promise.all([preference(), mode.selectOption('HearingImpaired')]);
+  assert.equal(selection.status(), 204);
+  assert.equal(selection.request().postDataJSON().SubtitleMode, 'HearingImpaired');
+  const saved = (await read('/emby' + account)).Configuration;
+  assert.equal(saved.SubtitleMode, 'HearingImpaired');
+  assert.equal(saved.ShowSubtitlesOnSkipBack, true);
+  assert.equal(saved.AudioLanguagePreference, order);
+  assert.equal(saved.SubtitleLanguagePreference, order);
+  const common = (await read(account)).Configuration;
+  assert.equal(common.AudioLanguagePreference, 'fr');
+  assert.equal(common.SubtitleLanguagePreference, 'fr');
+  assert.equal(common.SubtitleMode, 'Always');
+  assert.equal(Object.hasOwn(common, 'ShowSubtitlesOnSkipBack'), false);
+
+  progress.phase = 'restore personal subtitle settings';
+  await settled();
+  await page.reload();
+  await page.locator('.chkShowSubtitlesOnSkipBack:visible:checked').waitFor();
+  assert.equal(await mode.inputValue(), 'HearingImpaired');
+  assert.deepEqual(await languages(), order.split(','));
+  await settled();
+  await page.goto(home);
+  await ready();
+  progress.phase = 'inspect the hosted detail playback negotiation';
+  const movie = fixture.media!.item!.Id;
+  const [response] = await Promise.all([reply('/Items/' + movie + '/PlaybackInfo', 'POST'), visible('Web feature').click()]);
+  assert.equal(response.status(), 200);
+  const verify = (source: { DefaultAudioStreamIndex?: number; DefaultSubtitleStreamIndex?: number; MediaStreams: Stream[] }) => {
+    const { MediaStreams: tracks } = source;
+    assert.equal(tracks.filter(track => track.Type === 'Audio').length, 2);
+    assert.equal(tracks.filter(track => track.Type === 'Subtitle' && track.Language === 'por').length, 2);
+    const audio = tracks.find(track => track.Type === 'Audio' && track.Index === source.DefaultAudioStreamIndex);
+    assert.equal(audio?.Language, 'por');
+    assert.equal(audio?.IsDefault, false);
+    const subtitle = tracks.find(track => track.Type === 'Subtitle' && track.Index === source.DefaultSubtitleStreamIndex);
+    assert.equal(subtitle?.Language, 'por');
+    assert.equal(subtitle?.IsHearingImpaired, true);
+  };
+  verify((await response.json()).MediaSources[0]);
+  const detail = '/emby/Users/' + fixture.userId + '/Items/' + movie;
+  verify((await read(detail)).MediaSources[0]);
+  await settled();
+  await check();
+});

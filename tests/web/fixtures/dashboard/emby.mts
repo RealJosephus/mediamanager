@@ -5,9 +5,11 @@ import { chromium, type Page } from 'playwright';
 import { browserInputs } from '../../../../tools/validation/browser-inputs.ts';
 import { embyWebInputs } from '../../../../tools/validation/emby-web-inputs.ts';
 import { embyRegistrationPolicy, signInHostedServer, trackEmbyView } from '../emby-connection.mts';
-import { assertWebObservationsClean, createWebServerFixture, serveWebClient } from '../../web-fixture.ts';
+import { assertWebObservationsClean, createWebServerFixture, serveWebClient, type WebLibrary } from '../../web-fixture.ts';
 
-export async function embyDashboard(t: TestContext, { populated = false, hasTouch = true } = {},
+export async function embyDashboard(t: TestContext, { populated = false, hasTouch = true }: {
+  populated?: WebLibrary; hasTouch?: boolean;
+} = {},
   beforeLogin?: (fixture: Awaited<ReturnType<typeof createWebServerFixture>>, page: Page) => Promise<void>) {
   const fixture = await createWebServerFixture({ signal: t.signal, legacyAuthorization: false, populated });
   let web: Awaited<ReturnType<typeof serveWebClient>> | undefined;
