@@ -5,6 +5,8 @@ import { HttpResult } from './binding.js';
 import type { RouteRegistrar } from './route-contracts.js';
 import type { LifecycleControl } from '../system/lifecycle.js';
 import type { ProductionEnvironment } from '../production-target.js';
+import { AUTHENTICATION_PROVIDER } from '../users/native.js';
+import { transferablePassword } from '../core/password.js';
 
 export interface MigrationActivation {
   environment: ProductionEnvironment;
@@ -12,8 +14,9 @@ export interface MigrationActivation {
   cancel(): Promise<void>;
 }
 
+export type LocalMigrationOwner = { name: string; verifier: string };
 export interface MigrationControl {
-  request(owner: string, input: Record<string, unknown>): Promise<{
+  request(owner: string, input: Record<string, unknown>, localOwner?: LocalMigrationOwner): Promise<{
     body: object; restart?: { commit(): void; cancel(): void };
   }>;
   beforeStart(): Promise<MigrationActivation | void>;
@@ -30,7 +33,11 @@ export function registerMigrationRoutes(add: RouteRegistrar, { migration, system
       !(request.headers.authorization || request.headers['x-emby-authorization'])) return new HttpResult(403);
     if (!body || typeof body !== 'object' || Array.isArray(body)) return new HttpResult(400);
     const owner = createHash('sha256').update(auth.IsApiKey ? 'key:' + auth.Token : 'user:' + auth.UserId).digest('hex');
-    const result = await migration.request(owner, body as Record<string, unknown>);
+    const localOwner = !auth.IsApiKey && auth.User?.AuthenticationProviderId === AUTHENTICATION_PROVIDER &&
+      auth.User.Policy.IsAdministrator && !auth.User.Policy.IsDisabled && !auth.User.MustUpdatePassword &&
+      transferablePassword(auth.User.Password)
+      ? { name: auth.User.Username, verifier: auth.User.Password } : undefined;
+    const result = await migration.request(owner, body as Record<string, unknown>, localOwner);
     const headers = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' };
     const restart = result.restart;
     if (!restart) return new HttpResult(200, result.body, { headers });

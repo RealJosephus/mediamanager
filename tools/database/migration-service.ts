@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import type { MigrationActivation, MigrationControl } from '../../src/http/migration-routes.js';
+import type { LocalMigrationOwner, MigrationActivation, MigrationControl } from '../../src/http/migration-routes.js';
 import { planActivation } from './migration-switch.ts';
 import { SqliteRecoveryRequired } from './cli-common.ts';
 import { ReceiverError, receiverName } from './ssh-receiver.ts';
@@ -47,12 +47,17 @@ export function createMigrationService(environment: ProductionEnvironment, selec
   let busy = false, pending: Review | undefined, task: Task | undefined;
   let queued: (() => Promise<MigrationActivation | void>) | undefined;
 
-  function reviewed(owner: string, input: Input, plan: Plan) {
+  function matchingOwner(plan: Plan, local?: LocalMigrationOwner) {
+    if (plan.direction !== 'from-emby' || !local) return;
+    const matches = plan.embyAccounts.filter(a => a.name === local.name);
+    if (matches.length === 1) return matches[0].id;
+  }
+  function reviewed(owner: string, input: Input, plan: Plan, local?: LocalMigrationOwner) {
     if (!input.receiver && (inside(instance!, plan.output) || inside(plan.output, instance!)) ||
       plan.direction.startsWith('from-') && (inside(instance!, plan.source) || inside(plan.source, instance!)))
       throw new ReviewError('overlap');
     pending = { id: randomUUID(), input, plan, owner, expires: Date.now() + life };
-    return { body: { id: pending.id, plan: describePlan(plan) } };
+    return { body: { id: pending.id, plan: { ...describePlan(plan), currentOwner: matchingOwner(plan, local) } } };
   }
 
   return {
@@ -61,7 +66,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
       queued = undefined;
       if (run) return run();
     },
-    async request(owner, input) {
+    async request(owner, input, localOwner) {
       if (task && task.expires <= Date.now()) task = undefined;
       if (pending && pending.expires <= Date.now()) pending = undefined;
       const problem = (problem: string) => ({ body: { problem } });
@@ -124,7 +129,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           if (root === path.parse(root).root || root.startsWith('\\\\')) return problem('source');
           if (input.receiver !== undefined && typeof input.receiver !== 'boolean') return problem('receiver');
           const fields = { direction, name, source, schema: target, compact, reuse, stopped, port, receiver: input.receiver };
-          return reviewed(owner, fields, await planMigration(args, fields, env));
+          return reviewed(owner, fields, await planMigration(args, fields, env), localOwner);
         }
         if (!pending || pending.owner !== owner || pending.id !== input.id) return problem('changed');
         const { input: original, plan, id } = pending;
@@ -134,11 +139,17 @@ export function createMigrationService(environment: ProductionEnvironment, selec
         }
         if (input.action === 'folders') {
           const next = await reviewFolders(args, original, plan, input.paths, env);
-          return reviewed(owner, next.input, next.plan);
+          return reviewed(owner, next.input, next.plan, localOwner);
         }
         if (input.action !== 'execute' || input.confirm !== true ||
           input.maintenance !== true || plan.metadataMode === 'reuse' && input.exclusive !== true ||
           original.receiver === true && input.transfer !== true) return problem('confirm');
+        // Client may select only its own matching login. Never accept a
+        // password verifier from the wire or keep one in the review plan.
+        const keepOwner = input.keepOwner === true;
+        if (keepOwner && (!localOwner || !input.owner || matchingOwner(plan, localOwner) !== input.owner ||
+          input.password !== undefined || input.repeat !== undefined)) return problem('owner');
+        const verifier = keepOwner ? localOwner?.verifier : undefined;
         pending = undefined;
         const active: Task = { id, owner, direction: plan.direction, result: { state: 'running' }, expires: Infinity };
         task = active;
@@ -154,7 +165,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
             decided = true;
             queued = async () => {
               try {
-                const receipt = await executeMigration(args, original, plan, input, env);
+                const receipt = await executeMigration(args, original, plan, input, env, verifier);
                 active.result = { state: 'done', receipt };
                 if (selector && plan.direction.startsWith('from-')) {
                   const ownerId = plan.direction === 'from-emby' && typeof input.owner === 'string' ? input.owner : undefined;

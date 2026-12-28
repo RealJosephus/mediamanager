@@ -35,7 +35,7 @@ const usage = [
   'Both directions accept --identity-map <users/items GUID JSON>, --asset-roots <JSON array of {id,identityRoot,directory}>, --metadata-root <physical source metadata directory> and --template-metadata-root <physical template metadata directory>.',
   'Importing accounts into an empty target requires --admin-user and --admin-password-env. The administrator name must uniquely match an Emby account, ignoring case.',
 ].join('\n');
-type ExchangeHooks = Pick<Parameters<typeof exchange>[0], 'afterDatabaseCommit'>;
+type ExchangeHooks = Pick<Parameters<typeof exchange>[0], 'afterDatabaseCommit' | 'adminVerifier'>;
 type Inspection = Awaited<ReturnType<typeof inspectEmby>> & { managerAccounts?: { id: string; name: string }[] };
 
 async function inspectAccounts(argv: readonly string[], environment: NodeJS.ProcessEnv): Promise<Inspection> {
@@ -69,7 +69,7 @@ export function runEmby(command: 'import' | 'export', argv: readonly string[], e
 export function runEmby(command: string | undefined, argv: readonly string[], environment?: NodeJS.ProcessEnv, hooks?: ExchangeHooks):
   Promise<Inspection | Awaited<ReturnType<typeof exchange>>>;
 export async function runEmby(command: string | undefined, argv: readonly string[], environment = process.env,
-  { afterDatabaseCommit }: ExchangeHooks = {}) {
+  { afterDatabaseCommit, adminVerifier }: ExchangeHooks = {}) {
   if (command === 'inspect') return inspectAccounts(argv, environment);
   if (command !== 'import' && command !== 'export') throw new Error(usage);
   const args = parseNamedOptions(argv, {
@@ -98,7 +98,7 @@ export async function runEmby(command: string | undefined, argv: readonly string
     throw new Error('--admin-password-env must name one environment variable.');
   }
   const adminPassword = envKey && environment[envKey];
-  if (Boolean(args['--admin-user']) !== Boolean(adminPassword))
+  if (Boolean(args['--admin-user']) !== Boolean(adminPassword || adminVerifier) || adminVerifier && adminPassword)
     throw new Error(
       'An administrator name and nonempty password environment variable must be supplied together',
     );
@@ -132,6 +132,7 @@ export async function runEmby(command: string | undefined, argv: readonly string
       : undefined,
     adminUser: args['--admin-user'],
     adminPassword,
+    adminVerifier,
     creditsEnd,
     prepareSource:
       command === 'export'

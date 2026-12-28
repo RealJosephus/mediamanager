@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { decodeConfigurationXml } from '../../core/configuration-xml.js';
 import { failureProperty } from '../../core/operation-failure.js';
 import { readXml } from '../../core/xml.js';
-import { DEFAULT_HASH_METHOD, DEFAULT_ITERATIONS, parsePasswordHash } from '../../core/password.js';
+import { transferablePassword } from '../../core/password.js';
 import { days, nativeGuid, permissionNames, preferenceNames, unratedItems, type UserPermission } from '../../users/native.js';
 import { subtitlePermissions, type SubtitlePermissions } from '../../users/subtitle-permissions.js';
 import { fromBlob, statement } from './format.js';
@@ -90,14 +90,7 @@ function localPassword(account: unknown, policy: Policy) {
   const provider = policy.AuthenticationProviderId || failureProperty(account, 'AuthenticationProviderId');
   if (provider && provider !== 'Emby.Server.Implementations.Library.DefaultAuthenticationProvider') return;
   const encoded = failureProperty(account, 'Password');
-  if (typeof encoded !== 'string' || encoded.length > 1024 || !encoded) return;
-  try {
-    const verifier = parsePasswordHash(encoded);
-    const rounds = Number(verifier.parameters.get('iterations'));
-    if (verifier.id === DEFAULT_HASH_METHOD && verifier.hash.length === 64 && verifier.salt.length >= 16 &&
-      verifier.parameters.size === 1 && /^[1-9]\d*$/.test(verifier.parameters.get('iterations') ?? '') &&
-      Number.isSafeInteger(rounds) && rounds >= DEFAULT_ITERATIONS && rounds <= 2000000) return encoded;
-  } catch { /* An unsupported method requires a password on the destination. */ }
+  if (transferablePassword(encoded)) return encoded;
 }
 
 interface AccountAccess {

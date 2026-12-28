@@ -91,6 +91,18 @@ export async function createPasswordHash(password: unknown) {
     hash:await derive(passwordText(password),salt,DEFAULT_ITERATIONS,64,'sha512')});
 }
 
+/** Only accept the local format with bounded work and no extra parameters.
+ * The ordinary login parser also supports older Jellyfin installations. */
+export function transferablePassword(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 1024) return false;
+  try {
+    const verifier = parsePasswordHash(value);
+    const count = verifier.parameters.get('iterations') ?? '';
+    return verifier.id === DEFAULT_HASH_METHOD && verifier.hash.length === 64 && verifier.salt.length >= 16 &&
+      verifier.parameters.size === 1 && /^[1-9]\d*$/.test(count) && Number(count) >= DEFAULT_ITERATIONS && Number(count) <= 2000000;
+  } catch { return false; }
+}
+
 export async function deriveUnavailablePassword(password: unknown) {
   await derive(passwordText(password), unavailablePasswordSalt, DEFAULT_ITERATIONS, 64, 'sha512');
 }

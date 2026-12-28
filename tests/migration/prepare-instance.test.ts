@@ -204,6 +204,23 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   const schema = 'emby_setup_' + randomUUID().replaceAll('-', '').slice(0, 20), password = randomUUID();
   const args = ['--postgres-url-env', 'MEDIAMANAGER_TEST_POSTGRES', '--schema', schema];
   const inspect = ['--source', source];
+  const control = createMigrationService({ MEDIAMANAGER_INSTANCE: path.join(fixture.directory, 'setup'),
+    MEDIAMANAGER_POSTGRES: postgresTestConnectionString!, MEDIAMANAGER_POSTGRES_SCHEMA: 'prior',
+    MEDIAMANAGER_MIGRATION_EMBY: source, MEDIAMANAGER_MIGRATION_WORKSPACE: fixture.directory });
+  const local = { name: 'Alice', verifier: await createPasswordHash(password) };
+  const review = { action: 'review', direction: 'from-emby', name: 'Automatic', stopped: true };
+  const viewed = (await control.request('session', review, local)).body as { id: string; plan: { currentOwner?: string } };
+  assert.equal(viewed.plan.currentOwner, exchangeId(2));
+  assert.ok(!JSON.stringify(viewed).includes(local.verifier));
+  const approve = { action: 'execute', id: viewed.id, confirm: true, maintenance: true, keepOwner: true, owner: exchangeId(2) };
+  for (const result of [await control.request('session', { ...approve, verifier: local.verifier }),
+    await control.request('session', { ...approve, owner: exchangeId(1) }, local),
+    await control.request('session', { ...approve, password: 'override' }, local),
+    await control.request('session', approve, { ...local, name: 'Different' })])
+    assert.deepEqual(result.body, { problem: 'owner' });
+  const approval = await control.request('session', approve, local);
+  assert.ok(approval.restart);
+  approval.restart.cancel();
   assert.equal(Object.hasOwn(await runEmby('inspect', inspect), 'embyAccounts'), false);
   const accounts = ['Viewer', 'Alice', 'Reader', 'Inactive'].map((name, i) => ({ id: exchangeId(i + 1), name }));
   const inventory = await runEmby('inspect', [...inspect, '--accounts', 'list']);

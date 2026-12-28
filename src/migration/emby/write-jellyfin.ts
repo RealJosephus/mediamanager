@@ -2,7 +2,7 @@ import { catalogList, catalogMap, catalogSet, select, type CatalogStore } from '
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { types } from 'node:util';
-import { createPasswordHash } from '../../core/password.js';
+import { createPasswordHash, transferablePassword } from '../../core/password.js';
 import {
   AUTHENTICATION_PROVIDER,
   PASSWORD_RESET_PROVIDER,
@@ -49,6 +49,7 @@ type JellyfinCatalog = ReturnType<typeof jellyfinCatalog>;
 export type EmbySource = Pick<ReturnType<typeof embyCatalog>, 'users'> & { rows: ExchangeRows };
 type WriteOptions = { store?: CatalogStore; embyRoot?: string; adminUser?: string; adminPassword?: string; creditsEnd?: 'preserve' | 'runtime';
   folderId?: (value: string) => string;
+  adminVerifier?: string;
   skipperTarget?: AttachedSkipperLayout; previousSource?: ExchangeRows; previousTarget?: ExchangeRows;
   retainRowBaseline?: RetainRowBaseline | null; retainFieldBaseline?: RetainFieldBaseline };
 type ResolveItemId = (id: string) => string;
@@ -411,7 +412,7 @@ function refreshSeriesKeys(db: WriterDatabase, targetRows: ExchangeRows, sourceR
   }
 }
 export async function writeJellyfin(database: WriterDatabase, changes: Iterable<ExchangeChange>, catalog: JellyfinCatalog, source: EmbySource,
-  report: ExchangeReport, { embyRoot, adminUser, adminPassword, creditsEnd, skipperTarget, previousSource, previousTarget, folderId = nativeGuid,
+  report: ExchangeReport, { embyRoot, adminUser, adminPassword, adminVerifier, creditsEnd, skipperTarget, previousSource, previousTarget, folderId = nativeGuid,
     retainRowBaseline, retainFieldBaseline, store }: WriteOptions = {}): Promise<string | null> {
   const db = withWriteStatements(database);
   const storedItemId: ResolveItemId = id => sqliteText(catalog.storedItemIds?.get(id) ?? id);
@@ -424,11 +425,11 @@ export async function writeJellyfin(database: WriterDatabase, changes: Iterable<
       const account: unknown = JSON.parse(String(row.data));
       if (equalsIgnoreCase(failureProperty(account, 'Name'), adminUser)) { adminId = id; matches++; }
     }
-    if (matches !== 1 || !adminPassword) {
+    if (matches !== 1 || Boolean(adminPassword) === Boolean(adminVerifier) || adminVerifier && !transferablePassword(adminVerifier)) {
       throw new Error(`--admin-user must select exactly one Emby account (matched ${matches}). Check the source account names, resolve any duplicates and supply --admin-password-env.`);
     }
   }
-  const adminHash = adminPassword ? await createPasswordHash(adminPassword) : null;
+  const adminHash = adminPassword ? await createPasswordHash(adminPassword) : adminVerifier ?? null;
   const inaccessible = await createPasswordHash(randomBytes(48).toString('base64url'));
   const items = select(changes, (c): c is ExchangeChange & { value: NonNullable<ExchangeChange['value']> } =>
     c.key.startsWith('item/') && c.value !== null);

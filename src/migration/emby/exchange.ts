@@ -73,6 +73,7 @@ interface ExchangeOptions {
   afterDatabaseCommit?(): MaybePromise<unknown>;
   adminUser?: string;
   adminPassword?: string;
+  adminVerifier?: string;
   creditsEnd?: 'preserve' | 'runtime';
 }
 
@@ -82,14 +83,15 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 const jellyDb = (root: string) => path.join(root, 'data', 'data', 'jellyfin.db');
 
 async function verifyPreparedAdministrator(location: string, pending: PreparedPublication, username: string | undefined,
-  password: string | undefined) {
+  password: string | undefined, verifier: string | undefined) {
   if (!username || pending.createdAdminId === null) return;
   let account: NativeRow | undefined;
   const db = connect(location, 'jellyfin', true);
   try {
     account = db.prepare('SELECT Password FROM Users WHERE Id=?').get(pending.createdAdminId);
   } finally { db.close(); }
-  if (!account?.Password || !await verifyPasswordHash(parsePasswordHash(account.Password), password)) {
+  if (!account?.Password || (verifier ? account.Password !== verifier :
+    !await verifyPasswordHash(parsePasswordHash(account.Password), password))) {
     throw new Error('The administrator password differs from the prepared migration');
   }
 }
@@ -271,6 +273,7 @@ export async function exchange({
   afterDatabaseCommit,
   adminUser,
   adminPassword,
+  adminVerifier,
   creditsEnd = 'preserve',
 }: ExchangeOptions): Promise<ExchangeResult> {
   const sourceType = direction === 'import' ? 'emby' : 'jellyfin',
@@ -305,7 +308,7 @@ export async function exchange({
     assertExchangeResult(result, output);
     const already = resuming && (await publication.validate(pending));
     if (resuming && direction === 'import') {
-      await verifyPreparedAdministrator(already ? output : target, pending, adminUser, adminPassword);
+      await verifyPreparedAdministrator(already ? output : target, pending, adminUser, adminPassword, adminVerifier);
     }
     if (!already) {
       if (finishTarget) await finishTarget(target, work, pending.inputHash, resuming, pending.operationId);
@@ -539,6 +542,7 @@ export async function exchange({
               },
               adminUser,
               adminPassword,
+              adminVerifier,
               creditsEnd,
               skipperTarget: skipperTarget || undefined,
               previousSource,

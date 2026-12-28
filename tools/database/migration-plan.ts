@@ -172,7 +172,8 @@ export async function reviewFolders(args: MigrationOptions, source: Input, saved
   return { input, plan };
 }
 
-export async function executeMigration(args: MigrationOptions, original: Input, saved: Plan, input: Input, env: NodeJS.ProcessEnv) {
+export async function executeMigration(args: MigrationOptions, original: Input, saved: Plan, input: Input, env: NodeJS.ProcessEnv,
+  adminVerifier?: string) {
   if (input.confirm !== true || input.maintenance !== true || saved.metadataMode === 'reuse' && input.exclusive !== true)
     reject('confirm');
   const plan = await planMigration(args, original, env);
@@ -206,9 +207,13 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
       if (direction === 'from-emby' && embyAccounts.length) {
         const owner = embyAccounts.find(a => a.id === input.owner);
         const secret = field(input.password);
-        if (!owner || !secret || secret !== input.repeat) reject('owner');
-        variables.MM_EXCHANGE_PASSWORD = secret;
-        command.push('--admin-user', owner.name, '--admin-password-env', 'MM_EXCHANGE_PASSWORD');
+        if (!owner) reject('owner');
+        command.push('--admin-user', owner.name);
+        if (!adminVerifier) {
+          if (!secret || secret !== input.repeat) reject('owner');
+          variables.MM_EXCHANGE_PASSWORD = secret;
+          command.push('--admin-password-env', 'MM_EXCHANGE_PASSWORD');
+        }
       }
       if (plan.template) {
         const users: Record<string, string> = {};
@@ -223,7 +228,7 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
         await writeFile(mapping, JSON.stringify({ users }), { flag: 'wx', mode: 0o600 });
         command.push('--identity-map', mapping);
       }
-      const result = await runEmby(direction === 'from-emby' ? 'import' : 'export', command, variables);
+      const result = await runEmby(direction === 'from-emby' ? 'import' : 'export', command, variables, { adminVerifier });
       receipt = { output: result.output, report: result.report, issues: result.issues, conflicts: result.conflicts,
         issueCounts: result.issueCounts, loginReviews: result.loginReviews,
         verified: !result.conflicts && !result.issues, schema: plan.schema };
