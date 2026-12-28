@@ -13,7 +13,10 @@ export function embyLyricEvents(document: ParsedLyrics, duration: bigint | numbe
   const relative = (value: bigint) => copyTimestamps ? value : value < start ? 0n : value - start;
   let next = duration == null ? null : BigInt(duration), previous: bigint | null = null;
   for (let index = document.Lyrics.length - 1; index >= 0; index--) {
-    const { Text, Start } = document.Lyrics[index];
+    const { Text: line, Start } = document.Lyrics[index];
+    // The hosted View Lyrics dialog appends each event to an HTML fragment.
+    // The native lyric document and the downloadable file stay verbatim.
+    const Text = line.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
     const Id = String(index + 1);
     if (Start == null || document.Metadata?.IsSynced === false) {
       events.push({ Id, Text });

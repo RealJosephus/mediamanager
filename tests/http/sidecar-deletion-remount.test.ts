@@ -20,7 +20,7 @@ test('Emby audio subtitle events read the selected lyric file without changing J
     RunTimeTicks: 150_000_000n, Data: '{}', DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE }));
   await database.insert('MediaStreamInfos', probeStreamRow(song, { Type: 'Audio', Index: 0, Codec: 'flac' }));
   for (const [index, format, text] of [[3, 'lrc', '[00:01.25]Opening\n[00:01.25]Translation\n[00:06.50]Evening\n'],
-    [6, 'txt', 'Plain first\nPlain second']] as const) {
+    [6, 'txt', 'Plain first\nPlain <second> &amp; third']] as const) {
     const file = path.join(path.dirname(audio), 'concert.' + format);
     await writeFile(file, text);
     await database.insert('MediaStreamInfos', probeStreamRow(song, { Type: 'Lyric', Index: index, Codec: format,
@@ -57,7 +57,7 @@ test('Emby audio subtitle events read the selected lyric file without changing J
   assert.deepEqual((await read(window)).body.TrackEvents, [{ Id: '3', Text: 'Evening', StartPositionTicks: 0, EndPositionTicks: 80000000 }]);
   assert.equal((await read(window + '?CopyTimestamps=true')).body.TrackEvents[0].StartPositionTicks, 65000000);
   assert.deepEqual((await read('/emby' + stream + '6/Stream.js')).body.TrackEvents,
-    [{ Id: '1', Text: 'Plain first' }, { Id: '2', Text: 'Plain second' }]);
+    [{ Id: '1', Text: 'Plain first' }, { Id: '2', Text: 'Plain &lt;second&gt; &amp;amp; third' }]);
   const original = (await read(details)).body;
   assert.deepEqual(original.MediaSources[0].MediaStreams.map((row: { Type: string }) => row.Type), ['Audio', 'Lyric', 'Lyric']);
   assert.equal((await read('/Audio/' + id + '/Lyrics')).body.Lyrics[0].Text, 'Opening');

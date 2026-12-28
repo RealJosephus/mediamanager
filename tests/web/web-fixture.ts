@@ -146,7 +146,7 @@ export async function serveWebClient(root: string) {
     }) };
 }
 
-export type WebLibrary = boolean | 'photos' | 'collections' | 'series' | 'concert' | 'album' | 'books' | 'spoken'
+export type WebLibrary = boolean | 'photos' | 'collections' | 'series' | 'concert' | 'album' | 'lyrics' | 'books' | 'spoken'
   | 'captions' | 'search' | 'track-preferences' | 'accessible-tracks';
 
 /** Import the current native database, then use the production entry and public APIs. */
@@ -207,7 +207,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
     const style = process.platform === 'win32' ? 'windows' : 'posix';
     let media: WebMedia | undefined, mountContract = supplied.receipt.mountContract;
     const concert = populated === 'concert' || populated === 'album';
-    if (concert) {
+    if (concert || populated === 'lyrics') {
       audioFixture = new URL('../playback/fixtures/flac-copy-current/assets/upstream/subset/60 - mono audio.flac', import.meta.url);
     }
     if (audioFixture) {
@@ -215,6 +215,8 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
       await mkdir(tracks, { recursive: true });
       const name = 'Universal Audio Fixture.flac', filename = path.join(tracks, name);
       await copyFile(audioFixture, filename);
+      if (populated === 'lyrics') await writeFile(path.join(tracks, 'Universal Audio Fixture.lrc'),
+        '[00:01.25]Harbour <b>lights</b> & waves\n[00:04.50]Evening ferry\n');
       const bytes = await readFile(filename);
       media = { name, libraryName: 'Universal Audio', filename,
         files: { [name]: { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') } } };
