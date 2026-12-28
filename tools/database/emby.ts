@@ -27,6 +27,7 @@ import {
 } from './cli-common.ts';
 
 const usage = [
+  'Usage:',
   'emby:inspect -- --source <stopped-Emby-programdata> [--accounts list [--compare-instance <MediaManager-instance> --schema <pg-schema> --postgres-url-env <variable>]]',
   'Use --accounts list only in a private terminal. It prints names and exchange GUIDs. Review both lists before writing a users map.',
   'emby:import -- --source <stopped-Emby-programdata> --output <new-MediaManager-instance> --schema <new-pg-schema> --postgres-url-env <variable> [--template <stopped-Jellyfin-instance>] [--mount-contract <json>] [--credits-end preserve|runtime] [--admin-user <Emby-name> --admin-password-env <variable>]',
