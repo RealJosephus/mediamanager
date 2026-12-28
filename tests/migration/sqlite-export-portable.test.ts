@@ -169,6 +169,16 @@ test('unknown root Data.Path values remain raw for Photo, Movie and unknown item
   }
 });
 
+test('new libraries preserve their native physical locations without a pinned mount contract', () => {
+  const projector = createSqliteExportPathProjector({ sourceContract: { mounts: [] } });
+  const row = exchangeRow('BaseItems', { Type: 'MediaBrowser.Controller.Entities.CollectionFolder',
+    Path: '%AppDataPath%/root/default/Archive',
+    Data: JSON.stringify({ PhysicalLocationsList: ['%AppDataPath%/root/default/Archive', '/mnt/Archive'] }) });
+  assert.strictEqual(projector.projectRow('BaseItems', row), row);
+  const leaked = exchangeRow('BaseItems', { Type: 'MediaBrowser.Controller.Entities.Movie', Path: 's3://private/media', Data: null });
+  assert.throws(() => projector.projectRow('BaseItems', leaked), /storage protocol/u);
+});
+
 for (const type of ['CollectionFolder', 'AggregateFolder']) test(`${type} export retains its configuration location and retargets only its media locations`, () => {
   const programData = path.resolve('export-owner-state', 'data');
   const metadata = path.resolve('export-owner-state', 'metadata');

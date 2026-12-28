@@ -4,7 +4,7 @@ import { tokenizeJson } from '../core/json-tokens.js';
 import type { JsonSpan, JsonToken } from '../core/json-tokens.js';
 import { tableDefinition } from '../database/model.js';
 import type { SqliteDatabase } from '../database/sqlite.js';
-import { createPortableJellyfinPathProjector } from '../storage/portable-mount-contract.js';
+import { canonicalPortableMountContract, createPortableJellyfinPathProjector } from '../storage/portable-mount-contract.js';
 import { instancePathApi } from './instance-paths.js';
 import type { InstancePathApi } from './instance-paths.js';
 
@@ -246,6 +246,9 @@ export function createSqliteExportPathProjector({ sourceContract = null, targetC
   const targetInstanceRoots = canonicalInstanceStateRoots(targetInstanceStatePaths);
   if (targetInstanceRoots && !instanceRoots) throw new TypeError('Target instance paths require their explicit source instance paths');
   const projectMediaPath = createPortableJellyfinPathProjector(sourceContract, targetContract);
+  // An explicitly empty contract records the unchanged-path mode. It is
+  // also the initial contract before a new server creates its first library.
+  const pinned = sourceContract != null && canonicalPortableMountContract(sourceContract).mounts.length > 0;
   const auditInstancePath = sourceContract === targetContract
     ? projectMediaPath : createPortableJellyfinPathProjector(sourceContract);
   const statistics = { auditedPaths: 0, rewrittenPaths: 0 };
@@ -266,7 +269,7 @@ export function createSqliteExportPathProjector({ sourceContract = null, targetC
       const projectPath = instanceState ? auditInstancePath : projectMediaPath;
       projected = projectPath(instanceProjected, {
         label,
-        requireMount: sourceContract !== null,
+        requireMount: pinned,
         ...pathOptions,
         ...(instanceState ? { requireMount: false } : {}),
       });
