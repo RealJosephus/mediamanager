@@ -1,0 +1,98 @@
+import { lstat, readFile, realpath } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { readConfigurationFile } from '../../src/core/configuration-file.js';
+import { readServerIdentity } from '../../src/core/server-identity.js';
+import { directory, exists, inside } from '../../src/migration/emby/files.js';
+import { rebaseSystemConfiguration } from '../../src/migration/instance-system-configuration.js';
+
+const db = path.join('data', 'jellyfin.db');
+const physical = (value: string) => {
+  if (!path.isAbsolute(value) || path.resolve(value) === path.parse(value).root ||
+    process.platform === 'win32' && /^(?:\\\\|\/\/)/u.test(value))
+    throw new Error('Choose a local absolute directory below a filesystem root.');
+  return path.resolve(value);
+};
+async function unique(candidates: string[], member: string, label: string) {
+  const found: string[] = [];
+  for (const candidate of candidates) {
+    if (!await exists(path.join(candidate, member))) continue;
+    const value = await directory(candidate);
+    if (!found.some(other => !path.relative(other, value))) found.push(value);
+  }
+  if (found.length !== 1) throw new Error('Choose one ' + label + ' directory explicitly. Found ' + found.length + ' matching locations.');
+  return found[0];
+}
+
+export async function installationPaths(environment: NodeJS.ProcessEnv) {
+  const base = environment.JELLYFIN_DATA_DIR;
+  const options = base ? [base] : process.platform === 'win32'
+    ? [environment.ProgramData && path.join(environment.ProgramData, 'Jellyfin', 'Server'),
+      environment.LOCALAPPDATA && path.join(environment.LOCALAPPDATA, 'Jellyfin')]
+    : ['/var/lib/jellyfin', '/config', path.join(homedir(), '.local/share/jellyfin'),
+      ...(process.platform === 'darwin' ? [path.join(homedir(), 'Library/Application Support/jellyfin')] : [])];
+  return options.filter((option): option is string => !!option).map(physical);
+}
+
+export async function jellyfinLayout(source: string, returning: boolean, args: Record<string, string | undefined>,
+  environment: NodeJS.ProcessEnv) {
+  const auto = source === 'auto' && !returning;
+  const candidates = auto ? await installationPaths(environment) : [physical(source)];
+  const data = returning ? await directory(path.join(await directory(candidates[0]), 'data'))
+    : await unique(candidates.flatMap(candidate => [candidate, path.join(candidate, 'data')]), db, 'Jellyfin program data');
+  const canonical = path.basename(data).toLowerCase() === 'data' && await exists(path.join(path.dirname(data), 'config/system.xml'));
+  const parent = returning || canonical ? path.dirname(data) : data;
+  const system = data === '/var/lib/jellyfin';
+  const explicitConfig = args['--config'] || (auto && environment.JELLYFIN_CONFIG_DIR);
+  const config = await unique(explicitConfig ? [physical(explicitConfig)] : returning ? [path.join(parent, 'config')]
+    : [path.join(parent, 'config'), path.join(data, 'config'), ...(system ? ['/etc/jellyfin'] : []),
+      ...(path.basename(data) === 'data' ? [path.dirname(data)] : [])], 'system.xml', 'configuration');
+  const sqlite = path.join(data, db);
+  await directory(path.dirname(sqlite));
+  for (const file of [path.join(config, 'system.xml'), path.join(config, 'network.xml'), path.join(data, 'data/device.txt'),
+    ...returning ? [] : [sqlite]]) {
+    if (!(await lstat(file)).isFile() || path.relative(await realpath(file), file)) throw new Error('An ordinary server file is required: ' + file);
+  }
+  const serverId = await readServerIdentity(path.join(data, 'data'));
+  const settings = await readConfigurationFile(path.join(config, 'system.xml'), 'server');
+  await readConfigurationFile(path.join(config, 'network.xml'), 'network');
+  const configured = (name: string) => {
+    const value = settings[name];
+    if (value == null || value === '') return undefined;
+    if (typeof value !== 'string') throw new Error('Invalid configured ' + name);
+    return physical(value);
+  };
+  const existing = async (explicit: string | undefined, fallback: string) =>
+    explicit ? directory(physical(explicit)) : await exists(fallback) ? directory(fallback) : undefined;
+  const initialMetadata = configured('MetadataPath'), initialCache = configured('CachePath');
+  const metadata = await existing(args['--metadata-root'] ?? initialMetadata, path.join(data, 'metadata'));
+  const cache = await existing(args['--cache'] || initialCache || (auto ? environment.JELLYFIN_CACHE_DIR : undefined),
+    system ? '/var/cache/jellyfin' : path.join(parent, 'cache'));
+  const log = await existing(args['--log'] || (auto ? environment.JELLYFIN_LOG_DIR : undefined),
+    system ? '/var/log/jellyfin' : path.join(parent, 'log'));
+  const paths = { data, config, cache, log, metadata };
+  const roots = Object.values(paths).filter((value): value is string => !!value);
+  for (const [index, root] of roots.entries()) {
+    physical(root);
+    for (const other of roots.slice(index + 1)) {
+      const container = root === data && other === config && path.dirname(data) === config
+        && path.basename(data) === 'data' && path.basename(config) === 'config';
+      if (!path.relative(root, other) || inside(other, root) && !container || inside(root, other) && root !== data && root !== config)
+        throw new Error('Overlapping state directories require explicit separate paths.');
+    }
+    if (root !== data && inside(path.dirname(sqlite), root)) throw new Error('A state directory overlaps the database.');
+  }
+  if (metadata && path.relative(metadata, path.join(data, 'metadata')) && await exists(path.join(data, 'metadata')))
+    throw new Error('Both active and inactive metadata directories exist. Preserve both in a state package before converting.');
+  const metadataMode = args['--metadata'] ?? 'copy';
+  if (!['copy', 'reuse'].includes(metadataMode)) throw new Error('Choose --metadata copy or --metadata reuse.');
+  if (metadataMode === 'reuse' && !metadata) throw new Error('No existing metadata directory to reuse.');
+  const changes = {
+    ...initialCache && { CachePath: '' },
+    ...metadataMode === 'reuse' ? { MetadataPath: metadata! } : initialMetadata ? { MetadataPath: '' } : {},
+  };
+  const systemFile = path.join(config, 'system.xml');
+  const xml = Object.keys(changes).length
+    ? rebaseSystemConfiguration(await readFile(systemFile), changes, { allowNewMetadataPath: true }) : undefined;
+  return { paths, sqlite, serverId, roots, metadataMode, xml, parent };
+}

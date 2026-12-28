@@ -135,10 +135,48 @@ async function assertSameRegularFile(filename: string, expected: BigIntStats, la
   return actual;
 }
 
-/**
- * Hold SQLite's write reservation while making a private online-backup snapshot.
- * The returned file is the only database that an import may validate or read.
- */
+/** Keep a clean, stopped local SQLite database reserved until all transfer
+ * checks finish. Opening a hot rollback journal can recover the original, so
+ * reject unfinished generations *before* opening SQLite. Never unlink sidecars. */
+export async function reserveStoppedSqlite(filename: string, { whileLocked }: { whileLocked?: () => unknown } = {}) {
+  const source = await assertRegularInputFile(filename, 'Stopped SQLite database');
+  const before = await lstat(source, { bigint: true });
+  if (before.nlink !== 1n || !before.size) throw new Error('Use an unlinked, nonempty local SQLite database.');
+  for (const suffix of ['-journal', '-wal', '-shm']) {
+    const sidecar = await lstat(source + suffix).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (sidecar) throw new Error('SQLite sidecar present (' + suffix + '). Stop Jellyfin cleanly or migrate an isolated copy. Never delete recovery files.');
+  }
+  const lock = new DatabaseSync(source, { allowExtension: false });
+  let closed = false;
+  const assertUnchanged = async () => {
+    if (closed) throw new Error('The SQLite write reservation has expired.');
+    await assertSameRegularFile(source, before, 'Stopped SQLite database', { generation: true });
+  };
+  const close = async () => {
+    if (closed) return;
+    try { await assertUnchanged(); }
+    finally {
+      closed = true;
+      try { if (lock.isTransaction) lock.exec('ROLLBACK'); }
+      finally { lock.close(); }
+    }
+  };
+  try {
+    lock.exec('PRAGMA trusted_schema = OFF; PRAGMA busy_timeout = 0; BEGIN IMMEDIATE; PRAGMA query_only = ON');
+    await assertUnchanged();
+    if (whileLocked) await whileLocked();
+    await assertUnchanged();
+    return { filename: source, assertUnchanged, close };
+  } catch (error) {
+    try { await close(); }
+    catch (cleanup) { throw new AggregateError([error, cleanup], 'Unable to reserve and release the SQLite database.'); }
+    throw error;
+  }
+}
+
+/** Hold SQLite's write reservation while making a private online-backup snapshot. */
 export async function createLockedSqliteSnapshot(filename: string, {
   busyTimeoutMs = 10_000,
   backupDatabase = backupSqlite,

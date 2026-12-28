@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -7,6 +8,10 @@ import test from 'node:test';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { startProductionInstance } from '../../src/main.js';
 import { toBlob } from '../../src/migration/emby/format.js';
+import { exists, fileHash } from '../../src/migration/emby/files.js';
+import { createInstanceSeed, writeInitialSettings } from '../../src/migration/instance-seed.js';
+import { reserveStoppedSqlite } from '../../tools/database/cli-common.ts';
+import { migrateInstance } from '../../tools/database/migrate-instance.ts';
 import { runEmby } from '../../tools/database/emby.ts';
 import { exportJellyfinSqlite } from '../../tools/database/export-jellyfin.ts';
 import { prepareInstance } from '../../tools/database/prepare-instance.ts';
@@ -83,6 +88,38 @@ test('preparation rejects ambiguous plans before creating a directory or opening
   await mkdir(instance);
 });
 
+test('native directory discovery and compact reservations reject unsafe source or output generations', async t => {
+  const work = await realpath(await mkdtemp(path.join(tmpdir(), 'mm-direct-')));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const root = path.join(work, 'state'), output = path.join(work, 'output');
+  const serverId = randomUUID().replaceAll('-', '');
+  await createInstanceSeed(root, serverId);
+  await writeInitialSettings(root, 8096, false);
+  const db = path.join(root, 'data/data/jellyfin.db');
+  const before = await fileHash(db);
+  const environment = { JELLYFIN_DATA_DIR: path.join(root, 'data'), JELLYFIN_CONFIG_DIR: path.join(root, 'config') };
+  const plan = (to: string, ...args: string[]) => migrateInstance(['--jellyfin', 'auto', '--output', to, '--mode', 'compact', ...args], environment);
+  const review = await plan(output);
+  assert.equal(review.reviewOnly, true);
+  assert.equal(review.serverId, serverId);
+  assert.equal(review.databaseMode, 'reserved-source');
+  assert.equal(await exists(output), false);
+  await assert.rejects(plan(work), /already exist/);
+  await assert.rejects(plan(path.join(root, 'data', 'nested')), /overlaps/);
+  await assert.rejects(plan(output, '--expect-server-id', randomUUID()), /identity changed/);
+  const reserved = await reserveStoppedSqlite(db);
+  try {
+    const writer = new DatabaseSync(db);
+    try { assert.throws(() => writer.exec('BEGIN IMMEDIATE'), /locked|busy/i); }
+    finally { writer.close(); }
+    await reserved.assertUnchanged();
+  } finally { await reserved.close(); }
+  await writeFile(db + '-journal', 'unfinished');
+  await assert.rejects(reserveStoppedSqlite(db), /sidecar present/);
+  assert.equal(await readFile(db + '-journal', 'utf8'), 'unfinished');
+  assert.equal(await fileHash(db), before);
+});
+
 test('a new production instance completes startup and keeps its identity and account across SQLite export and import', {
   skip: !postgresTestConnectionString, timeout: 120000,
 }, async t => {
@@ -147,4 +184,35 @@ test('a new production instance completes startup and keeps its identity and acc
   assert.equal(imported.serverId, prepared.serverId);
   assert.equal(imported.verified, true);
   await check(copy, second, false);
+  const wrong = path.join(work, 'other.db');
+  await assert.rejects(exportJellyfinSqlite([...pg(first), '--output', wrong, '--expect-server-id', randomUUID()]), /different MediaManager/);
+  assert.equal(await exists(wrong), false);
+  const art = path.join(instance, 'data/metadata', 'poster.jpg');
+  await writeFile(art, 'original artwork');
+  const returned = path.join(work, 'Returned');
+  const run = await migrateInstance(['--return', instance, ...pg(first), '--output', returned, '--stopped', 'confirmed']);
+  assert.equal(run.verified, true);
+  if (run.reviewOnly) throw new Error('No Jellyfin output');
+  assert.equal(run.serverId, prepared.serverId);
+  assert.equal(await readFile(path.join(run.instancePath, 'data/metadata/poster.jpg'), 'utf8'), 'original artwork');
+  const file = path.join(run.instancePath, 'data/data/jellyfin.db'), original = await fileHash(file);
+  for (const mode of ['compact', 'copy']) {
+    const next = schema();
+    const artwork = mode === 'compact' ? 'reuse' : 'copy';
+    const result = await migrateInstance(['--jellyfin', run.instancePath, '--mode', mode, '--metadata', artwork,
+      '--output', path.join(work, mode), '--stopped', 'confirmed', ...pg(next)]);
+    await release(next);
+    if (result.reviewOnly) throw new Error('No imported server');
+    assert.equal(result.verified, true);
+    assert.equal(result.serverId, prepared.serverId);
+    assert.equal(await exists(path.join(result.instancePath, 'data/data/jellyfin.db')), mode === 'copy');
+    assert.equal(await fileHash(file), original);
+    await check(result.instancePath, next, false);
+    assert.equal(await readFile(art, 'utf8'), 'original artwork');
+    if (mode === 'compact') {
+      const restored = await migrateInstance(['--return', result.instancePath, ...pg(next), '--stopped', 'confirmed',
+        '--output', path.join(work, 'after compact')]);
+      assert.equal(restored.verified, true);
+    }
+  }
 });

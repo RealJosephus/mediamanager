@@ -53,23 +53,33 @@ export async function prepareInstance(argv: readonly string[], environment = pro
   if (fresh) await seed(root, args['--port'] ?? '8096');
   const state = await discoverInstanceState({ instanceRoot: root });
   const { serverId, digest } = state.identity;
+  const result = await importPreparedDatabase(state.instanceRoot, state.paths.sqlite, serverId, digest,
+    args['--postgres-url-env'], schema, contract, environment);
+  return { ...result, operation: fresh ? 'create-instance' : 'import-instance', instancePath: state.instanceRoot, serverId };
+}
+
+export async function importPreparedDatabase(instanceRoot: string, sqlite: string, serverId: string, digest: string,
+  variable: string, schema: string, contract: string | undefined, environment: NodeJS.ProcessEnv,
+  createSourceSnapshot?: NonNullable<Parameters<typeof importJellyfinSqlite>[1]>['createSourceSnapshot'],
+  checkGeneration?: () => Promise<void>) {
   const temporary = await mkdtemp(path.join(tmpdir(), 'mm-prepare-'));
   return withCleanup(async () => {
     const binding = path.join(temporary, 'binding.json'), mounts = contract ?? path.join(temporary, 'mounts.json');
     await writeFile(binding, JSON.stringify({ serverId, originIdentityDigest: digest }), { mode: 0o600, flag: 'wx' });
     if (!contract) await writeFile(mounts, '{"mounts":[]}', { mode: 0o600, flag: 'wx' });
-    const result = await importJellyfinSqlite(['--source', state.paths.sqlite, '--schema', schema,
-      '--postgres-url-env', args['--postgres-url-env'], '--instance-binding', binding, '--mount-contract', mounts], {
-      environment,
+    const result = await importJellyfinSqlite(['--source', sqlite, '--schema', schema,
+      '--postgres-url-env', variable, '--instance-binding', binding, '--mount-contract', mounts], {
+      environment, createSourceSnapshot,
       async initializeTarget(database) {
-        const current = await inspectInstanceConfiguration(state.instanceRoot);
+        if (checkGeneration) await checkGeneration();
+        const current = await inspectInstanceConfiguration(instanceRoot);
         if (current.serverId !== serverId) throw new Error('The server identity changed during import.');
         await verifyProductionDatabaseContract(database, serverId);
         await database.initializeRuntimeSchema();
       },
     });
     if (!result.verified) throw new Error('The instance transfer could not be verified.');
-    return { ...result, operation: fresh ? 'create-instance' : 'import-instance', instancePath: state.instanceRoot, serverId };
+    return result;
   }, [() => rm(temporary, { recursive: true, force: true })]);
 }
 

@@ -17,6 +17,7 @@
     "start": "node src/main.js",
     "instance:prepare": "node tools/database/prepare-instance.ts",
     "instance:storage": "node tools/database/plan-storage.ts",
+    "instance:migrate": "node tools/database/migrate-instance.ts",
     "plugins": "node tools/plugins.ts",
     "test:startup": "node --test tests/core/main.test.ts",
     "db:import": "node tools/database/import-jellyfin.ts",

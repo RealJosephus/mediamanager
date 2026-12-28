@@ -36,7 +36,10 @@ export async function nativeLibraryRoots(programData: string) {
       mountId: 'library-' + hash, returnPolicy: 'required' });
   };
   let entries: Dirent[];
-  try { entries = await readdir(root, { withFileTypes: true }); }
+  try {
+    if (path.relative(await realpath(root), root)) throw new Error('Review linked library settings before migration');
+    entries = await readdir(root, { withFileTypes: true });
+  }
   catch (error) { if (failureProperty(error, 'code') !== 'ENOENT') throw error; entries = []; }
   for (const entry of entries) {
     if (entry.isSymbolicLink()) { unsupported++; continue; }

@@ -35,7 +35,7 @@ interface ExchangeLineage {
   embyChapterMarkers: boolean;
 }
 type BaselineEndpoint = 'source' | 'target';
-type InventorySearch = { skipState?: boolean; attributes?: boolean };
+type InventorySearch = { skipState?: boolean; attributes?: boolean; exclude?: ReadonlySet<string> };
 type AssetAttributes = { mode?: number; mtimeUs?: string };
 type AssetAttribute = keyof AssetAttributes;
 export interface AssetInventory {
@@ -119,7 +119,7 @@ export async function fileHash(file: string) {
   for await (const chunk of input) h.update(chunk);
   return h.digest('hex');
 }
-async function list(root: string, { skipState = false }: InventorySearch = {}) {
+async function list(root: string, { skipState = false, exclude }: InventorySearch = {}) {
   const files: string[] = [],
     directories: string[] = [];
   async function walk(relative: string): Promise<void> {
@@ -130,6 +130,7 @@ async function list(root: string, { skipState = false }: InventorySearch = {}) {
       if (entry.name === '.' || entry.name === '..' || entry.name.includes('\\') || entry.name.includes(':'))
         throw new Error('Non-portable member: ' + entry.name);
       const name = relative ? relative + '/' + entry.name : entry.name;
+      if (exclude?.has(name)) continue;
       const info = await lstat(path.join(root, name));
       if (info.isSymbolicLink())
         throw new Error('An explicit physical root is required for linked member: ' + name);
@@ -178,21 +179,23 @@ async function restoreAttributes(source: string, target: string, permissionMask 
   await setMetadataTimes(target, stat.atimeNs, stat.mtimeNs / 1000n);
 }
 export async function cloneDirectory(source: string, destination: string,
-  { skipState = false, metadataRoot }: { skipState?: boolean; metadataRoot?: string } = {}) {
+  { skipState = false, metadataRoot, exclude }: InventorySearch & { metadataRoot?: string } = {}) {
   await directory(source);
   if (inside(source, destination) || inside(destination, source))
     throw new Error('Source and destination overlap');
-  const before = await inventory(source, { skipState });
+  const before = await inventory(source, { skipState, exclude });
   await mkdir(destination, { recursive: false, mode: 0o700 });
   for (const name of before.directories) await mkdir(path.join(destination, name), { mode: 0o700 });
   for (const [name, sha] of Object.entries(before.members)) {
     const from = path.join(source, name),
       to = path.join(destination, name);
-    await copyFile(from, to, constants.COPYFILE_EXCL);
+    // Independent files even on a shared volume. Prefer filesystem copy-on-write
+    // for large artwork trees. Never alias the source with a hard link.
+    await copyFile(from, to, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
     if ((await fileHash(to)) !== sha) throw new Error('Source changed while copying ' + name);
     await restoreAttributes(from, to, metadataRoot && inside(metadataRoot, from) ? 0o7777n : 0o777n);
   }
-  const after = await inventory(source, { skipState });
+  const after = await inventory(source, { skipState, exclude });
   if (JSON.stringify(after) !== JSON.stringify(before))
     throw new Error('Source generation changed during migration');
   // Creating children changes their parent's mtime. Restore permissions and
@@ -610,7 +613,7 @@ export async function mergeAssets(from: string, to: string, oldA: unknown, oldB:
         await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
         if (b?.kind === 'file') await makeWritableTree(destination);
         const filename = path.join(from, name);
-        await copyFile(filename, destination);
+        await copyFile(filename, destination, constants.COPYFILE_FICLONE);
         const stat = await lstat(filename);
         await utimes(destination, stat.atime, stat.mtime);
         if ((await fileHash(destination)) !== a.digest) throw new Error('Asset changed during migration: ' + name);

@@ -1,5 +1,6 @@
 import { isCliEntry } from '../cli-entry.ts';
 import path from 'node:path';
+import { isServerIdentity } from '../../src/core/server-identity.js';
 import { openSkipperPublication, stageSkipperData } from './intro-skipper-data.ts';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { verifyPostgresTransferContract } from '../../src/database/postgres-transfer-contract.js';
@@ -20,7 +21,11 @@ import {
 
 export const exportJellyfinUsage = `
 Usage:
-  npm run db:export -- (--postgres-url <url> | --postgres-url-env <name>) --schema <schema> --output <new-jellyfin.db> [--target-mount-contract <contract.json>] [--intro-skipper-output <directory>]
+  npm run db:export -- (--postgres-url <url> | --postgres-url-env <name>) --schema <schema> --output <new-jellyfin.db> [--target-mount-contract <contract.json>] [--intro-skipper-output <directory>] [--expect-server-id <id>]
+
+Run on the receiving computer to build the SQLite file there from a remote
+PostgreSQL connection. Use a private connection and check the server ID.
+Rows are read in batches. No SQLite export is staged on the database host.
 
 An existing output is accepted only after verification against the current
 PostgreSQL snapshot. Export never replaces an existing file. Export uses the
@@ -50,8 +55,10 @@ export async function exportJellyfinSqlite(argv: readonly string[], {
 }: ExportOptions = {}) {
   const options = parseNamedOptions(argv, {
     required: ['--schema', '--output'],
-    optional: ['--postgres-url', '--postgres-url-env', '--target-mount-contract', '--intro-skipper-output'],
+    optional: ['--postgres-url', '--postgres-url-env', '--target-mount-contract', '--intro-skipper-output', '--expect-server-id'],
   });
+  const expected = options['--expect-server-id'];
+  if (expected && !isServerIdentity(expected)) throw new Error('Invalid expected server identity.');
   const connectionString = readExplicitPostgresUrl(options, environment);
   const schema = readExplicitPostgresSchema(options);
   const output = path.resolve(options['--output']);
@@ -74,18 +81,22 @@ export async function exportJellyfinSqlite(argv: readonly string[], {
     await verifyPostgres(source);
     const exportOptions: NonNullable<Parameters<typeof exportCurrentSqlite>[2]> = targetContract ? { targetPortableMountContract: targetContract } : {};
     const companion = options['--intro-skipper-output'] && path.resolve(options['--intro-skipper-output']);
-    if (companion) {
-      publication = await openSkipperPublication(companion, output);
-      const { stage } = publication;
+    if (companion) publication = await openSkipperPublication(companion, output);
+    if (publication || expected) {
+      const stage = publication?.stage;
       exportOptions.readSourceSnapshot = async session => {
-        if (session.dialect !== 'postgres') throw new Error('Intro Skipper export requires the PostgreSQL source snapshot.');
-        skipper = await stageSkipperData(session, stage);
+        if (session.dialect !== 'postgres') throw new Error('Export requires the PostgreSQL source snapshot.');
+        if (expected && (await session.readInstanceBinding())?.serverId !== expected)
+          throw new Error('PostgreSQL is bound to a different MediaManager instance.');
+        if (stage) skipper = await stageSkipperData(session, stage);
       };
-      result = await exportSqlite(source, output, exportOptions);
+    }
+    result = await exportSqlite(source, output, exportOptions);
+    if (publication) {
       if (afterMainPublish) await afterMainPublish();
       if (!skipper) throw new Error('The export did not stage its Intro Skipper snapshot.');
       await publication.publish(skipper.files);
-    } else result = await exportSqlite(source, output, exportOptions);
+    }
   } catch (cause) {
     operationError = cliError('SQLITE_EXPORT_FAILED', `The PostgreSQL to SQLite export failed: ${errorMessage(cause)}`,
       databaseCliExitCodes.operation, cause);
@@ -104,6 +115,7 @@ export async function exportJellyfinSqlite(argv: readonly string[], {
   return {
     ok: true,
     operation: 'postgres-to-sqlite',
+    ...(expected && { serverId: expected }),
     schema,
     ...(skipper?.files.length ? {
       introSkipperDatabases: skipper.files.map(file => file.name),
