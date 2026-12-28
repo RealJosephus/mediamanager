@@ -24,6 +24,8 @@ test('hosted Emby Web filters, previews, downloads and deletes a caption using o
   });
   inspectOnFailure(async () => {
     t.diagnostic(JSON.stringify({ requests, editor: await editor.count(),
+      actions: await editor.locator('button[data-action]:visible').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-action'))),
+      languages: await editor.locator('select:visible option[value="en"]').count(),
       menu: await page.locator('.actionSheetMenuItem:visible').allTextContents() }));
   });
   async function tracks() {
@@ -43,11 +45,12 @@ test('hosted Emby Web filters, previews, downloads and deletes a caption using o
   await settled();
   await page.locator('.btnMoreCommands:visible').first().click();
   await visible('Edit Subtitles').click();
-  await editor.locator('#selectLanguage').selectOption('en');
+  await editor.locator('.selectLanguage').selectOption('en');
   const remote = '/Items/' + film.Id + '/RemoteSearch/Subtitles/';
   const search = async (forced: boolean) => {
-    const option = editor.locator('#chkForcedOnly');
-    await option.setChecked(forced);
+    const option = editor.locator('.chkForcedOnly');
+    if (await option.isChecked() !== forced) await editor.locator('.fldForcedOnly label').click();
+    assert.equal(await option.isChecked(), forced);
     const [response] = await Promise.all([reply(remote + 'en'), editor.locator('.btnSubmit').click()]);
     assert.equal(response.status(), 200);
     const params = new URL(response.url()).searchParams;
@@ -64,9 +67,10 @@ test('hosted Emby Web filters, previews, downloads and deletes a caption using o
   ]);
   const selected = matches[1]!.Id;
   assert.notEqual(matches[0]!.Id, selected);
-  const button = (name: string) => editor.locator('.subtitleResults .' + name + '[data-subid="' + selected + '"]');
+  const row = editor.locator('.subtitleResults .listItem:visible').filter({ hasText: 'Accessible captions' });
+  const button = (name: string) => row.locator('button[data-action="' + name + '"]');
   progress.phase = 'preview the SDH text without writing a file';
-  const [preview] = await Promise.all([reply('/Providers/Subtitles/Subtitles/' + selected), button('btnPreview').click()]);
+  const [preview] = await Promise.all([reply('/Providers/Subtitles/Subtitles/' + selected), button('preview').click()]);
   assert.equal(preview.status(), 200);
   const text = '1\n00:00:00,000 --> 00:00:02,000\n[Harbour bell]\n';
   assert.equal(await preview.text(), text);
@@ -76,7 +80,7 @@ test('hosted Emby Web filters, previews, downloads and deletes a caption using o
   await page.keyboard.press('Escape');
   await displayed.waitFor({ state: 'hidden' });
   progress.phase = 'download the previewed file and read its assigned stream index';
-  const [saved] = await Promise.all([reply(remote + selected, 'POST'), button('btnDownload').click()]);
+  const [saved] = await Promise.all([reply(remote + selected, 'POST'), button('download').click()]);
   assert.equal(saved.status(), 200);
   assert.equal(new URL(saved.url()).searchParams.get('MediaSourceId'), source);
   const { NewIndex } = await saved.json();
@@ -87,8 +91,9 @@ test('hosted Emby Web filters, previews, downloads and deletes a caption using o
   assert.equal(files[0]!.IsHearingImpaired, true);
   assert.equal(await readFile(files[0]!.Path, 'utf8'), text);
   progress.phase = 'confirm deletion in the refreshed list';
-  const remove = editor.locator('.subtitleList .btnDelete[data-index="' + NewIndex + '"]');
+  const remove = editor.locator('.subtitleList button[data-action="menu"]:visible');
   await remove.click();
+  await visible('Delete').click();
   const path = '/Videos/' + film.Id + '/Subtitles/' + NewIndex;
   const [removed] = await Promise.all([page.waitForResponse(response => {
     const url = new URL(response.url()), method = response.request().method();
@@ -101,7 +106,8 @@ test('hosted Emby Web filters, previews, downloads and deletes a caption using o
   assert.deepEqual(await tracks(), []);
   await assert.rejects(readFile(files[0]!.Path), { code: 'ENOENT' });
   assert.deepEqual(await readFile(film.Path), original);
-  await editor.locator('.btnCancel').click();
+  await page.keyboard.press('Escape');
+  await editor.waitFor({ state: 'hidden' });
   await settled();
   t.diagnostic(JSON.stringify({ requests, NewIndex }));
   await check();
