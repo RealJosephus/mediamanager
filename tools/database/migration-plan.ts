@@ -12,7 +12,7 @@ import { migrateInstance } from './migrate-instance.ts';
 import { planStorage } from './plan-storage.ts';
 import { prepareInstance } from './prepare-instance.ts';
 
-export type AssistantOptions = Record<string, string | undefined>;
+export type MigrationOptions = Record<string, string | undefined>;
 export type Input = Record<string, unknown>;
 export type Job = { state: 'running' | 'done' | 'failed'; receipt?: object; problem?: string };
 
@@ -52,7 +52,7 @@ function mappings(input: Input) {
   return pairs;
 }
 
-export async function planAssistant(args: AssistantOptions, input: Input, env: NodeJS.ProcessEnv) {
+export async function planMigration(args: MigrationOptions, input: Input, env: NodeJS.ProcessEnv) {
   const direction = field(input.direction);
   if (!['create', 'from-jellyfin', 'to-jellyfin', 'from-emby', 'to-emby'].includes(direction)) reject('request');
   const inbound = direction.startsWith('from-'), emby = direction.endsWith('emby'), fresh = direction === 'create';
@@ -130,14 +130,14 @@ export async function planAssistant(args: AssistantOptions, input: Input, env: N
     databaseMode: 'exchange', counts: details?.counts, command };
 }
 
-type Plan = Awaited<ReturnType<typeof planAssistant>>;
+type Plan = Awaited<ReturnType<typeof planMigration>>;
 export function describePlan({ command: _command, files: _files, ...publicPlan }: Plan) {
   const storage = publicPlan.storage;
   return { ...publicPlan, storage: storage && { folders: storage.folders, ready: storage.ready,
     unsupported: storage.unsupported } };
 }
 
-export async function reviewFolders(args: AssistantOptions, source: Input, saved: Plan, raw: unknown, env: NodeJS.ProcessEnv) {
+export async function reviewFolders(args: MigrationOptions, source: Input, saved: Plan, raw: unknown, env: NodeJS.ProcessEnv) {
   const rows = saved.storage?.folders;
   if (!rows || !Array.isArray(raw) || !saved.direction.startsWith('from-') || raw.length !== rows.length) reject('request');
   const changed: [string, string][] = [];
@@ -148,16 +148,16 @@ export async function reviewFolders(args: AssistantOptions, source: Input, saved
     changed.push([row.identityRoot, value]);
   }
   const input = { ...source, paths: Object.fromEntries([...mappings(source), ...changed]) };
-  const plan = await planAssistant(args, input, env);
+  const plan = await planMigration(args, input, env);
   if (plan.serverId !== saved.serverId || plan.source !== saved.source || generation(plan.files) !== generation(saved.files))
     reject('changed');
   return { input, plan };
 }
 
-export async function executeAssistant(args: AssistantOptions, original: Input, saved: Plan, input: Input, env: NodeJS.ProcessEnv) {
+export async function executeMigration(args: MigrationOptions, original: Input, saved: Plan, input: Input, env: NodeJS.ProcessEnv) {
   if (input.confirm !== true || input.stopped !== true || saved.metadataMode === 'reuse' && input.exclusive !== true)
     reject('confirm');
-  const plan = await planAssistant(args, original, env);
+  const plan = await planMigration(args, original, env);
   if (generation(saved) !== generation(plan)) reject('changed');
   const { direction, command, embyAccounts, managerAccounts } = plan;
   if (direction === 'create') {
@@ -178,8 +178,8 @@ export async function executeAssistant(args: AssistantOptions, original: Input, 
         const owner = embyAccounts.find(a => a.id === input.owner);
         const secret = field(input.password);
         if (!owner || !secret || secret !== input.repeat) reject('owner');
-        variables.MM_ASSISTANT_PASSWORD = secret;
-        command.push('--admin-user', owner.name, '--admin-password-env', 'MM_ASSISTANT_PASSWORD');
+        variables.MM_EXCHANGE_PASSWORD = secret;
+        command.push('--admin-user', owner.name, '--admin-password-env', 'MM_EXCHANGE_PASSWORD');
       }
       if (plan.template) {
         const users: Record<string, string> = {};
@@ -198,7 +198,7 @@ export async function executeAssistant(args: AssistantOptions, original: Input, 
       receipt = { output: result.output, report: result.report, issues: result.issues, conflicts: result.conflicts,
         verified: !result.conflicts && !result.issues, schema: plan.schema };
     } finally {
-      delete variables.MM_ASSISTANT_PASSWORD;
+      delete variables.MM_EXCHANGE_PASSWORD;
       if (scratch) await rm(scratch, { recursive: true, force: true });
     }
   }

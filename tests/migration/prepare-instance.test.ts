@@ -14,7 +14,6 @@ import { toBlob } from '../../src/migration/emby/format.js';
 import { exists, fileHash } from '../../src/migration/emby/files.js';
 import { createInstanceSeed, writeInitialSettings } from '../../src/migration/instance-seed.js';
 import { reserveStoppedSqlite } from '../../tools/database/cli-common.ts';
-import { startAssistant } from '../../tools/database/assistant.ts';
 import { migrateInstance } from '../../tools/database/migrate-instance.ts';
 import { runEmby } from '../../tools/database/emby.ts';
 import { exportJellyfinSqlite } from '../../tools/database/export-jellyfin.ts';
@@ -24,9 +23,9 @@ import { exchangeFixture, exchangeId, stoppedEmby } from './emby-exchange-fixtur
 
 export const requiredValidationServices = ['postgres'];
 
-test('paired assistant binds the client origin and refuses replay or drift after review', async t => {
-  const workspace = await realpath(await mkdtemp(path.join(tmpdir(), 'mm-pair-')));
-  const root = path.join(workspace, 'native'), origin = 'http://localhost:5173';
+test('migration review is bound to the operator and refuses replay, disconnection and source drift', async t => {
+  const workspace = await realpath(await mkdtemp(path.join(tmpdir(), 'mm-review-')));
+  const root = path.join(workspace, 'native');
   t.after(() => rm(workspace, { recursive: true, force: true }));
   await createInstanceSeed(root, randomUUID().replaceAll('-', ''));
   await writeInitialSettings(root, 8096, false);
@@ -36,53 +35,53 @@ test('paired assistant binds the client origin and refuses replay or drift after
   await mkdir(mounted);
   await writeFile(path.join(lib, 'original.mblink'), path.join(workspace, 'offline'));
   await writeFile(path.join(mounted, 'film.mkv'), 'movie');
-  await assert.rejects(startAssistant(['--client-origin', 'http://example.org'], environment, 0), /HTTPS/);
-  const { server, code } = await startAssistant(['--workspace', workspace, '--jellyfin', root,
-    '--client-origin', origin], environment, 0);
-  t.after(() => { server.closeAllConnections(); server.close(); });
-  const address = server.address();
-  assert.ok(address && typeof address === 'object');
-  assert.equal(address.address, '127.0.0.1');
-  const [key, proof] = code.split('.');
-  const request = async (input: object, client = origin, token = key) => fetch(
-    'http://127.0.0.1:' + address.port + '/v1/migration', {
-      method: 'POST', headers: { Origin: client, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-      body: JSON.stringify(input), signal: t.signal,
-    });
+  const migration = createMigrationService({ ...environment, MEDIAMANAGER_INSTANCE: path.join(workspace, 'live'),
+    MEDIAMANAGER_POSTGRES_SCHEMA: 'live', MEDIAMANAGER_MIGRATION_JELLYFIN: root });
+  const request = async (input: Record<string, unknown>, owner = 'operator') =>
+    (await migration.request(owner, input)).body as { id: string; plan: { source: string; command?: string; output: string;
+      storage: { folders: { root: string; status: string; returnAction: string }[]; ready: boolean } };
+      state?: string; problem?: string };
   const status = { action: 'status' };
-  assert.equal((await request(status, 'http://other.invalid')).status, 403);
-  assert.equal((await request(status, origin, 'invalid')).status, 403);
-  const paired = await (await request(status)).json();
-  assert.equal(paired.proof, proof);
-  assert.ok(!JSON.stringify(paired).includes(environment.MEDIAMANAGER_POSTGRES));
-  assert.equal((await request(status, 'tauri://localhost')).status, 403);
+  const ready = await request(status);
+  assert.equal(ready.state, 'idle');
+  assert.ok(!JSON.stringify(ready).includes(environment.MEDIAMANAGER_POSTGRES));
   const review = { action: 'review', direction: 'from-jellyfin', schema: 'setup', name: 'reviewed', compact: true };
-  assert.equal((await request(review)).status, 400);
-  assert.equal((await request({ ...review, stopped: true, name: '../escape' })).status, 400);
-  const { id, plan } = await (await request({ ...review, stopped: true })).json();
+  assert.equal((await request(review)).problem, 'stopped');
+  assert.equal((await request({ ...review, stopped: true, name: '../escape' })).problem, 'name');
+  const { id, plan } = await request({ ...review, stopped: true });
   assert.ok(id);
   assert.equal(plan.source, path.join(root, 'data'));
   assert.equal(plan.command, undefined);
   assert.equal(plan.storage.folders[0].status, 'missing');
-  assert.equal((await request({ action: 'folders', id, paths: ['relative'] })).status, 400);
-  const remap = await (await request({ action: 'folders', id, paths: [mounted] })).json();
+  assert.ok((await request({ action: 'folders', id, paths: ['relative'] })).problem);
+  assert.equal((await request({ action: 'folders', id, paths: [mounted] }, 'other')).problem, 'changed');
+  const remap = await request({ action: 'folders', id, paths: [mounted] });
   assert.notEqual(remap.id, id);
   assert.equal(remap.plan.storage.folders[0].root, mounted);
   assert.equal(remap.plan.storage.folders[0].returnAction, 'restore-original-path');
   assert.equal(remap.plan.storage.ready, true);
-  assert.equal((await request({ action: 'execute', id, stopped: true, confirm: true })).status, 409);
-  const submit = { action: 'execute', id: remap.id, stopped: true };
-  assert.equal((await request(submit)).status, 400);
+  assert.equal((await request({ action: 'execute', id, stopped: true, confirm: true })).problem, 'changed');
+  const submit = { action: 'execute', id: remap.id, stopped: true, maintenance: true };
+  assert.equal((await request(submit)).problem, 'confirm');
+  assert.equal((await request({ ...submit, confirm: true }, 'other')).problem, 'changed');
+  const abandoned = await migration.request('operator', { ...submit, confirm: true });
+  assert.ok(abandoned.restart);
+  abandoned.restart.cancel();
+  abandoned.restart.commit();
+  await migration.beforeStart();
+  assert.equal((await request(status)).state, 'idle');
+  assert.equal(await exists(plan.output), false);
+  const retry = await request({ ...review, stopped: true });
   const file = path.join(root, 'config/system.xml');
   await writeFile(file, (await readFile(file, 'utf8')).replace('MediaManager', 'Changed'));
-  assert.equal((await request({ ...submit, confirm: true })).status, 202);
-  assert.equal((await request({ ...submit, confirm: true })).status, 409);
-  let state;
-  for (let count = 0; count < 100; count++) {
-    state = await (await request(status)).json();
-    if (state.state !== 'running') break;
-    await new Promise(resolve => setTimeout(resolve, 20));
-  }
+  const execute = { ...submit, id: retry.id, confirm: true };
+  const next = await migration.request('operator', execute);
+  assert.ok(next.restart);
+  assert.equal((await request(execute)).problem, 'active');
+  next.restart.commit();
+  next.restart.cancel();
+  await migration.beforeStart();
+  const state = await request(status);
   assert.equal(state.state, 'failed');
   assert.equal(state.problem, 'changed');
   assert.equal(await exists(plan.output), false);

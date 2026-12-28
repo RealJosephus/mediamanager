@@ -3,10 +3,10 @@ import path from 'node:path';
 import type { MigrationControl } from '../../src/http/migration-routes.js';
 import type { ProductionEnvironment } from '../../src/production-target.js';
 import { directory, inside } from '../../src/migration/emby/files.js';
-import { describePlan, executeAssistant, planAssistant, ReviewError, reviewFolders } from './assistant-plan.ts';
-import type { Input, Job } from './assistant-plan.ts';
+import { describePlan, executeMigration, planMigration, ReviewError, reviewFolders } from './migration-plan.ts';
+import type { Input, Job } from './migration-plan.ts';
 
-type Plan = Awaited<ReturnType<typeof planAssistant>>;
+type Plan = Awaited<ReturnType<typeof planMigration>>;
 type Review = { id: string; input: Input; plan: Plan; expires: number; owner: string };
 type Task = { id: string; owner: string; direction: string; result: Job; expires: number };
 const life = 15 * 60_000;
@@ -81,7 +81,7 @@ export function createMigrationService(environment: ProductionEnvironment): Migr
           const root = await directory(args['--workspace']);
           if (root === path.parse(root).root || root.startsWith('\\\\')) return problem('source');
           const fields = { direction, name, source, schema: target, compact, reuse, stopped, port };
-          return reviewed(owner, fields, await planAssistant(args, fields, env));
+          return reviewed(owner, fields, await planMigration(args, fields, env));
         }
         if (!pending || pending.owner !== owner || pending.id !== input.id) return problem('changed');
         const { input: original, plan, id } = pending;
@@ -110,7 +110,7 @@ export function createMigrationService(environment: ProductionEnvironment): Migr
             decided = true;
             queued = async () => {
               try {
-                const receipt = await executeAssistant(args, original, plan, input, env);
+                const receipt = await executeMigration(args, original, plan, input, env);
                 active.result = { state: 'done', receipt };
               } catch (error) {
                 active.result = { state: 'failed', problem: issue(error) };
