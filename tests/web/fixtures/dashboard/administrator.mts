@@ -95,6 +95,8 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
   const retiring = new WeakSet<Request>();
   const denied = new Set<object>();
   const signOutErrors = new Map<number, string>();
+  const missingMusic = new Map<number, { page: Page; hash: string }>();
+  const verifiedMusic = new Set<number>();
   const rejectedPaths: string[] = [];
   let leaving: Page | undefined, posted = false;
   function observeSignOut(browser: Page) {
@@ -168,6 +170,9 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
         && message.location().url.startsWith(fixture.origin + '/')) {
         offlineErrors.set(consoleErrors.length, new URL(message.location().url).pathname);
       }
+      if (text === 'Translation key is missing from dictionary: Music' && message.location().url.startsWith(client.origin + '/')) {
+        missingMusic.set(consoleErrors.length, { page, hash: new URL(page.url()).hash });
+      }
       const observation = probes.consoleError(message);
       observation.text = text.replace(/([?&]ApiKey=)[^&'\s]+/giu, '$1[redacted]');
       consoleErrors.push(observation);
@@ -236,7 +241,26 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
   }
   const waitForQueryExpiry = () => waitForDashboardQueryExpiry(web.root, t.signal);
   const { page, userRequest } = await signIn(fixture.username, fixture.password, fixture.userId, true);
-  return { fixture, client, page, userRequest, responses, openLogin, signIn, waitForQueryExpiry, observeRestart, observeSignOut, check(details: Record<string, unknown>,
+  // ParentalControl.tsx requests Music, while the pinned English dictionary
+  // has TabMusic. Only account for the diagnostic after checking the actual
+  // fallback label and the corresponding permission in this document.
+  async function verifyParentalMusic(userId: string, checked: boolean) {
+    const hash = '#/dashboard/users/' + userId + '/parentalcontrol';
+    assert.equal(new URL(page.url()).hash, hash);
+    const group = page.locator('form.userParentalControlForm .blockUnratedItems .sectioncheckbox')
+      .filter({ has: page.locator('input.chkUnratedItem[data-itemtype="Music"]') });
+    await group.getByText('Music', { exact: true }).waitFor();
+    assert.equal(await group.locator('input.chkUnratedItem').isChecked(), checked);
+    const pending = [...missingMusic].filter(([index, event]) => !verifiedMusic.has(index) && event.page === page && event.hash === hash);
+    if (pending.length && web.receipt.sourceHead === '4c6d87e61c28e15dcb0cfe431ba6c083bb307a0b') {
+      assert.equal(pending.length, 1);
+      const [index] = pending[0];
+      verifiedMusic.add(index);
+      t.diagnostic(JSON.stringify({ hash, fallback: consoleErrors[index], checked }));
+    }
+  }
+  return { fixture, client, page, userRequest, responses, openLogin, signIn, waitForQueryExpiry, observeRestart, observeSignOut, verifyParentalMusic,
+    check(details: Record<string, unknown>,
     expectedMissingResource?: string) {
     const runtimeErrors = preparation.runtimeErrors?.map(entry => ({
       phase: failureProperty(entry, 'phase'), name: failureProperty(entry, 'name'), code: failureProperty(entry, 'code'),
@@ -247,7 +271,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
       page: new URL(page.url()).hash, responses, runtimeErrors, ...details }));
     const remaining = [...rejectedPaths], interrupted = [...restart.offlineReads];
     const unexpected = consoleErrors.filter((entry, index) => {
-      if (!probes.unverified(entry)) return false;
+      if (verifiedMusic.has(index) || !probes.unverified(entry)) return false;
       const pending = offlineErrors.has(index) ? interrupted : remaining;
       const path = offlineErrors.get(index) ?? signOutErrors.get(index);
       const position = path ? pending.indexOf(path) : -1;

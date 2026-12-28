@@ -10,7 +10,7 @@ test('Jellyfin Web searches a scanned film and its credits without widening a vi
   let phase = 'prepare';
   const calls: Array<{ term: string; path: string; status: number; types: string }> = [];
   t.after(() => t.diagnostic(JSON.stringify({ phase, calls })));
-  const { fixture, client, page: admin, signIn, check } = await administrator(t, undefined, 'search');
+  const { fixture, client, page: admin, signIn, check, verifyParentalMusic } = await administrator(t, undefined, 'search');
   const film = fixture.media?.item;
   assert.ok(film?.Id);
   const folders = await (await fixture.administratorRequest('/Library/VirtualFolders')).json();
@@ -34,7 +34,9 @@ test('Jellyfin Web searches a scanned film and its credits without widening a vi
   const rating = form.locator('#selectMaxParentalRating');
   async function setRating(label: string, subScore: number) {
     phase = 'set parental rating ' + label;
+    const blockMusic = subScore === 0;
     await rating.selectOption({ label });
+    await form.locator('.blockUnratedItems').getByText('Music', { exact: true }).click();
     const [saved] = await Promise.all([
       admin.waitForResponse(entry => entry.request().method() === 'POST' &&
         new URL(entry.url()).pathname.toLowerCase() === (account + '/Policy').toLowerCase()),
@@ -46,9 +48,11 @@ test('Jellyfin Web searches a scanned film and its credits without widening a vi
     for (const policy of [saved.request().postDataJSON(), (await current.json()).Policy]) {
       assert.equal(policy.MaxParentalRating, 7);
       assert.equal(policy.MaxParentalSubRating, subScore);
+      assert.deepEqual(policy.BlockUnratedItems, blockMusic ? ['Music'] : []);
     }
     await admin.reload();
     await rating.locator('option:checked').filter({ hasText: new RegExp('^' + label + '$', 'u') }).waitFor({ state: 'attached' });
+    await verifyParentalMusic(user.Id, blockMusic);
   }
   const lookup = (url: URL, name: string) => [...url.searchParams].find(([key]) => key.toLowerCase() === name)?.[1];
   page.on('response', entry => {
@@ -115,6 +119,7 @@ test('Jellyfin Web searches a scanned film and its credits without widening a vi
   // Both choices have the same age score. Only the subscore changes. The
   // signed-in viewer must observe each policy without replacing the session.
   await admin.goto(parental);
+  await verifyParentalMusic(user.Id, false);
   await setRating('TV-Y7', 0);
   await query('Web featur', false);
   const item = '/Items/' + film.Id;
