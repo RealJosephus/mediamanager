@@ -413,7 +413,9 @@ function userViewQuery(view: NativeItemEntity, { audioOnly = false } = {}) {
     recursive: true,
     ...(audioOnly ? { includeitemtypes: ['Audio'] } : {
       filters: ['IsNotFolder'],
-      ismissing: false,
+      // SessionManager sets IsVirtualItem directly. IsMissing only reaches
+      // repository queries and is ignored by UserViewBuilder's menu filter.
+      excludelocationtypes: ['Virtual'],
       excludeitemtypes: [...playbackNameTypes],
       sortby: ['SortName'],
       sortorder: ['Ascending'],

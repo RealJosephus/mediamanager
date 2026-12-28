@@ -474,6 +474,7 @@ test('remote playback expands grouped and parented user views with native type, 
       alpha: '30000000-0000-0000-0000-000000000021', bravo: '30000000-0000-0000-0000-000000000022', charlie: '30000000-0000-0000-0000-000000000023',
       hidden: '30000000-0000-0000-0000-000000000024', virtual: '30000000-0000-0000-0000-000000000025', episode: '30000000-0000-0000-0000-000000000026',
       topOnly: '30000000-0000-0000-0000-000000000027', linked: '30000000-0000-0000-0000-000000000028',
+      linkedVirtual: '30000000-0000-0000-0000-000000000029',
       userRoot: '30000000-0000-0000-0000-000000000041', aggregate: '30000000-0000-0000-0000-000000000042'
     };
     const collection = (id: string, physical: string, name: string) => ({ ...movie(), Id: id, Type: 'MediaBrowser.Controller.Entities.CollectionFolder', Name: name,
@@ -498,6 +499,10 @@ test('remote playback expands grouped and parented user views with native type, 
     await database.insert('BaseItems', leaf(ids.topOnly, 'Delta', null, ids.physicalA, { DateCreated: '2023-01-01 00:00:00' }));
     await database.insert('BaseItems', leaf(ids.linked, 'Linked', null, null));
     await database.insert('LinkedChildren', { ParentId: ids.physicalA, SortOrder: 0, ChildId: ids.linked, ChildType: 1 });
+    // The menu also visits linked children. A path alone does not make a
+    // virtual entry playable, even if it would otherwise sort first.
+    await database.insert('BaseItems', leaf(ids.linkedVirtual, 'A Linked Virtual', null, null, { IsVirtualItem: true }));
+    await database.insert('LinkedChildren', { ParentId: ids.physicalA, SortOrder: 1, ChildId: ids.linkedVirtual, ChildType: 1 });
     await database.insert('BaseItems', leaf(ids.charlie, 'Charlie', ids.physicalB, ids.physicalB));
     const view = (id: string, viewType: string, data: { DisplayParentId?: string } = {}, parentId: string | null = null) => ({ ...movie(), Id: id, Type: 'MediaBrowser.Controller.Entities.UserView', Name: viewType,
       CleanName: viewType, SortName: viewType, Data: JSON.stringify({ ViewType: viewType, ...data }), MediaType: 'Unknown', Path: null, IsFolder: true, ParentId: parentId });
