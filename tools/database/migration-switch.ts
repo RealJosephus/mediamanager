@@ -11,12 +11,12 @@ import type { ProductionEnvironment } from '../../src/production-target.js';
 import type { MigrationActivation } from '../../src/http/migration-routes.js';
 import { ReviewError } from './migration-plan.ts';
 
-type Destination = { output: string; storage?: string; verified: boolean; ready?: boolean; schema?: string;
+type Destination = { output: string; storage?: string; verified: boolean; ready?: boolean; schema?: string; restoredServerId?: string;
   issues?: number; loginReviews?: number; loginAccountIds?: readonly string[]; conflicts?: number; playbackNotes?: number };
 
 // Check the owner and pending accounts without treating other working
 // logins or accounts deliberately disabled at the source as failures.
-async function checkAccounts(env: ProductionEnvironment, schema: string, serverId: string, owner: string, pending: readonly string[]) {
+async function checkAccounts(env: ProductionEnvironment, schema: string, serverId: string, owner: string | undefined, pending: readonly string[]) {
   const connectionString = env.MEDIAMANAGER_POSTGRES;
   if (!connectionString) throw new ReviewError('changed');
   const db = await PostgresDatabase.open({ connectionString, schema, deferRuntimeSchemaInitialization: true });
@@ -33,10 +33,12 @@ async function checkAccounts(env: ProductionEnvironment, schema: string, serverI
         if (!('Id' in user && 'Username' in user && typeof user.Username === 'string')) throw new ReviewError('changed');
         return [nativeGuid(user.Id), user.Username] as const;
       }));
-      if (admins.size !== 1 || !admins.has(owner) || !names.has(owner) || disabled.has(owner)
-        || pending.some(id => !names.has(id) || !disabled.has(id)))
+      const active = [...admins].filter(id => names.has(id) && !disabled.has(id));
+      if (!active.length || owner && (admins.size !== 1 || !active.includes(owner))
+        || pending.some(id => !names.has(id) || !disabled.has(id) || admins.has(id)))
         throw new ReviewError('changed');
-      return { ids: [...names.keys()].sort(), disabled: [...disabled].sort(), loginNames: pending.map(id => names.get(id)!) };
+      return { ids: [...names.keys()].sort(), admins: [...admins].sort(), disabled: [...disabled].sort(),
+        loginNames: pending.map(id => names.get(id)!) };
     }, { readOnly: true, isolation: 'repeatable-read' });
   } finally { await db.close(); }
 }
@@ -56,7 +58,7 @@ export async function planActivation(selector: string, env: ProductionEnvironmen
   if (pending.length !== disabledAccounts || new Set(pending).size !== pending.length) return;
   if (!result.schema || result.ready === false || result.conflicts) return;
   if (followUps) {
-    if (!owner || result.ready !== true || result.conflicts !== 0 || result.issues !== followUps ||
+    if (!owner && !result.restoredServerId || result.ready !== true || result.conflicts !== 0 || result.issues !== followUps ||
       !Number.isSafeInteger(playbackNotes) || playbackNotes < 0) return;
   } else if (!result.verified || result.issues) return;
   const output = await directory(result.output);
@@ -71,7 +73,9 @@ export async function planActivation(selector: string, env: ProductionEnvironmen
     .concat(path.join(output, 'data/data/device.txt'), ...(result.storage ? [result.storage] : [])).map(privateFile));
   const captured = await generation();
   const settings = await inspectInstanceConfiguration(output);
-  const verifyAccounts = async () => owner ? checkAccounts(env, next.postgresSchema, settings.serverId, owner, pending) : undefined;
+  if (result.restoredServerId && (owner || result.restoredServerId !== settings.serverId)) return;
+  const verifyAccounts = async () => owner || result.restoredServerId
+    ? checkAccounts(env, next.postgresSchema, settings.serverId, owner, pending) : undefined;
   const accounts = await verifyAccounts();
   const network = settings.networkConfiguration;
   if (!network || !Number.isInteger(network.InternalHttpPort) || !network.InternalHttpPort) return;

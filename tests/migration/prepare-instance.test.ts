@@ -415,6 +415,40 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   assert.doesNotMatch(await readFile(exported.report, 'utf8'), /Emby\.Server\.Implementations\.Playlists\.PlaylistsFolder/);
   assert.equal(await readFile(path.join(returned, path.relative(source, reader), 'config.xml'), 'utf8'), playbackSettings);
   assert.equal((await runEmby('inspect', ['--source', returned])).counts.users, 5);
+  const savedId = (await readFile(path.join(instance, 'data/data/device.txt'), 'utf8')).trim();
+  const restore = await runEmby('inspect', ['--source', returned, '--accounts', 'list']);
+  assert.equal(restore.restoredServerId, savedId);
+  const returning = (await control.request('session', { ...review, source: 'Returned', name: 'Again' }, local)).body as {
+    id: string; plan: { restoredServerId: string; embyAccounts: unknown[]; currentOwner?: string; schema: string };
+  };
+  assert.equal(returning.plan.restoredServerId, savedId);
+  assert.deepEqual(returning.plan.embyAccounts, []);
+  assert.equal(returning.plan.currentOwner, undefined);
+  const execute = { action: 'execute', id: returning.id, confirm: true, maintenance: true };
+  const reset = await control.request('session', { ...execute, password: 'override', repeat: 'override', owner: exchangeId(2) });
+  assert.deepEqual(reset.body, { problem: 'changed' });
+  assert.equal(reset.restart, undefined);
+  const accept = await control.request('session', execute, local);
+  assert.ok(accept.restart);
+  accept.restart.commit();
+  await control.beforeStart();
+  const done = (await control.request('session', { action: 'status' })).body as {
+    state: string; problem?: string; receipt: { output: string; restoredServerId: string };
+  };
+  assert.equal(done.state, 'done', done.problem);
+  assert.equal(done.receipt.restoredServerId, savedId);
+  const next = returning.plan.schema;
+  t.after(async () => dropPostgresTestDatabase(await PostgresDatabase.open({ connectionString: postgresTestConnectionString, schema: next })));
+  const restored = await startProductionInstance({ environment: { ...process.env, MEDIAMANAGER_INSTANCE: done.receipt.output,
+    MEDIAMANAGER_POSTGRES: postgresTestConnectionString, MEDIAMANAGER_POSTGRES_SCHEMA: next } });
+  try {
+    const url = 'http://127.0.0.1:' + restored.networkHost.listeners.find(listener => listener.scheme === 'http')!.port;
+    const auth = await fetch(url + '/Users/AuthenticateByName', { method: 'POST', signal: t.signal,
+      headers: { 'Content-Type': 'application/json', Authorization: 'MediaBrowser Client="Setup", Device="Isolated", DeviceId="again", Version="1"' },
+      body: JSON.stringify({ Username: 'Alice', Pw: password }) });
+    assert.equal(auth.status, 200);
+    assert.equal((await auth.json()).User.Policy.IsAdministrator, true);
+  } finally { await restored.close(); }
 });
 
 test('preparation rejects ambiguous plans before creating a directory or opening PostgreSQL', async t => {

@@ -29,6 +29,7 @@ import {
   exists,
   inside,
   stateDirectory,
+  readEmbyExportManifest,
   openExchangeState,
   writeRowChunks,
   sealState,
@@ -219,6 +220,23 @@ async function startupPreferences(captured: string) {
   return preferences;
 }
 
+// An Emby installation exported by MediaManager may already carry its
+// previous users. This is a read-only hint for review. Conversion still
+// checks the complete sealed origin and baseline before accepting any row.
+async function restoredAccounts(root: string) {
+  const prior = await readEmbyExportManifest(root);
+  if (!prior) return;
+  const origin = await directory(path.join(root, stateDirectory, 'origin'));
+  await directory(path.dirname(jellyDb(origin)));
+  await assertInput(origin, 'jellyfin');
+  if (!(await lstat(path.join(origin, 'data/data/device.txt'))).isFile()) throw new Error('Invalid previous server identity file');
+  const db = connect(origin, 'jellyfin', true);
+  try {
+    if (await identity(origin, 'jellyfin', db) !== prior.originIdentity) throw new Error('The previous instance identity changed');
+    if (db.prepare('SELECT 1 FROM Users LIMIT 1').get()) return prior.originIdentity.slice('jellyfin:'.length);
+  } finally { db.close(); }
+}
+
 export async function inspectEmby(root: string, includeAccounts = false) {
   root = await directory(root);
   await assertInput(root, 'emby');
@@ -249,9 +267,11 @@ export async function inspectEmby(root: string, includeAccounts = false) {
         accounts.push({ id: userId, name, ...options });
       }
     }
+    const restoredServerId = includeAccounts && await restoredAccounts(root);
     return {
       identity: id,
       ...includeAccounts && { embyAccounts: accounts },
+      ...restoredServerId && { restoredServerId },
       counts,
       mappedRecords: catalog.rows.size,
       chapterMarkers: {
@@ -447,6 +467,9 @@ export async function exchange({
         const targetView = getCatalog(targetType, targetDb, targetId, silent, store, sourceView.rows);
         if (targetType === 'jellyfin' && !targetView.users.size && sourceView.users.size && !adminUser) {
           throw new Error('Importing accounts into an empty target requires --admin-user <Emby-name>.');
+        }
+        if (targetType === 'jellyfin' && prior && !template && targetView.users.size && adminUser) {
+          throw new Error('This return restores existing MediaManager accounts. Omit --admin-user and use the previous MediaManager login.');
         }
         if (sourceType === 'jellyfin') await readJellyfinLibraryOptions(sourceView, captured);
         if (targetType === 'jellyfin') await readJellyfinLibraryOptions(targetView, target);

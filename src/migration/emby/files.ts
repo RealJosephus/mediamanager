@@ -90,6 +90,12 @@ export async function readEmbyImportManifest(instance: string) {
   const lineage = await readLineage(path.join(instance, stateDirectory));
   return lineage?.owner === 'jellyfin' ? lineage : null;
 }
+export async function readEmbyExportManifest(instance: string) {
+  const lineage = await readLineage(path.join(instance, stateDirectory));
+  if (!lineage) return null;
+  if (lineage.owner !== 'emby') throw new Error('Invalid Emby export lineage');
+  return lineage;
+}
 export async function exists(file: string) {
   try {
     await lstat(file);

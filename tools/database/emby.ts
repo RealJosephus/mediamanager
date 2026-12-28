@@ -35,6 +35,7 @@ const usage = [
   'emby:export -- --source <MediaManager-instance> --output <new-Emby-programdata> --schema <pg-schema> --postgres-url-env <variable> [--template <stopped-Emby-programdata>]',
   'Both directions accept --identity-map <users/items GUID JSON>, --asset-roots <JSON array of {id,identityRoot,directory}>, --metadata-root <physical source metadata directory> and --template-metadata-root <physical template metadata directory>.',
   'For an empty target choose one unique --admin-user. An active administrator with canKeepPassword can use the original Emby login. To assign a new password, supply --admin-password-env.',
+  'When --accounts list shows restoredServerId, omit the administrator options. The previous MediaManager logins will be restored.',
 ].join('\n');
 type ExchangeHooks = Pick<Parameters<typeof exchange>[0], 'afterDatabaseCommit' | 'adminVerifier'>;
 type Inspection = Awaited<ReturnType<typeof inspectEmby>> & { managerAccounts?: { id: string; name: string }[] };

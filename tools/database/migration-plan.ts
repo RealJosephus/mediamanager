@@ -162,8 +162,9 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
   const embyRoot = inbound ? source : template;
   const details = embyRoot ? await runEmby('inspect', ['--source', embyRoot, '--accounts', 'list',
     ...template ? ['--compare-instance', source, ...pg] : []], env) : undefined;
+  const restoredServerId = inbound ? details?.restoredServerId : undefined;
   if (details) {
-    manifest.embyAccounts = details.embyAccounts ?? [];
+    manifest.embyAccounts = restoredServerId ? [] : details.embyAccounts ?? [];
     manifest.managerAccounts = details.managerAccounts ?? [];
     if (manifest.managerAccounts.length > manifest.embyAccounts.length) reject('accounts');
   }
@@ -180,7 +181,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
   const serverId = inbound ? String(details!.identity) : await readServerIdentity(path.join(source, 'data/data'));
   const command = ['--source', source, '--output', output, ...pg, ...flags(['--metadata-root', '--asset-roots']),
     ...inbound ? flags(['--mount-contract']) : [], ...template ? ['--template', template, ...flags(['--template-metadata-root'])] : []];
-  return { ...base, ...manifest, source, serverId, template, files, storage, metadata, metadataMode: 'convert',
+  return { ...base, ...manifest, source, serverId, restoredServerId, template, files, storage, metadata, metadataMode: 'convert',
     databaseMode: 'exchange', counts: details?.counts, command };
 }
 
@@ -190,6 +191,9 @@ type Plan = Awaited<ReturnType<typeof planMigration>>;
 // Check the same choices again against the cold inventory before writing.
 export function reviewAccounts(plan: Plan, input: Input, keepOwner: boolean) {
   const { direction, embyAccounts, managerAccounts } = plan;
+  if ('restoredServerId' in plan && plan.restoredServerId &&
+    (input.owner !== undefined || input.password !== undefined || input.repeat !== undefined || keepOwner || input.useEmbyLogin))
+    reject('changed');
   if (direction === 'from-emby' && embyAccounts.length) {
     const owner = embyAccounts.find(a => a.id === input.owner);
     if (!owner || embyAccounts.some(a => a !== owner && equalsIgnoreCase(a.name, owner.name))) reject('owner');
@@ -333,6 +337,7 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
       }
       const result = await runEmby(direction === 'from-emby' ? 'import' : 'export', command, variables, { adminVerifier });
       receipt = { output: result.output, report: result.report, issues: result.issues, conflicts: result.conflicts,
+        ...'restoredServerId' in plan && plan.restoredServerId && { restoredServerId: plan.restoredServerId },
         issueCounts: result.issueCounts, loginReviews: result.loginReviews, loginAccountIds: result.loginAccountIds,
         playbackNotes: result.playbackNotes,
         verified: !result.conflicts && !result.issues, schema: plan.schema };

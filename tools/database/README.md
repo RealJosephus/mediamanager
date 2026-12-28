@@ -33,6 +33,8 @@ An enabled local user can continue with the same password when both the credenti
 
 Sign in to MediaManager once with an older Emby local password to upgrade it before exporting to Jellyfin. If the export reports pending logins, those users will need a password reset on Jellyfin. Returning to the original Emby installation preserves its own credentials. Accounts created only in MediaManager have no original Emby login and require setup on Emby.
 
+If you bring that Emby installation back again, keep its private `.mediamanager-exchange` folder. Client recognizes the saved MediaManager server and skips administrator setup when it already has users. Sign in with the previous MediaManager password after switching. The CLI shows `restoredServerId` when you inspect with `--accounts list`. Omit `--admin-user` and `--admin-password-env` for that return.
+
 ## An SSH receiver managed from Client
 
 1. Install the MediaManager tools and their runtime dependencies at the destination. A running MediaManager server and database login are unnecessary there. Use a dedicated account, a private output directory and a new filename on a local filesystem capable of hard links. Allow space for SQLite and its transaction journal.
