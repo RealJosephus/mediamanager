@@ -185,9 +185,24 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   assert.deepEqual(inventory.embyAccounts, accounts);
   assert.doesNotMatch(JSON.stringify(inventory), /never print credentials/);
   await assert.rejects(runEmby('inspect', [...inspect, '--compare-instance', instance, ...args]), /requires --accounts list/);
-  await runEmby('import', ['--source', source, '--output', instance, ...args,
+  const imported = await runEmby('import', ['--source', source, '--output', instance, ...args,
     '--admin-user', 'Alice', '--admin-password-env', 'MM_NEW_PASSWORD'], { ...process.env, MM_NEW_PASSWORD: password });
   t.after(async () => dropPostgresTestDatabase(await PostgresDatabase.open({ connectionString: postgresTestConnectionString, schema })));
+  assert.equal(imported.loginReviews, 1);
+  assert.equal(imported.issueCounts['requires-action'], 1);
+  assert.equal(imported.issues, 1);
+  const root = await realpath(fixture.directory), selector = path.join(root, 'current.json');
+  const previous = path.join(root, 'previous');
+  const env = { MEDIAMANAGER_INSTANCE: previous, MEDIAMANAGER_POSTGRES_SCHEMA: 'prior',
+    MEDIAMANAGER_POSTGRES: postgresTestConnectionString };
+  await writeFile(selector, JSON.stringify({ instancePath: previous, postgresSchema: 'prior',
+    storageConfigurationPath: null, postgresUrlEnvironment: 'MEDIAMANAGER_POSTGRES' }));
+  const receipt = { ...imported, output: await realpath(instance), schema, verified: false, ready: true };
+  assert.equal(await planActivation(selector, env, receipt, root), undefined);
+  assert.equal(await planActivation(selector, env, { ...receipt, issues: 2 }, root, exchangeId(2)), undefined);
+  assert.equal(await planActivation(selector, env, { ...receipt, conflicts: 1 }, root, exchangeId(2)), undefined);
+  await assert.rejects(planActivation(selector, env, receipt, root, exchangeId(1)), /changed/);
+  assert.equal((await planActivation(selector, env, receipt, root, exchangeId(2)))?.summary.disabledAccounts, 1);
   const compare = (root: string) => runEmby('inspect', [...inspect, '--accounts', 'list', '--compare-instance', root, ...args]);
   const other = path.join(fixture.directory, 'different-instance');
   await mkdir(path.join(other, 'data/data'), { recursive: true });

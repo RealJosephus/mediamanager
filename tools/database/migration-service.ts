@@ -82,7 +82,8 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           return problem('changed');
         const activation = active.activation;
         if (input.confirm !== true || input.serverId !== activation.summary.serverId ||
-          activation.summary.remote && input.remote !== true) return problem('confirm');
+          activation.summary.remote && input.remote !== true ||
+          activation.summary.disabledAccounts && input.reviewAccounts !== true) return problem('confirm');
         let decided = false;
         busy = true;
         return { body: { id: active.id, state: 'switching' }, restart: {
@@ -152,7 +153,8 @@ export function createMigrationService(environment: ProductionEnvironment, selec
                 const receipt = await executeMigration(args, original, plan, input, env);
                 active.result = { state: 'done', receipt };
                 if (selector && plan.direction.startsWith('from-')) {
-                  active.activation = await planActivation(selector, env, receipt, args['--workspace']).catch(() => undefined);
+                  const ownerId = plan.direction === 'from-emby' && typeof input.owner === 'string' ? input.owner : undefined;
+                  active.activation = await planActivation(selector, env, receipt, args['--workspace'], ownerId).catch(() => undefined);
                 }
               } catch (error) {
                 active.result = { state: 'failed', problem: issue(error) };

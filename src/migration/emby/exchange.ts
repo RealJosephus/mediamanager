@@ -42,7 +42,13 @@ type EndpointRole = 'source' | 'target';
 type EndpointPair<Value> = Record<EndpointRole, Value>;
 type ExchangeIssue = { status: ExchangeStatus; kind: string; id: string | null | undefined; field: string; reason: unknown; evidence?: unknown };
 type ExchangeStats = { sourceRecords: number; changes: number; targetRecords: number };
-export type ExchangeResult = ExchangeStats & { output: string; issues: number; conflicts: number; report: string };
+const emptyCounts = (): Record<ExchangeStatus, number> => ({
+  conflict: 0, external: 0, inferred: 0, missing: 0, 'origin-only': 0, 'requires-action': 0, retained: 0,
+});
+export type ExchangeResult = ExchangeStats & {
+  output: string; issues: number; conflicts: number; report: string;
+  issueCounts: Record<ExchangeStatus, number>; loginReviews: number;
+};
 type ProviderIndex<Entry> = Map<string, Map<string, Entry>>;
 type InputAssets = CollectedAssets & { targetLibrary: string; libraryRoots: string[] };
 type AssetPaths = Record<string, string>;
@@ -238,7 +244,13 @@ function assertExchangeResult(value: unknown, output: string): asserts value is 
   const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
   if (!record(value) || value.output !== output || value.report !== path.join(output, stateDirectory, 'report.json')
     || !count(value.sourceRecords) || !count(value.targetRecords) || !count(value.changes)
-    || !count(value.issues) || !count(value.conflicts) || value.conflicts > value.issues) {
+    || !count(value.issues) || !count(value.conflicts) || !count(value.loginReviews) || !record(value.issueCounts)) {
+    throw new Error('Invalid prepared migration result');
+  }
+  const counts = value.issueCounts, statuses = Object.keys(emptyCounts());
+  if (Object.keys(counts).length !== statuses.length || !statuses.every(key => count(counts[key]))
+    || statuses.reduce((n, key) => n + Number(counts[key]), 0) !== value.issues
+    || counts.conflict !== value.conflicts || value.loginReviews > Number(counts['requires-action'])) {
     throw new Error('Invalid prepared migration result');
   }
 }
@@ -319,9 +331,11 @@ export async function exchange({
     let createdAdminId: string | null | undefined;
     const stats: ExchangeStats = { sourceRecords: 0, changes: 0, targetRecords: 0 };
     const issues = catalogList<ExchangeIssue>(store);
-    let conflicts = 0;
+    const issueCounts = emptyCounts();
+    let loginReviews = 0;
     function addIssue(issue: ExchangeIssue) {
-      if (issue.status === 'conflict') conflicts++;
+      issueCounts[issue.status]++;
+      if (issue.status === 'requires-action' && issue.kind === 'user' && issue.field === 'login') loginReviews++;
       issues.push(issue);
     }
     for (const issue of preparationIssues ?? []) addIssue(issue);
@@ -624,7 +638,7 @@ export async function exchange({
     );
     // Copying and hashing the origin precedes the PG commit. A rename failure
     // after that point leaves a complete, identifiable directory for recovery.
-    const header = { direction, sourceId, targetId, retainedSourceColumns, ...stats };
+    const header = { direction, sourceId, targetId, retainedSourceColumns, ...stats, issueCounts, loginReviews };
     function* reportJson() {
       yield JSON.stringify(header).slice(0, -1) + ',"issues":[';
       let buffer = '', separator = '';
@@ -640,7 +654,9 @@ export async function exchange({
       output,
       ...stats,
       issues: issues.length,
-      conflicts,
+      conflicts: issueCounts.conflict,
+      issueCounts,
+      loginReviews,
       report: path.join(output, stateDirectory, 'report.json'),
     };
     const pending = await publication.ready(result, inputHash, createdAdminId);
