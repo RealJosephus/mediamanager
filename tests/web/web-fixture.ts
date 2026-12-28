@@ -153,7 +153,7 @@ export type WebLibrary = boolean | 'photos' | 'collections' | 'series' | 'concer
 
 /** Import the current native database, then use the production entry and public APIs. */
 export async function createWebServerFixture({ populated = false, audioFixture, resumePlayback = false, timeline = false,
-  legacyAuthorization = true, webClientUrl, preparation = {}, signal }: { populated?: WebLibrary; audioFixture?: URL; resumePlayback?: boolean; timeline?: boolean; legacyAuthorization?: boolean; webClientUrl?: string; preparation?: WebPreparation; signal?: AbortSignal } = {}) {
+  legacyAuthorization = true, webClientUrl, preparation = {}, signal, libraryUpdateDuration }: { populated?: WebLibrary; audioFixture?: URL; resumePlayback?: boolean; timeline?: boolean; legacyAuthorization?: boolean; webClientUrl?: string; preparation?: WebPreparation; signal?: AbortSignal; libraryUpdateDuration?: number } = {}) {
   signal?.throwIfAborted();
   const supplied = await currentNativeSqliteInputs();
   const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'mediamanager-web-')));
@@ -201,7 +201,8 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
     await mkdir(path.join(instanceDirectory, 'config'), { recursive: true });
     await mkdir(path.join(instanceDirectory, 'data/data'), { recursive: true });
     const resumePolicy = resumePlayback ? { MinResumePct: 1, MaxResumePct: 90, MinResumeDurationSeconds: 30 } : null;
-    const resumeXml = Object.entries(resumePolicy ?? {}).map(([name, value]) => `<${name}>${value}</${name}>`).join('');
+    const resumeXml = Object.entries({ ...resumePolicy, ...libraryUpdateDuration !== undefined && { LibraryUpdateDuration: libraryUpdateDuration } })
+      .map(([name, value]) => `<${name}>${value}</${name}>`).join('');
     await writeFile(path.join(instanceDirectory, 'config/system.xml'), `<ServerConfiguration><IsStartupWizardCompleted>true</IsStartupWizardCompleted><EnableLegacyAuthorization>${legacyAuthorization}</EnableLegacyAuthorization><UICulture>en-US</UICulture><ServerName>Web acceptance</ServerName>${resumeXml}</ServerConfiguration>`);
     await writeFile(path.join(instanceDirectory, 'config/network.xml'), '<NetworkConfiguration><InternalHttpPort>0</InternalHttpPort><LocalNetworkAddresses><string>127.0.0.1</string></LocalNetworkAddresses><AutoDiscovery>false</AutoDiscovery><EnablePublishedServerUriByRequest>true</EnablePublishedServerUriByRequest></NetworkConfiguration>');
     await writeFile(path.join(instanceDirectory, 'data/data/device.txt'), serverId);

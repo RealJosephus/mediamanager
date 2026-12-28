@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { embyDashboard } from './fixtures/dashboard/emby.mts';
 import { installCaptionSources } from './fixtures/dashboard/timed-text.mts';
 
@@ -9,8 +10,16 @@ export const requiredValidationServices = ['browser', 'embyWeb', 'currentNativeS
 test('hosted Emby Web filters, previews, downloads and deletes a caption using one media source', {
   timeout: 240000,
 }, async t => {
+  let updates = 0;
   const { page, fixture, settled, progress, reply, check, inspectOnFailure } =
-    await embyDashboard(t, { populated: true, hasTouch: false }, installCaptionSources);
+    await embyDashboard(t, { populated: true, hasTouch: false, libraryUpdateDuration: 1 }, async (server, client) => {
+      await installCaptionSources(server);
+      client.on('websocket', socket => socket.on('framereceived', ({ payload }) => {
+        if (typeof payload !== 'string' || !payload.includes('LibraryChanged')) return;
+        const { MessageType, Data } = JSON.parse(payload);
+        if (MessageType === 'LibraryChanged' && Data?.ItemsUpdated?.includes(server.media!.item!.Id)) updates++;
+      }));
+    });
   const film = fixture.media!.item!;
   const original = await readFile(film.Path);
   const editor = page.locator('.subtitleEditorDialog:visible');
@@ -23,7 +32,8 @@ test('hosted Emby Web filters, previews, downloads and deletes a caption using o
     }
   });
   inspectOnFailure(async () => {
-    t.diagnostic(JSON.stringify({ requests, editor: await editor.count(),
+    t.diagnostic(JSON.stringify({ requests, updates, editor: await editor.count(),
+      existing: await editor.locator('.subtitleList .listItem').count(),
       actions: await editor.locator('button[data-action]:visible').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-action'))),
       languages: await editor.locator('select:visible option[value="en"]').count(),
       menu: await page.locator('.actionSheetMenuItem:visible').allTextContents() }));
@@ -31,9 +41,27 @@ test('hosted Emby Web filters, previews, downloads and deletes a caption using o
   async function tracks() {
     const item = await fixture.administratorRequest('/Users/' + fixture.userId + '/Items/' + film.Id);
     assert.equal(item.status, 200);
-    const streams: Array<{ Type: string; Index: number; IsExternal: boolean; IsHearingImpaired: boolean; Path: string }> =
-      (await item.json()).MediaStreams;
+    type Track = { Type: string; Index: number; IsExternal: boolean; IsHearingImpaired: boolean; Path: string };
+    const details: { MediaStreams: Track[]; MediaSources: { Id: string; MediaStreams: Track[] }[] } = await item.json();
+    const streams = details.MediaStreams;
+    assert.deepEqual(details.MediaSources.find(row => row.Id === source)?.MediaStreams.filter(row => row.Type === 'Subtitle')
+      .map(row => row.Index), streams.filter(row => row.Type === 'Subtitle').map(row => row.Index));
     return streams.filter(row => row.Type === 'Subtitle' && row.IsExternal);
+  }
+  async function reopenAfter(previous: number) {
+    // The detail menu passes a media-source object to SubtitleEditor, not
+    // an item ID. On resume the hosted editor reuses that snapshot. Reopen
+    // through the detail menu after the original client gets its update.
+    await editor.locator('.formDialogHeader button[is="emby-dialogclosebutton"]').click();
+    await editor.waitFor({ state: 'hidden' });
+    const deadline = Date.now() + 20000;
+    while (updates === previous && Date.now() < deadline) await delay(50, undefined, { signal: t.signal });
+    assert.ok(updates > previous, 'Missing LibraryChanged notification for this film');
+    await settled();
+    await page.locator('.btnMoreCommands:visible').first().click();
+    await visible('Edit Subtitles').click();
+    await editor.locator('.selectLanguage').waitFor();
+    await settled();
   }
   progress.phase = 'open the subtitle editor from the detail menu';
   await visible('Web feature').waitFor();
@@ -83,6 +111,7 @@ test('hosted Emby Web filters, previews, downloads and deletes a caption using o
   await displayed.waitFor({ state: 'hidden' });
   await row.waitFor();
   progress.phase = 'download the previewed file and read its assigned stream index';
+  const beforeDownload = updates;
   const [saved] = await Promise.all([reply(remote + selected, 'POST'), button('download').click()]);
   assert.equal(saved.status(), 200);
   assert.equal(new URL(saved.url()).searchParams.get('MediaSourceId'), source);
@@ -94,9 +123,11 @@ test('hosted Emby Web filters, previews, downloads and deletes a caption using o
   assert.equal(files[0]!.IsHearingImpaired, true);
   assert.equal(await readFile(files[0]!.Path, 'utf8'), text);
   progress.phase = 'confirm deletion in the refreshed list';
+  await reopenAfter(beforeDownload);
   const remove = editor.locator('.subtitleList button[data-action="menu"]:visible');
   await remove.click();
   await visible('Delete').click();
+  const beforeDelete = updates;
   const path = '/Videos/' + film.Id + '/Subtitles/' + NewIndex;
   const [removed] = await Promise.all([page.waitForResponse(response => {
     const url = new URL(response.url()), method = response.request().method();
@@ -105,13 +136,15 @@ test('hosted Emby Web filters, previews, downloads and deletes a caption using o
   }), page.locator('[data-id="ok"]:visible').click()]);
   assert.equal(removed.status(), 204);
   assert.equal(new URL(removed.url()).searchParams.get('MediaSourceId'), source);
-  await remove.waitFor({ state: 'hidden' });
+  progress.phase = 'reopen after deletion and verify both stream lists';
+  await reopenAfter(beforeDelete);
+  assert.equal(await editor.locator('.subtitleList .listItem').count(), 0);
   assert.deepEqual(await tracks(), []);
   await assert.rejects(readFile(files[0]!.Path), { code: 'ENOENT' });
   assert.deepEqual(await readFile(film.Path), original);
   await editor.locator('.formDialogHeader button[is="emby-dialogclosebutton"]').click();
   await editor.waitFor({ state: 'hidden' });
   await settled();
-  t.diagnostic(JSON.stringify({ requests, NewIndex }));
+  t.diagnostic(JSON.stringify({ requests, NewIndex, updates }));
   await check();
 });
