@@ -3,6 +3,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createTestApplication } from '../helpers/application.ts';
 
+test('a view awaiting its user at shutdown never opens closed channel providers', async t => {
+  const userId = 'a'.repeat(32);
+  let stop: () => void, views = 0;
+  const application = await createTestApplication({ configuration: { IsStartupWizardCompleted: true },
+    authentication: { authenticate: async () => ({ IsAuthenticated: true, UserId: userId }), authorize() {} },
+    users: { getUser: async (id: string) => { stop(); return { Id: id }; } },
+    library: { getViews: async () => { views++; return { Items: [], TotalRecordCount: 0, StartIndex: 0 }; } },
+  });
+  stop = application.beginClose;
+  t.after(() => new Promise<void>((resolve, reject) => application.server.close(error => error ? reject(error) : resolve())));
+  await new Promise<void>(resolve => application.server.listen(0, '127.0.0.1', resolve));
+  const response = await fetch(`http://127.0.0.1:${listeningPort(application.server)}/UserViews`, { signal: t.signal });
+  assert.equal(response.status, 503);
+  await response.arrayBuffer();
+  await application.drainRequests();
+  assert.equal(views, 0);
+});
+
 test('HTTP JSON selects one Accept offer for both its DTO names and content type', async t => {
   const userId = 'a'.repeat(32);
   const result = { Items: [], TotalRecordCount: 0, StartIndex: 0 };

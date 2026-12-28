@@ -1010,9 +1010,13 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     return embyLibraryPage(result);
   }, { abortOnDisconnect: true });
   add('GET', ['/UserViews', '/Users/{userId}/Views'], async context => {
-    const page = await library.getViews({ includeHidden: boolean(context, 'includeHidden', false),
-      includeExternalContent: boolean(context, 'includeExternalContent'), presetViews: bindUserViewPresets(context.query) },
-      { user: await requestUser(context), ...(context.embyClient && { embyClient: true }) });
+    const query = { includeHidden: boolean(context, 'includeHidden', false),
+      includeExternalContent: boolean(context, 'includeExternalContent'), presetViews: bindUserViewPresets(context.query) };
+    const user = await requestUser(context);
+    // Shutdown may have started during authentication or the user lookup.
+    // Only views already admitted by the library can still use its providers.
+    if (context.signal.aborted) return new HttpResult(503);
+    const page = await library.getViews(query, { user, ...(context.embyClient && { embyClient: true }) });
     return context.embyClient ? embyLibraryPage(page) : page;
   });
   add('GET', ['/UserViews/GroupingOptions', '/Users/{userId}/GroupingOptions'], async context => {
