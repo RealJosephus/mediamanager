@@ -1,0 +1,129 @@
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import type { MigrationControl } from '../../src/http/migration-routes.js';
+import type { ProductionEnvironment } from '../../src/production-target.js';
+import { directory, inside } from '../../src/migration/emby/files.js';
+import { describePlan, executeAssistant, planAssistant, ReviewError, reviewFolders } from './assistant-plan.ts';
+import type { Input, Job } from './assistant-plan.ts';
+
+type Plan = Awaited<ReturnType<typeof planAssistant>>;
+type Review = { id: string; input: Input; plan: Plan; expires: number; owner: string };
+type Task = { id: string; owner: string; direction: string; result: Job; expires: number };
+const life = 15 * 60_000;
+const issue = (error: unknown) => error instanceof ReviewError ? error.message : 'operator';
+
+/** One operation per server. The lifecycle owner retains this object while
+ * the HTTP listener, application services and PostgreSQL pool are drained.
+ * Never reopen the source until the cold operation has finished. */
+export function createMigrationService(environment: ProductionEnvironment): MigrationControl {
+  const env = { ...environment };
+  const instance = env.MEDIAMANAGER_INSTANCE;
+  const schema = env.MEDIAMANAGER_POSTGRES_SCHEMA;
+  if (!instance || !schema || !env.MEDIAMANAGER_POSTGRES) throw new Error('Production selection required.');
+  const args = {
+    '--workspace': env.MEDIAMANAGER_MIGRATION_WORKSPACE || path.dirname(instance),
+    '--instance': instance,
+    '--jellyfin': env.MEDIAMANAGER_MIGRATION_JELLYFIN,
+    '--emby': env.MEDIAMANAGER_MIGRATION_EMBY,
+    '--template': env.MEDIAMANAGER_MIGRATION_EMBY_TEMPLATE,
+    '--config': env.MEDIAMANAGER_MIGRATION_CONFIG,
+    '--log': env.MEDIAMANAGER_MIGRATION_LOG,
+    '--cache': env.MEDIAMANAGER_MIGRATION_CACHE,
+    '--metadata-root': env.MEDIAMANAGER_MIGRATION_METADATA,
+    '--rclone-mounts': env.MEDIAMANAGER_MIGRATION_MOUNTS,
+    '--paths': env.MEDIAMANAGER_MIGRATION_PATHS,
+    '--asset-roots': env.MEDIAMANAGER_MIGRATION_ASSETS,
+  };
+  if (!path.isAbsolute(args['--workspace'])) throw new Error('An absolute migration workspace is required.');
+  let busy = false, pending: Review | undefined, task: Task | undefined;
+  let queued: (() => Promise<void>) | undefined;
+
+  function reviewed(owner: string, input: Input, plan: Plan) {
+    if (inside(instance!, plan.output) || inside(plan.output, instance!) ||
+      plan.direction.startsWith('from-') && (inside(instance!, plan.source) || inside(plan.source, instance!)))
+      throw new ReviewError('overlap');
+    pending = { id: randomUUID(), input, plan, owner, expires: Date.now() + life };
+    return { body: { id: pending.id, plan: describePlan(plan) } };
+  }
+
+  return {
+    async beforeStart() {
+      const run = queued;
+      queued = undefined;
+      if (run) await run();
+    },
+    async request(owner, input) {
+      if (task && task.expires <= Date.now()) task = undefined;
+      if (pending && pending.expires <= Date.now()) pending = undefined;
+      const problem = (problem: string) => ({ body: { problem } });
+      if (busy) return problem('active');
+      if (input.action === 'status') {
+        if (task) return task.owner === owner ? { body: { id: task.id, direction: task.direction, ...task.result } } : problem('active');
+        return { body: { state: 'idle', schema, workspace: args['--workspace'], instance } };
+      }
+      if (input.action === 'acknowledge') {
+        if (!task || task.result.state === 'running' || task.owner !== owner || input.id !== task.id) return problem('changed');
+        task = undefined;
+        return { body: { state: 'idle' } };
+      }
+      if (task) return problem('active');
+      busy = true;
+      try {
+        if (input.action === 'review') {
+          if (pending && pending.owner !== owner) return problem('active');
+          pending = undefined;
+          const { direction, name, source, schema: target, compact, reuse, stopped, port } = input;
+          const outbound = direction === 'to-jellyfin' || direction === 'to-emby';
+          // A restart always returns to the current source. Never share
+          // its live writable metadata with a second instance.
+          if (outbound && (source || reuse || schema !== target)) return problem('source');
+          if (!outbound && target === schema) return problem('schema');
+          const root = await directory(args['--workspace']);
+          if (root === path.parse(root).root || root.startsWith('\\\\')) return problem('source');
+          const fields = { direction, name, source, schema: target, compact, reuse, stopped, port };
+          return reviewed(owner, fields, await planAssistant(args, fields, env));
+        }
+        if (!pending || pending.owner !== owner || pending.id !== input.id) return problem('changed');
+        const { input: original, plan, id } = pending;
+        if (input.action === 'cancel') {
+          pending = undefined;
+          return { body: { state: 'idle' } };
+        }
+        if (input.action === 'folders') {
+          const next = await reviewFolders(args, original, plan, input.paths, env);
+          return reviewed(owner, next.input, next.plan);
+        }
+        if (input.action !== 'execute' || input.confirm !== true || input.stopped !== true ||
+          input.maintenance !== true || plan.metadataMode === 'reuse' && input.exclusive !== true) return problem('confirm');
+        pending = undefined;
+        const active: Task = { id, owner, direction: plan.direction, result: { state: 'running' }, expires: Infinity };
+        task = active;
+        let decided = false;
+        return { body: { id, direction: plan.direction, ...active.result }, restart: {
+          cancel() {
+            if (decided) return;
+            decided = true;
+            if (task === active) task = undefined;
+          },
+          commit() {
+            if (decided || task !== active) return;
+            decided = true;
+            queued = async () => {
+              try {
+                const receipt = await executeAssistant(args, original, plan, input, env);
+                active.result = { state: 'done', receipt };
+              } catch (error) {
+                active.result = { state: 'failed', problem: issue(error) };
+              } finally {
+                delete input.password;
+                delete input.repeat;
+                active.expires = Date.now() + 2 * life;
+              }
+            };
+          },
+        } };
+      } catch (error) { return problem(issue(error)); }
+      finally { busy = false; }
+    },
+  };
+}

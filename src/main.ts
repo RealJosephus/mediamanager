@@ -9,6 +9,7 @@ import type { ProductionEnvironment } from './production-target.js';
 import { readMediaEncoderStartupOptions } from './playback/encoder-startup.js';
 import { readPublishedServerStartupOptions } from './network/startup.js';
 import { SystemLifecycle } from './system/lifecycle.js';
+import type { MigrationControl } from './http/migration-routes.js';
 import type { LifecycleControl, RuntimeOwner } from './system/lifecycle.js';
 import { BackupRestored } from './system/backups.js';
 import { readEmbyImportManifest } from './migration/emby/files.js';
@@ -21,6 +22,7 @@ interface ProductionStartOptions {
   args?: string[];
   onError?: (error: unknown, detail?: unknown) => unknown;
   systemLifecycle?: LifecycleControl;
+  migration?: MigrationControl;
   onApplication?: (owner: RuntimeOwner) => unknown;
   _restoreAttempts?: number;
 }
@@ -58,7 +60,7 @@ export async function prepareProductionDatabase(
   return portableMountContract;
 }
 
-export async function startProductionInstance({ environment = process.env, args = [], onError = error => console.error(error),
+export async function startProductionInstance({ environment = process.env, args = [], migration, onError = error => console.error(error),
   systemLifecycle, onApplication, _restoreAttempts = 0 }: ProductionStartOptions = {}): Promise<RunningProductionInstance> {
   environment = await resolveProductionEnvironment(environment);
   if (typeof environment.MEDIAMANAGER_POSTGRES !== 'string' || !environment.MEDIAMANAGER_POSTGRES.trim()) {
@@ -121,6 +123,7 @@ export async function startProductionInstance({ environment = process.env, args 
       importedMarkerReader: embyImport?.embyChapterMarkers === true,
       skipperProjection,
       systemLifecycle,
+      migration,
       database,
       onError,
       autoDiscoveryOptions: {},
@@ -141,7 +144,7 @@ export async function startProductionInstance({ environment = process.env, args 
     if (error instanceof BackupRestored) {
       if (systemLifecycle?.closing) throw Object.assign(new Error('Backup restore completed during shutdown.', { cause: error }), { code: 'closed' });
       if (_restoreAttempts >= 3) throw new Error('Backup restore reload exceeded its retry limit.', { cause: error });
-      return startProductionInstance({ environment, args, onError, systemLifecycle, onApplication, _restoreAttempts: _restoreAttempts + 1 });
+      return startProductionInstance({ environment, args, migration, onError, systemLifecycle, onApplication, _restoreAttempts: _restoreAttempts + 1 });
     }
     throw error;
   }
@@ -151,8 +154,18 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   // A published target selects the next process. Runtime restarts keep this
   // process's captured instance, database and storage selection.
   const environment = resolveProductionEnvironment(process.env);
+  let migration: MigrationControl | undefined;
   const lifecycle = new SystemLifecycle<RunningProductionInstance>({
-    start: async ownership => startProductionInstance({ environment: await environment, args: process.argv.slice(2), ...ownership }),
+    async start(ownership) {
+      const selected = await environment;
+      if (!migration && selected.MEDIAMANAGER_INSTANCE && selected.MEDIAMANAGER_POSTGRES_SCHEMA && selected.MEDIAMANAGER_POSTGRES) {
+        const tools: { createMigrationService(env: ProductionEnvironment): MigrationControl } =
+          await import(new URL('../tools/database/migration-service.ts', import.meta.url).href);
+        migration = tools.createMigrationService(selected);
+      }
+      await migration?.beforeStart();
+      return startProductionInstance({ environment: selected, args: process.argv.slice(2), migration, ...ownership });
+    },
     onReady(application) {
       for (const listener of application.networkHost.listeners) {
         const address = listener.address.includes(':') ? '[' + listener.address + ']' : listener.address;

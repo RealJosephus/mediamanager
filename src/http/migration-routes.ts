@@ -1,0 +1,48 @@
+import { createHash } from 'node:crypto';
+import { finished } from 'node:stream/promises';
+import { BinaryResult } from './binary-result.js';
+import { HttpResult } from './binding.js';
+import type { RouteRegistrar } from './route-contracts.js';
+import type { LifecycleControl } from '../system/lifecycle.js';
+
+export interface MigrationControl {
+  request(owner: string, input: Record<string, unknown>): Promise<{
+    body: object; restart?: { commit(): void; cancel(): void };
+  }>;
+  beforeStart(): Promise<void>;
+}
+
+/** Admission to a cold conversion is a management operation. Grant it
+ * only to a currently authorized account, never an anonymous setup client. */
+export function registerMigrationRoutes(add: RouteRegistrar, { migration, systemLifecycle }: {
+  migration?: MigrationControl; systemLifecycle?: Pick<LifecycleControl, 'admit'>;
+}) {
+  if (!migration || !systemLifecycle) return;
+  add('POST', '/System/Migrations', async ({ request, auth, body, query }) => {
+    if (!auth.IsAuthenticated || !auth.IsAdministrator || !auth.Token || query.size ||
+      !(request.headers.authorization || request.headers['x-emby-authorization'])) return new HttpResult(403);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return new HttpResult(400);
+    const owner = createHash('sha256').update(auth.Token).digest('hex');
+    const result = await migration.request(owner, body as Record<string, unknown>);
+    const headers = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' };
+    const restart = result.restart;
+    if (!restart) return new HttpResult(200, result.body, { headers });
+    let reservation: ReturnType<LifecycleControl['admit']>;
+    try { reservation = systemLifecycle.admit('restart'); }
+    catch { restart.cancel(); return new HttpResult(503); }
+    return new BinaryResult(async (_request, response) => {
+      try {
+        const sent = finished(response, { cleanup: true });
+        response.writeHead(202, { ...headers, 'Content-Type': 'application/json' });
+        response.end(JSON.stringify(result.body));
+        await sent;
+        restart.commit();
+        reservation.commit();
+      } finally {
+        restart.cancel();
+        reservation.cancel();
+      }
+    });
+  }, { policy: 'RequiresElevation', body: true, bodyDocument: true, bindBody: (_body, source) =>
+    source.length > 65536 ? null : JSON.parse(source) as unknown });
+}

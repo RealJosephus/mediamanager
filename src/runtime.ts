@@ -191,6 +191,7 @@ export interface RuntimeOptions {
   autoDiscoveryOptions?: RuntimeDiscoveryOptions;
   onDatabaseOwnershipTransferred?(): void;
   systemLifecycle?: LifecycleControl;
+  migration?: import('./http/migration-routes.js').MigrationControl;
 }
 
 function absoluteApplicationPath(value: unknown, name: string, api = path) {
@@ -1029,7 +1030,7 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
   const libraryObservers = observeLibrary(library, catalogReader(store), logger.warn);
   rollback.push(libraryObservers.close);
   await plugins.bind('libraryObserver', libraryObservers.add);
-  application = await createApplication({ ...services, outboundProxy, get configuration() { return currentConfiguration(); },
+  application = await createApplication({ ...services, migration: options.migration, outboundProxy, get configuration() { return currentConfiguration(); },
     webClientUrl: environment?.MEDIAMANAGER_WEB_CLIENT_URL,
     webClientDirectory: environment?.MEDIAMANAGER_WEB_DIR, onError });
   rollback.push(async () => { application.beginClose(); await application.drainRequests(); });

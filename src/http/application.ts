@@ -47,6 +47,7 @@ import { registerActivityLogRoutes } from './activity-log-routes.js';
 import { registerMediaSegmentRoutes } from './media-segment-routes.js';
 import { registerLyricRoutes } from '../lyrics/routes.js';
 import { registerSystemLifecycleRoutes } from './system-lifecycle-routes.js';
+import { registerMigrationRoutes } from './migration-routes.js';
 import { registerBackupRoutes } from './backup-routes.js';
 import { registerSystemInformationRoutes } from './system-information-routes.js';
 import { registerEnvironmentRoutes } from './environment-routes.js';
@@ -85,6 +86,7 @@ type ApplicationRequestServices = DomainRouteServices & Parameters<typeof regist
   & Parameters<typeof registerActivityLogRoutes>[1]
   & Parameters<typeof registerMediaSegmentRoutes>[1]
   & Parameters<typeof registerSystemLifecycleRoutes>[1]
+  & Parameters<typeof registerMigrationRoutes>[1]
   & Parameters<typeof registerBackupRoutes>[1]
   & Parameters<typeof registerSystemInformationRoutes>[1]
   & Parameters<typeof registerClientLogRoutes>[1]
@@ -256,6 +258,7 @@ export async function createApplication(services?: ApplicationServices) {
   registerMediaSegmentRoutes(add, services);
   registerLyricRoutes(add, services);
   registerSystemLifecycleRoutes(add, services);
+  registerMigrationRoutes(add, services);
   registerBackupRoutes(add, services);
   registerSystemInformationRoutes(add, services, localization);
   registerClientLogRoutes(add, services, localization);

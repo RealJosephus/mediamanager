@@ -8,6 +8,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { startProductionInstance } from '../../src/main.js';
+import { SystemLifecycle } from '../../src/system/lifecycle.js';
+import { createMigrationService } from '../../tools/database/migration-service.ts';
 import { toBlob } from '../../src/migration/emby/format.js';
 import { exists, fileHash } from '../../src/migration/emby/files.js';
 import { createInstanceSeed, writeInitialSettings } from '../../src/migration/instance-seed.js';
@@ -248,6 +250,54 @@ test('a new production instance completes startup and keeps its identity and acc
     } finally { await running.close(); }
   }
   await check(instance, first, true);
+  // Only the real lifecycle owner can drain the source and admit a migration.
+  const selected = { ...process.env, MEDIAMANAGER_INSTANCE: instance,
+    MEDIAMANAGER_POSTGRES: postgresTestConnectionString!, MEDIAMANAGER_POSTGRES_SCHEMA: first };
+  const migration = createMigrationService(selected);
+  let listening = Promise.withResolvers<string>();
+  const lifecycle = new SystemLifecycle<Awaited<ReturnType<typeof startProductionInstance>>>({
+    async start(ownership) {
+      await migration.beforeStart();
+      return startProductionInstance({ ...ownership, migration, environment: selected });
+    },
+    onReady(app) { listening.resolve('http://127.0.0.1:' + app.networkHost.listeners.find(row => row.scheme === 'http')!.port); },
+  });
+  const lifetime = lifecycle.run().catch(error => { listening.reject(error); throw error; });
+  try {
+    let base = await listening.promise;
+    const header = 'MediaBrowser Client="Migration", Device="Web", DeviceId="migrate", Version="1"';
+    const send = async (input: object, token = '', route = '/System/Migrations') => fetch(base + route, {
+      method: 'POST', signal: t.signal, body: JSON.stringify(input),
+      headers: { 'Content-Type': 'application/json', Authorization: token ? header + ', Token="' + token + '"' : header },
+    });
+    assert.equal((await send({ action: 'status' })).status, 401);
+    const { AccessToken } = await (await send({ Username: 'First Owner', Pw: password }, '', '/Users/AuthenticateByName')).json();
+    assert.ok(AccessToken);
+    const status = await (await send({ action: 'status' }, AccessToken)).json();
+    assert.equal(status.instance, instance);
+    assert.equal(status.schema, first);
+    assert.ok(!JSON.stringify(status).includes(selected.MEDIAMANAGER_POSTGRES));
+    const review = { action: 'review', direction: 'to-jellyfin', name: 'Cold export', schema: first, stopped: true };
+    const { id, plan } = await (await send(review, AccessToken)).json();
+    assert.ok(id);
+    assert.equal(plan.source, instance);
+    assert.equal(plan.command, undefined);
+    const execute = { action: 'execute', id, confirm: true, stopped: true };
+    assert.equal((await (await send(execute, AccessToken)).json()).problem, 'confirm');
+    assert.equal(await exists(plan.output), false);
+    listening = Promise.withResolvers<string>();
+    assert.equal((await send({ ...execute, maintenance: true }, AccessToken)).status, 202);
+    base = await listening.promise;
+    const completed = await (await send({ action: 'status' }, AccessToken)).json();
+    assert.equal(completed.state, 'done', completed.problem);
+    assert.equal(completed.receipt.serverId, prepared.serverId);
+    assert.equal(completed.receipt.verified, true);
+    assert.ok(await exists(path.join(plan.output, 'instance/data/data/jellyfin.db')));
+    assert.deepEqual((await migration.request('other', { action: 'status' })).body, { problem: 'active' });
+    assert.deepEqual((await migration.request('other', { action: 'acknowledge', id })).body, { problem: 'changed' });
+    assert.deepEqual(await (await send({ action: 'acknowledge', id }, AccessToken)).json(), { state: 'idle' });
+    assert.equal((await (await send({ ...execute, maintenance: true }, AccessToken)).json()).problem, 'changed');
+  } finally { await lifecycle.close(); await lifetime; }
   for (const dir of ['data/data', 'data/metadata', 'config', 'cache', 'log']) await mkdir(path.join(copy, dir), { recursive: true });
   for (const file of ['data/data/device.txt', 'config/network.xml', 'config/system.xml']) {
     await copyFile(path.join(instance, file), path.join(copy, file));
