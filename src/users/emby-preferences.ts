@@ -1,4 +1,5 @@
 import { nativeGuid, subtitleModes } from './native.js';
+import { embySubtitlePolicy } from './subtitle-permissions.js';
 import type { UserDatabase } from './user-contracts.js';
 
 export const skipModes = ['None', 'ShowButton', 'AutoSkip'] as const;
@@ -85,14 +86,10 @@ export function embyUserFields<T extends { Configuration: object; Policy?: unkno
   const tags = 'AllowedTags' in policy && Array.isArray(policy.AllowedTags) && policy.AllowedTags.length
     && 'BlockedTags' in policy && Array.isArray(policy.BlockedTags) && !policy.BlockedTags.length
     ? { BlockedTags: policy.AllowedTags, AllowedTags: [], IsTagBlockingModeInclusive: true } : {};
-  // The hosted editor gates search and deletion separately. Only an
-  // administrator can remove a file, even for a delegated subtitle editor.
+  // The hosted editor gates search and file removal independently.
   const elevated = 'IsAdministrator' in policy && policy.IsAdministrator === true;
   return { ...result, Policy: { ...policy, ...tags,
-    ...('EnableSubtitleManagement' in policy && {
-      EnableSubtitleDownloading: elevated || policy.EnableSubtitleManagement === true,
-      EnableSubtitleManagement: elevated,
-    }),
+    ...('EnableSubtitleManagement' in policy && embySubtitlePolicy(policy, elevated)),
   } };
 }
 

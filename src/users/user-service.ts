@@ -18,6 +18,7 @@ import { AUTHENTICATION_PROVIDER, PASSWORD_RESET_PROVIDER, permissionNames, pref
 import { isDefaultLocalNetwork } from './network.js';
 import { embyUserFields, playbackPreferences, readEmbyPreferenceList, readEmbyPreferences, splitTrackPreferences,
   writeEmbyPreferences, type EmbyPreferences } from './emby-preferences.js';
+import { projectSubtitlePermissions, subtitlePermissions, writeSubtitlePermissions, type SubtitlePermissions } from './subtitle-permissions.js';
 import { copyPlaybackData } from './user-data-copy.js';
 import { copyHomeSections } from './emby-home-sections.js';
 import { clrTrim } from '../metadata/whitespace.js';
@@ -167,7 +168,8 @@ type AccountCheck = (current: UserSnapshot) => void;
 interface PolicyUpdateOptions {
   currentToken?: string | null;
   editBlockedAccess?: boolean;
-  embySubtitlePolicy?: { download: boolean | undefined };
+  embySubtitlePolicy?: { download: boolean | undefined; remove: boolean | undefined };
+  copiedSubtitlePermissions?: SubtitlePermissions;
   check?: AccountCheck;
 }
 
@@ -182,6 +184,7 @@ async function insertUser(database: UserDatabase, name: string, permissions = de
     EnableUserPreferenceAccess: true, HidePlayedInLatest: true, RememberAudioSelections: true,
     RememberSubtitleSelections: true, EnableNextEpisodeAutoPlay: true, PlayDefaultAudioTrack: true, RowVersion: 0n });
   const preferences = new Map<number, string>();
+  let subtitleGrants: SubtitlePermissions | undefined;
   const original = template && await database.rows('Users', { where: { Id: nativeGuid(template.source) }, limit: 1 }).then(rows => rows[0]);
   if (template && !original) throw domainError(404, 'Source user not found.');
   if (template && original) {
@@ -192,7 +195,9 @@ async function insertUser(database: UserDatabase, name: string, permissions = de
       fields.push('MaxParentalRatingScore', 'MaxParentalRatingSubScore', 'EnableUserPreferenceAccess',
         'RemoteClientBitrateLimit', 'LoginAttemptsBeforeLockout', 'MaxActiveSessions', 'SyncPlayAccess');
       for (const key of [...policyPreferences, ...blockedAccessPreferences]) kinds.add(preferenceNames.indexOf(key));
-      for (const entry of await database.rows('Permissions', { where: { UserId: original.Id } })) {
+      const entries = await database.rows('Permissions', { where: { UserId: original.Id } });
+      subtitleGrants = subtitlePermissions(entries);
+      for (const entry of entries) {
         const key = permissionNames[entry.Kind];
         if (key && key !== 'IsAdministrator') permissions[key] = entry.Value;
       }
@@ -210,6 +215,7 @@ async function insertUser(database: UserDatabase, name: string, permissions = de
   await database.insertBatch('Permissions', Object.entries(permissions).map(([name, Value]) => ({
     UserId: row.Id, Kind: permissionNames.findIndex(permission => permission === name), Value, RowVersion: 0n,
   })));
+  if (subtitleGrants) await writeSubtitlePermissions(database, row.Id, [], subtitleGrants);
   await database.insertBatch('Preferences', preferenceNames.map((_name, Kind) => ({
     UserId: row.Id, Kind, Value: preferences.get(Kind) ?? '', RowVersion: 0n,
   })));
@@ -467,7 +473,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
       if (name === 'BlockUnratedItems') policy[name] = this.getPreference(user, name);
       else policy[name] = this.getPreference(user, name);
     }
-    return policy;
+    return projectSubtitlePermissions(policy, user.Permissions);
   }
 
   getConfiguration(user: UserWithRelations): UserConfiguration {
@@ -752,7 +758,8 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     return this.store.serializeUserAdministration(() => this.#updatePolicy(id, request, options));
   }
 
-  async #updatePolicy(id: unknown, request: unknown, { currentToken = null, editBlockedAccess, embySubtitlePolicy, check }: PolicyUpdateOptions) {
+  async #updatePolicy(id: unknown, request: unknown, { currentToken = null, editBlockedAccess, embySubtitlePolicy,
+    copiedSubtitlePermissions, check }: PolicyUpdateOptions) {
     const policy = normalizeMembers(request, defaultPolicy());
     for (const key of ['AuthenticationProviderId', 'PasswordResetProviderId'] as const) {
       const value = policy[key];
@@ -762,17 +769,23 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
       const user = await this.loadUser(database, id);
       if (!user) throw domainError(404, 'User not found');
       check?.(user);
+      const grants = copiedSubtitlePermissions ?? subtitlePermissions(user.Permissions);
       if (embySubtitlePolicy) {
-        // Never persist an administrator's effective rights on demotion, or
-        // promote an Emby download-only request to a native upload grant.
-        // Older forms may omit the download flag. The other checkbox still
-        // describes removal and cannot overwrite a native editor grant.
+        const { download, remove } = embySubtitlePolicy;
         const existing = user.Policy.EnableSubtitleManagement;
-        const { download } = embySubtitlePolicy;
-        if (!policy.IsAdministrator && !user.Policy.IsAdministrator && (policy.EnableSubtitleManagement || download && !existing)) {
-          throw domainError(400, 'Subtitle removal requires administration. Grant subtitle editing through the native user policy.');
+        policy.EnableSubtitleManagement = existing;
+        // A privileged account echoes both effective flags even if it had
+        // neither grant before promotion. Preserve its underlying policy.
+        if (!policy.IsAdministrator && !user.Policy.IsAdministrator) {
+          if (download === undefined && remove && !grants.remove) {
+            throw domainError(400, 'An explicit download choice is required when granting subtitle removal.');
+          }
+          if (download !== undefined) {
+            policy.EnableSubtitleManagement = existing && download;
+            grants.download = download && !existing;
+          }
+          if (remove !== undefined) grants.remove = remove;
         }
-        policy.EnableSubtitleManagement = existing && (download !== false || policy.IsAdministrator);
       }
       const administrators = await database.rows('Permissions', {
         where: { Kind: permissionNames.indexOf('IsAdministrator'), Value: true }, columns: ['Id'], limit: 2
@@ -792,6 +805,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
         MaxActiveSessions: policy.MaxActiveSessions, SyncPlayAccess: enumValue(policy.SyncPlayAccess, syncPlayModes) };
       await database.update('Users', { Id: user.Id }, values, { rowVersion: user.RowVersion });
       for (const name of permissionNames) await this.setPermission(database, user, name, policy[name]);
+      await writeSubtitlePermissions(database, user.Id, user.Permissions, grants);
       if (!Array.isArray(policy.AccessSchedules)) throw domainError(400, 'AccessSchedules must be an array.');
       const accessSchedules: Array<{ UserId: string; DayOfWeek: number; StartHour: unknown; EndHour: unknown }> = [];
       for (const entry of policy.AccessSchedules) {

@@ -19,7 +19,8 @@ import type { StorageFileSystem } from '../storage/files.js';
 import type { SubtitleDestinationLibrary, SubtitleDestinationOptions } from '../playback/subtitle-storage.js';
 import type { SubtitleExtension } from '../playback/remote-subtitles.js';
 import type { QueryValues } from './binding.js';
-import type { RouteAuthentication, RouteContext, RouteParameters, RouteRegistrar } from './route-contracts.js';
+import type { RouteAuthentication, RouteContext, RouteParameters, RoutePolicyContext, RouteRegistrar } from './route-contracts.js';
+import { subtitlePermissions } from '../users/subtitle-permissions.js';
 
 const dto = 'Jellyfin.Api.Models.SubtitleDtos.UploadSubtitleDto';
 const strings = ['Language', 'Format', 'Data'];
@@ -126,7 +127,11 @@ export function registerSubtitleManagementRoutes(add: RouteRegistrar, services: 
     fileSystem: services.fileSystem, libraryMonitor, libraryMonitorHost });
   const { metadataFiles, mediaFiles } = destinations;
   const withStorageGeneration = services.storage?.withGeneration ?? (<Result>(operation: () => Result) => operation());
-  const path = '/Videos/{itemId}/Subtitles', policy = 'SubtitleManagement';
+  const path = '/Videos/{itemId}/Subtitles';
+  const delegated = ({ auth, embyClient }: RoutePolicyContext, action: 'download' | 'remove') =>
+    embyClient && auth.User && !auth.IsAdministrator && subtitlePermissions(auth.User.Permissions)[action];
+  const policy = (context: RoutePolicyContext) => delegated(context, 'download') ? 'Default' : 'SubtitleManagement';
+  const removal = (context: RoutePolicyContext) => delegated(context, 'remove') ? 'Default' : 'RequiresElevation';
   const providers = () => services.plugins?.entries('subtitle') ?? [];
   add('POST', path, context => withVisibleItem(library, context.queryInput, context.auth, async item => {
     if (!metadata) throw httpError(503, 'Subtitle storage is unavailable.');
@@ -138,7 +143,7 @@ export function registerSubtitleManagementRoutes(add: RouteRegistrar, services: 
     await (review ? review.commit(save) : save());
     queueRefresh(metadata, item, onError);
     return noContent();
-  }, { video: true }), { policy, body: true, bindBody: bindUpload, bodyParameter: 'body', bodyType: dto, bindQuery: itemId });
+  }, { video: true }), { policy: 'SubtitleManagement', body: true, bindBody: bindUpload, bodyParameter: 'body', bodyType: dto, bindQuery: itemId });
 
   async function removeStoredSubtitle(owner: SubtitleStore, item: SubtitleItem, index: number | undefined) {
     const stream = await owner.run(async db => (await db.rows('MediaStreamInfos', {
@@ -172,7 +177,7 @@ export function registerSubtitleManagementRoutes(add: RouteRegistrar, services: 
       await (review ? review.commit(remove) : remove());
       await metadata.refreshLiveItem(item, refreshOptions);
       return noContent();
-    }, context.embyClient || method === 'POST'), { policy: 'RequiresElevation', bindQuery: bindDeleteIndex });
+    }, context.embyClient || method === 'POST'), { policy: removal, bindQuery: bindDeleteIndex });
   }
 
   const remote = '/Items/{itemId}/RemoteSearch/Subtitles';

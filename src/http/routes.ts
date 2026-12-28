@@ -370,6 +370,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const updated = await users.updatePolicy(guid(context, 'userId'), body, { currentToken: context.auth.Token,
       embySubtitlePolicy: context.embyClient ? {
         download: typeof body.EnableSubtitleDownloading === 'boolean' ? body.EnableSubtitleDownloading : undefined,
+        remove: typeof body.EnableSubtitleManagement === 'boolean' ? body.EnableSubtitleManagement : undefined,
       } : undefined,
       editBlockedAccess: context.embyClient || (check !== undefined && context.request.headers['if-match']?.trim() !== '*'),
       check });

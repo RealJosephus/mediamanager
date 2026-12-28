@@ -650,9 +650,40 @@ test('Emby reports effective subtitle operations without persisting elevation or
   const rights = (policy: Policy) => [policy.EnableSubtitleDownloading, policy.EnableSubtitleManagement];
   assert.deepEqual(rights(await read()), [false, false]);
   assert.equal(await save({ ...await read(), EnableSubtitleDownloading: 'true' }), 400);
-  assert.equal(await save({ ...await read(), EnableSubtitleDownloading: true }), 400);
-  assert.equal(await save({ ...await read(), EnableSubtitleManagement: true }), 400);
   assert.equal(await save({ ...reader.Policy, EnableSubtitleManagement: true }), 400);
+  assert.equal(await save({ ...await read(), EnableSubtitleDownloading: true }), 204);
+  assert.deepEqual(rights(await read()), [true, false]);
+  const login = await request<Authentication>('/emby/Users/AuthenticateByName', {
+    method: 'POST', body: { Username: reader.Name, Pw: '' }, device: 'subtitles',
+  });
+  assert.equal(login.status, 200);
+  assert.deepEqual(rights(login.data.User.Policy), [true, false]);
+  const session = { token: login.data.AccessToken, device: 'subtitles' };
+  const me = async () => (await request<{ Policy: Policy }>('/emby/Users/Me', session)).data.Policy;
+  assert.deepEqual(rights(await me()), [true, false]);
+  assert.deepEqual(rights((await request('/Users/Me', session)).data.Policy), [undefined, false]);
+  // A missing film reaches the catalog only when the operation is allowed.
+  const missing = randomUUID().replaceAll('-', '');
+  const access = async (prefix: string) => {
+    const remote = prefix + '/Items/' + missing + '/RemoteSearch/Subtitles/';
+    const subtitle = prefix + '/Videos/' + missing + '/Subtitles';
+    const send = async (url: string, method = 'GET', body?: Record<string, unknown>) =>
+      (await request(url, { ...session, method, body })).status;
+    return [await send(remote + 'en'), await send(remote + 'missing', 'POST'),
+      await send(subtitle, 'POST', { Language: 'en', Format: 'srt', Data: 'YQ==' }),
+      await send(subtitle + '/1', 'DELETE'), await send(subtitle + '/1/Delete', 'POST')];
+  };
+  const denied = [403, 403, 403, 403, 403];
+  assert.deepEqual(await access('/emby'), [404, 404, 403, 403, 403]);
+  assert.deepEqual(await access(''), denied);
+  assert.equal((await request('/emby' + path + '/Policy', { ...session, method: 'POST',
+    body: { ...await me(), EnableSubtitleManagement: true } })).status, 403);
+  assert.equal(await save({ ...await read(), EnableSubtitleDownloading: false, EnableSubtitleManagement: true }), 204);
+  assert.deepEqual(rights(await me()), [false, true]);
+  assert.deepEqual(await access('/emby'), [403, 403, 403, 404, 404]);
+  assert.deepEqual(await access(''), denied);
+  assert.equal(await save({ ...await read(), EnableSubtitleManagement: false }), 204);
+  assert.deepEqual(await access('/emby'), denied);
   assert.deepEqual(rights(await read('')), [undefined, false]);
   assert.equal(await save({ ...reader.Policy, EnableSubtitleManagement: true }, ''), 204);
   const editor = await read();
