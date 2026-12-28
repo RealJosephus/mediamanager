@@ -74,11 +74,14 @@ test('hosted Emby Web filters, previews, downloads and deletes a caption using o
   assert.equal(preview.status(), 200);
   const text = '1\n00:00:00,000 --> 00:00:02,000\n[Harbour bell]\n';
   assert.equal(await preview.text(), text);
-  const displayed = page.locator('pre:visible').filter({ hasText: '[Harbour bell]' });
+  const alert = page.locator('.alertDialog:visible');
+  const displayed = alert.locator('pre:visible').filter({ hasText: '[Harbour bell]' });
   await displayed.waitFor();
   assert.deepEqual(await tracks(), []);
-  await page.keyboard.press('Escape');
+  // Escape can close the editor underneath the preview on the hosted client.
+  await alert.locator('.dialog-dialog-close').click();
   await displayed.waitFor({ state: 'hidden' });
+  await row.waitFor();
   progress.phase = 'download the previewed file and read its assigned stream index';
   const [saved] = await Promise.all([reply(remote + selected, 'POST'), button('download').click()]);
   assert.equal(saved.status(), 200);
@@ -106,7 +109,7 @@ test('hosted Emby Web filters, previews, downloads and deletes a caption using o
   assert.deepEqual(await tracks(), []);
   await assert.rejects(readFile(files[0]!.Path), { code: 'ENOENT' });
   assert.deepEqual(await readFile(film.Path), original);
-  await page.keyboard.press('Escape');
+  await editor.locator('.formDialogHeader button[is="emby-dialogclosebutton"]').click();
   await editor.waitFor({ state: 'hidden' });
   await settled();
   t.diagnostic(JSON.stringify({ requests, NewIndex }));

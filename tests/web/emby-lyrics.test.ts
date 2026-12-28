@@ -55,7 +55,7 @@ test('hosted Emby Web opens a scanned lyric from the audio playlist and displays
   await visible(line).waitFor();
   await visible('Evening ferry').waitFor();
   assert.equal(await page.locator('b:visible').filter({ hasText: 'lights' }).count(), 0);
-  await page.keyboard.press('Escape');
+  await page.locator('.alertDialog:visible .dialog-dialog-close').click();
   await visible(line).waitFor({ state: 'hidden' });
   await check();
 });
