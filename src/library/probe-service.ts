@@ -556,7 +556,8 @@ export class ProbeService {
     const external = item.MediaType === 'Video' ? await discoverExternalStreams(candidates, externalOptions) : null;
     if (external && loaded && this.downloadSubtitles && libraryOptions.SubtitleDownloadLanguages?.length
       && (metadataRefreshMode === 'Default' || metadataRefreshMode === 'FullRefresh')
-      && !directoryDisc && probeFileProtocol(loaded.item) && loaded.item.SupportsLocalMetadata !== false) {
+      && ordinaryVideoTypes.has(videoType) && ordinaryVideoTypes.has(loaded.item.VideoType)
+      && probeFileProtocol(loaded.item) && loaded.item.SupportsLocalMetadata !== false) {
       // FFProbeVideoInfo evaluates the edition before applying AllowEmbeddedSubtitles.
       // A shortcut without a fresh probe retains its previously stored streams.
       const internal = info?.MediaStreams ?? (await this.store.run(db => db.rows('MediaStreamInfos', { where: { ItemId: itemId } }), { signal }))
@@ -575,7 +576,7 @@ export class ProbeService {
           throw new StorageError('version-changed', 'Media changed during subtitle download.');
         }
       };
-      const downloaded = await this.downloadSubtitles(loaded.item, libraryOptions,
+      const downloaded = await this.downloadSubtitles({ ...loaded.item, VideoType: 'VideoFile' }, libraryOptions,
         [...external.Audio, ...internal, ...external.Subtitle], signal, checkVersion);
       if (downloaded) {
         // The metadata directory can have been created by the first download.
