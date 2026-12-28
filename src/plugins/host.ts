@@ -1144,7 +1144,7 @@ export class PluginHost {
           // Native lyric search enumerates an ordered chain, then resolves
           // downloads against its first member. The entire chain must belong
           // to one activation, including while its sink is still pending.
-          const { name, order = 0 } = entry.value;
+          const { name } = entry.value, order = entry.value.order ?? 0;
           const key = entry.kind + ':' + md5Guid(lowerInvariant(name));
           const claim = this.#timedTextKeys.get(key) ?? { owner: scope, name, orders: new Set<number>() };
           if (claim.owner !== scope || claim.name !== name || claim.orders.has(order)

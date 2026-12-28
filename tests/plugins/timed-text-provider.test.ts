@@ -13,7 +13,7 @@ async function provider(root: string, id: string, name: string, kinds: string[],
     const bytes = id => Buffer.from(context.id + '/' + id);
     await Promise.all(${JSON.stringify(kinds)}.map(async kind => {
       const source = {
-        name, order: 2, supportedMediaTypes: ['Movie'],
+        name, order: kind === 'subtitle' && context.id === 'next-text' ? null : 2, supportedMediaTypes: ['Movie'],
         search() {
           const entry = { id: 'release_2', Name: 'Film', providerName: name,
             metadata: null, lyrics: {format: 'lrc', bytes: bytes('line')} };
@@ -48,6 +48,7 @@ test('independent packages retain the native timed text identity until their own
   await host.setEnabled('first-text', false);
   await assert.rejects(read(), /not found/);
   await host.install(replacement);
+  assert.equal(host.entries('subtitle')[0]!.order, null);
   assert.equal((await search())[0]!.Id, original!.Id);
   assert.equal(await read(), 'next-text/release_2');
 });
