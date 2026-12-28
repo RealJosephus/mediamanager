@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import type { Locator, Page } from 'playwright';
+import type { Locator, Page, Response } from 'playwright';
 import { administrator } from './fixtures/dashboard/administrator.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
@@ -131,11 +131,22 @@ test('Jellyfin Web restores a viewer’s reordered home, exclusions and movie la
   assert.deepEqual(ids(await read(latest(id))), []);
   assert.deepEqual(ids(await read(latest(id, movies.Id))), [movie]);
 
-  const next = await signIn(name, password, id);
+  const reads: Response[] = [];
+  const next = await signIn(name, password, id, false, tab => tab.on('response', response => {
+    const url = new URL(response.url());
+    if (url.origin === fixture.origin && response.request().method() === 'GET'
+      && /\/DisplayPreferences\/usersettings$/iu.test(url.pathname)) reads.push(response);
+  }));
   assert.notEqual(next.deviceId, deviceId);
   assert.deepEqual(ids((await next.views!.json()).Items), ids(visible));
   const buttons = next.page.locator('#indexPage .homeLibraryButton');
   await buttons.first().waitFor({ state: 'visible' });
+  assert.ok(reads.length);
+  for (const response of reads) {
+    const { CustomPrefs } = await response.json();
+    assert.equal(CustomPrefs['landing-' + movies.Id], 'favorites');
+    assert.equal(CustomPrefs.homesection0, 'librarybuttons');
+  }
   assert.deepEqual(await buttons.locator('.homeLibraryText').allTextContents(), visible.map(view => view.Name));
   assert.equal(await next.page.locator('#indexPage .card[data-id="' + movie + '"]').count(), 0);
   const movieLibrary = buttons.filter({ hasText: movies.Name });
@@ -160,10 +171,16 @@ test('Jellyfin Web restores a viewer’s reordered home, exclusions and movie la
     }),
     movieLibrary.click(),
   ]);
-  assert.equal(query(new URL(favorites.url())).get('isfavorite')?.toLowerCase(), 'true', JSON.stringify(observed));
+  const selected = next.page.locator('#moviesPage .pageTabContent.is-active');
+  await selected.waitFor({ state: 'visible' });
+  const params = query(new URL(favorites.url()));
+  const context = JSON.stringify({ observed, tab: await selected.getAttribute('id'),
+    keys: [...params.keys()], filter: params.get('filters') });
+  assert.equal(await selected.getAttribute('id'), 'favoritesTab', context);
+  assert.equal(params.get('isfavorite')?.toLowerCase(), 'true', context);
   assert.equal(favorites.status(), 200);
   assert.deepEqual(ids((await favorites.json()).Items), [movie]);
-  await next.page.locator('.page:not(.hide) .card[data-id="' + movie + '"]:visible').first().waitFor();
+  await selected.locator('.card[data-id="' + movie + '"]:visible').first().waitFor();
   const restored = await open(next.page);
   assert.deepEqual(await order(restored), ids(target));
   for (const input of boxes(restored)) assert.equal(await input.isChecked(), false);

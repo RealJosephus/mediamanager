@@ -206,8 +206,10 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     await page.locator('.addServerForm button[type="submit"]').click();
     return page;
   }
-  async function signIn(username: string, password: string, id: string, isAdministrator = false) {
+  async function signIn(username: string, password: string, id: string, isAdministrator = false,
+    observe?: (page: Page) => void) {
     const page = await openLogin(id);
+    observe?.(page);
     // The initial template shows Manual before the public-user request
     // settles. An empty result hides that button and opens the form itself.
     const loginPage = page.locator('#loginPage:visible');
