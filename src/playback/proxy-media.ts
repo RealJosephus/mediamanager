@@ -4,15 +4,24 @@ import type { StreamDeliverySelection } from './stream-delivery.js';
 
 const clusterId = [0x1f, 0x43, 0xb6, 0x75];
 
-/** Hold a fixed prefix so small responses and split headers can fail over
- * before the first write. Large frames pass through without being copied. */
-export async function* proxyMedia(response: Response, window: StreamDeliverySelection['window'], signal: AbortSignal) {
-  if (!response.body) throw httpError(502, 'The stream proxy returned no media.');
+/** Check metadata eagerly. HEAD never enters the body iterator, but must
+ * still fall back before forwarding an impossible encoded length. */
+export function proxyMedia(response: Response, window: StreamDeliverySelection['window'], signal: AbortSignal) {
+  const declared = response.headers.get('Content-Length');
   const verifier = window && MatroskaClusterStripper.verifyWindow({
     keepTracks: window.tracks, windowLength: window.end - window.start + 1, preserveOffsets: window.layout === 'sparse',
+    ...(declared !== null && { encodedLength: /^\d+$/u.test(declared) ? Number(declared) : NaN }),
   });
+  return readProxyMedia(response, verifier, signal);
+}
+
+/** Hold a fixed prefix so small responses and split headers can fail over
+ * before the first write. Large frames pass through without being copied. */
+async function* readProxyMedia(response: Response, verifier: ReturnType<typeof MatroskaClusterStripper.verifyWindow> | undefined,
+  signal: AbortSignal) {
+  if (!response.body) throw httpError(502, 'The stream proxy returned no media.');
   const reader = mediaResponseBody(response.body, signal).getReader();
-  const prefix = window ? new Uint8Array(256) : undefined;
+  const prefix = verifier ? new Uint8Array(256) : undefined;
   let size = 0, started = false;
   try {
     for (;;) {

@@ -237,6 +237,23 @@ test('a late unselected proxy block aborts the relay after a valid frame without
   assert.equal(cancelled, true);
 });
 
+test('a late sparse offset overflow releases the proxy immediately without forwarding the excess record', async t => {
+  const header = Buffer.from([0x1f, 0x43, 0xb6, 0x75, 0xff, 0xe7, 0x81, 0]);
+  const gap = Buffer.from([0xec, 0x84, 0, 0, 0, 2]);
+  const first = Buffer.concat([header, Buffer.alloc(16384 * gap.length, gap)]);
+  let reads = 0, cancelled = 0;
+  const source = new ReadableStream<Uint8Array>({
+    pull(controller) { controller.enqueue(++reads === 1 ? first : gap); },
+    cancel() { cancelled++; },
+  }, { highWaterMark: 0 });
+  const start = 123, end = start + header.length + 16385 * 2 - 1;
+  const stream = proxyMedia(new Response(source), { start, end, layout: 'sparse', tracks: [1] }, t.signal);
+  assert.deepEqual((await stream.next()).value, first);
+  await assert.rejects(stream.next(), /sparse gap budget/);
+  assert.equal(reads, 2);
+  assert.equal(cancelled, 1);
+});
+
 test('server relays release stalled, malformed and abandoned bodies without expiring paused consumers', { timeout: 5000 }, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const phase of ['cancel', 'malformed', 'stalled', 'return']) {
@@ -516,6 +533,13 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       const result = await handleProxy(new Request(`http://${req.headers.host}${req.url}`, { method: req.method, headers }),
         { PROXY_SIGNING_SECRET: signingSecret, ALLOW_PRIVATE_UPSTREAM: true });
       const forwarded = Object.fromEntries(result.headers);
+      if (windowFault === 'empty' || windowFault === 'oversized' || windowFault === 'framed') {
+        await result.body?.cancel();
+        const body = windowFault === 'framed' ? stripped : Buffer.alloc(windowFault === 'empty' ? 0 : 1024);
+        res.writeHead(result.status, { ...forwarded, 'content-length': String(body.length) });
+        res.end(req.method === 'HEAD' ? undefined : body);
+        return;
+      }
       if (windowFault.startsWith('x-stream-')) forwarded[windowFault] = '1';
       if (windowFault === 'ambiguous') forwarded['x-stream-source-etag'] = '"fixture", "other"';
       if (windowFault === 'date') forwarded['x-stream-source-last-modified'] = modified + ', ' + modified;
@@ -602,6 +626,16 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   assert.equal(recovered.headers.get('x-stream-strip-mode'), 'server');
   assert.deepEqual(Buffer.from(await recovered.arrayBuffer()), stripped);
   returnRawWindow = false;
+  for (windowFault of ['empty', 'oversized', 'framed']) {
+    for (const method of ['GET', 'HEAD']) {
+      const result = await fetch(app + '/media/remote/movie.mkv?' + window, { method });
+      assert.equal(result.status, 200);
+      assert.equal(result.headers.get('x-stream-strip-mode'), windowFault === 'framed' ? 'proxy-via-server' : 'server');
+      if (windowFault === 'framed') assert.equal(result.headers.get('content-length'), String(stripped.length));
+      else assert.notEqual(result.headers.get('content-length'), windowFault === 'empty' ? '0' : '1024');
+      assert.deepEqual(Buffer.from(await result.arrayBuffer()), method === 'HEAD' ? Buffer.alloc(0) : stripped);
+    }
+  }
   for (windowFault of ['body', 'truncated', 'track', 'timestamp', 'lace', 'x-stream-retained-bytes', 'x-stream-stripped-tracks', 'x-stream-stripped-bytes', 'ambiguous', 'date']) {
     const result = await fetch(app + '/media/remote/movie.mkv?' + window);
     assert.equal(result.headers.get('x-stream-strip-mode'), 'server', windowFault);
