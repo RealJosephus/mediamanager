@@ -188,7 +188,7 @@ function nativeCount(db: DatabaseSync, sql: string): number {
   if (typeof count !== 'number') throw new TypeError('Expected a native SQLite count');
   return count;
 }
-export async function inspectEmby(root: string) {
+export async function inspectEmby(root: string, includeAccounts = false) {
   root = await directory(root);
   await assertInput(root, 'emby');
   const db = connect(root, 'emby', true);
@@ -205,8 +205,20 @@ export async function inspectEmby(root: string) {
     const catalog = embyCatalog(db, id, (status, _kind, item, field, reason) => {
       if (isMarkerField(field) || field.startsWith('Chapters3.')) markerIssues.push({ status, item, field, reason });
     }, undefined, store);
+    const accounts: { id: string; name: string }[] = [];
+    if (includeAccounts) {
+      // Reuse the identities chosen by the exchange, including the stable
+      // fallback for older accounts without a native GUID. Never return the
+      // serialized account, policy or any authentication material.
+      for (const [userId] of catalog.users) {
+        const name = catalog.rows.get('user/' + userId)?.Username;
+        if (typeof name !== 'string' || !name) throw new Error('Emby account name is missing');
+        accounts.push({ id: userId, name });
+      }
+    }
     return {
       identity: id,
+      ...includeAccounts && { embyAccounts: accounts },
       counts,
       mappedRecords: catalog.rows.size,
       chapterMarkers: {

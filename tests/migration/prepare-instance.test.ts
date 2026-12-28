@@ -20,14 +20,30 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
 }, async t => {
   const fixture = await exchangeFixture(t);
   const users = fixture.emby.prepare('INSERT INTO accounts.LocalUsersv2 VALUES(?,?,?)');
-  users.run(1, toBlob(exchangeId(1)), JSON.stringify({ Name: 'Viewer' }));
+  users.run(1, toBlob(exchangeId(1)), JSON.stringify({ Name: 'Viewer', Password: 'never print credentials' }));
   users.run(2, toBlob(exchangeId(2)), JSON.stringify({ Name: 'Alice' }));
   const source = await stoppedEmby(fixture), instance = path.join(fixture.directory, 'Imported');
   const schema = 'emby_setup_' + randomUUID().replaceAll('-', '').slice(0, 20), password = randomUUID();
   const args = ['--postgres-url-env', 'MEDIAMANAGER_TEST_POSTGRES', '--schema', schema];
+  const inspect = ['--source', source];
+  assert.equal(Object.hasOwn(await runEmby('inspect', inspect), 'embyAccounts'), false);
+  const accounts = [{ id: exchangeId(1), name: 'Viewer' }, { id: exchangeId(2), name: 'Alice' }];
+  const inventory = await runEmby('inspect', [...inspect, '--accounts', 'list']);
+  assert.deepEqual(inventory.embyAccounts, accounts);
+  assert.doesNotMatch(JSON.stringify(inventory), /never print credentials/);
+  await assert.rejects(runEmby('inspect', [...inspect, '--compare-instance', instance, ...args]), /requires --accounts list/);
   await runEmby('import', ['--source', source, '--output', instance, ...args,
     '--admin-user', 'Alice', '--admin-password-env', 'MM_NEW_PASSWORD'], { ...process.env, MM_NEW_PASSWORD: password });
   t.after(async () => dropPostgresTestDatabase(await PostgresDatabase.open({ connectionString: postgresTestConnectionString, schema })));
+  const compare = (root: string) => runEmby('inspect', [...inspect, '--accounts', 'list', '--compare-instance', root, ...args]);
+  const other = path.join(fixture.directory, 'different-instance');
+  await mkdir(path.join(other, 'data/data'), { recursive: true });
+  await writeFile(path.join(other, 'data/data/device.txt'), randomUUID().replaceAll('-', ''));
+  await assert.rejects(compare(other), /different MediaManager instance/);
+  const pairs = await compare(instance);
+  assert.deepEqual(pairs.managerAccounts, accounts);
+  assert.deepEqual(pairs.embyAccounts, accounts);
+  assert.ok(!JSON.stringify(pairs).includes(password));
   const network = path.join(instance, 'config/network.xml'), xml = await readFile(network, 'utf8');
   assert.match(xml, /<EnableRemoteAccess>false<\/EnableRemoteAccess>/);
   await writeFile(network, xml.replace('8096', '0').replace('</NetworkConfiguration>',

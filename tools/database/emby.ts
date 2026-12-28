@@ -7,6 +7,8 @@ import { exchange, inspectEmby } from '../../src/migration/emby/exchange.js';
 import { exists, fileHash, stateDirectory } from '../../src/migration/emby/files.js';
 import { companionFiles } from '../../src/migration/intro-skipper.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
+import { readServerIdentity } from '../../src/core/server-identity.js';
+import { nativeGuid } from '../../src/users/native.js';
 import { embyLibraryMounts, savedMounts } from '../../src/migration/emby/mounts.js';
 import { readIdentityOverrides } from '../../src/migration/emby/identity-map.js';
 import { assetRoots } from '../../src/migration/emby/assets.js';
@@ -25,23 +27,49 @@ import {
 } from './cli-common.ts';
 
 const usage = [
-  'emby:inspect -- --source <stopped-Emby-programdata>',
+  'emby:inspect -- --source <stopped-Emby-programdata> [--accounts list [--compare-instance <MediaManager-instance> --schema <pg-schema> --postgres-url-env <variable>]]',
+  'Use --accounts list only in a private terminal. It prints names and exchange GUIDs. Review both lists before writing a users map.',
   'emby:import -- --source <stopped-Emby-programdata> --output <new-MediaManager-instance> --schema <new-pg-schema> --postgres-url-env <variable> [--template <stopped-Jellyfin-instance>] [--mount-contract <json>] [--credits-end preserve|runtime] [--admin-user <Emby-name> --admin-password-env <variable>]',
   'emby:export -- --source <MediaManager-instance> --output <new-Emby-programdata> --schema <pg-schema> --postgres-url-env <variable> [--template <stopped-Emby-programdata>]',
   'Both directions accept --identity-map <users/items GUID JSON>, --asset-roots <JSON array of {id,identityRoot,directory}>, --metadata-root <physical source metadata directory> and --template-metadata-root <physical template metadata directory>.',
   'Importing accounts into an empty target requires --admin-user and --admin-password-env. The administrator name must uniquely match an Emby account, ignoring case.',
 ].join('\n');
 type ExchangeHooks = Pick<Parameters<typeof exchange>[0], 'afterDatabaseCommit'>;
-export function runEmby(command: 'inspect', argv: readonly string[], environment?: NodeJS.ProcessEnv, hooks?: ExchangeHooks): ReturnType<typeof inspectEmby>;
+type Inspection = Awaited<ReturnType<typeof inspectEmby>> & { managerAccounts?: { id: string; name: string }[] };
+
+async function inspectAccounts(argv: readonly string[], environment: NodeJS.ProcessEnv): Promise<Inspection> {
+  const args = parseNamedOptions(argv, { required: ['--source'],
+    optional: ['--accounts', '--compare-instance', '--schema', '--postgres-url-env'] });
+  if (args['--accounts'] && args['--accounts'] !== 'list') throw new Error('--accounts expects list');
+  const root = args['--compare-instance'];
+  if (!root) {
+    if (args['--schema'] || args['--postgres-url-env']) throw new Error('Database options require --compare-instance');
+    return inspectEmby(args['--source'], args['--accounts'] === 'list');
+  }
+  if (args['--accounts'] !== 'list') throw new Error('--compare-instance requires --accounts list');
+  const schema = readExplicitPostgresSchema(args), connectionString = readExplicitPostgresUrl(args, environment);
+  const serverId = await readServerIdentity(path.join(root, 'data', 'data'));
+  const db = await PostgresDatabase.open({ connectionString, schema, deferRuntimeSchemaInitialization: true });
+  let managerAccounts;
+  try {
+    const binding = await db.readInstanceBinding();
+    if (binding?.serverId !== serverId) throw new Error('PostgreSQL is bound to a different MediaManager instance');
+    const users = await db.rows('Users', { columns: ['Id', 'Username'], orderBy: [{ column: 'Id' }] });
+    managerAccounts = users.map(user => {
+      if (!('Id' in user && 'Username' in user && typeof user.Username === 'string')) throw new Error('Invalid MediaManager account');
+      return { id: nativeGuid(user.Id), name: user.Username };
+    });
+  } finally { await db.close(); }
+  return { ...await inspectEmby(args['--source'], true), managerAccounts };
+}
+
+export function runEmby(command: 'inspect', argv: readonly string[], environment?: NodeJS.ProcessEnv, hooks?: ExchangeHooks): Promise<Inspection>;
 export function runEmby(command: 'import' | 'export', argv: readonly string[], environment?: NodeJS.ProcessEnv, hooks?: ExchangeHooks): ReturnType<typeof exchange>;
 export function runEmby(command: string | undefined, argv: readonly string[], environment?: NodeJS.ProcessEnv, hooks?: ExchangeHooks):
-  Promise<Awaited<ReturnType<typeof inspectEmby>> | Awaited<ReturnType<typeof exchange>>>;
+  Promise<Inspection | Awaited<ReturnType<typeof exchange>>>;
 export async function runEmby(command: string | undefined, argv: readonly string[], environment = process.env,
   { afterDatabaseCommit }: ExchangeHooks = {}) {
-  if (command === 'inspect') {
-    const args = parseNamedOptions(argv, { required: ['--source'] });
-    return inspectEmby(args['--source']);
-  }
+  if (command === 'inspect') return inspectAccounts(argv, environment);
   if (command !== 'import' && command !== 'export') throw new Error(usage);
   const args = parseNamedOptions(argv, {
     required: ['--source', '--output', '--schema'],
