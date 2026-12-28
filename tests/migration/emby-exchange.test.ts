@@ -272,6 +272,19 @@ test('new accounts carry explicit Emby subtitle grants without acquiring native 
   assert.ok(xml.includes(remove) && xml.includes('<EnableSubtitleDownloading>false</EnableSubtitleDownloading>'));
 });
 
+test('an empty Emby server still needs an owner and a stopped template retains its startup settings', async t => {
+  const fixture = await exchangeFixture(t), source = await stoppedEmby(fixture);
+  const template = path.join(fixture.directory, 'template'), output = path.join(fixture.directory, 'copy');
+  await exchange({ direction: 'import', source, output: template });
+  const settings = 'config/system.xml';
+  const fresh = await readFile(path.join(template, settings), 'utf8');
+  assert.match(fresh, /<IsStartupWizardCompleted>false<\/IsStartupWizardCompleted>/);
+  const customized = fresh.replace('MediaManager', 'Trusted template');
+  await writeFile(path.join(template, settings), customized);
+  await exchange({ direction: 'import', source, template, output });
+  assert.equal(await readFile(path.join(output, settings), 'utf8'), customized);
+});
+
 test('first import selects one administrator by normalized login and publishes no instance for invalid choices', async t => {
   const fixture = await exchangeFixture(t);
   const put = fixture.emby.prepare('INSERT INTO accounts.LocalUsersv2 VALUES(?,?,?)');

@@ -3,7 +3,7 @@ import { channel } from 'node:diagnostics_channel';
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
-import { createInstanceSeed } from '../instance-seed.js';
+import { createInstanceSeed, writeInitialSettings } from '../instance-seed.js';
 import { nativeGuid } from '../../users/native.js';
 import { parsePasswordHash, verifyPasswordHash } from '../../core/password.js';
 import { failureProperty } from '../../core/operation-failure.js';
@@ -523,6 +523,13 @@ export async function exchange({
             throw new AggregateError([error, rollbackError], message === undefined ? undefined : String(message), { cause: error });
           }
           throw error;
+        }
+        if (!seed && targetType === 'jellyfin') {
+          // A completed account import must never offer anonymous first-run
+          // setup over the newly provisioned administrator. A catalog with
+          // no accounts still needs the ordinary first-run workflow.
+          if (sourceView.users.size && !createdAdminId) throw new Error('The imported administrator was not created.');
+          await writeInitialSettings(target, 8096, !!createdAdminId);
         }
         phase.publish('target-committed');
         stats.sourceRecords = sourceView.rows.size;

@@ -6,11 +6,51 @@ import path from 'node:path';
 import test from 'node:test';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { startProductionInstance } from '../../src/main.js';
+import { toBlob } from '../../src/migration/emby/format.js';
+import { runEmby } from '../../tools/database/emby.ts';
 import { exportJellyfinSqlite } from '../../tools/database/export-jellyfin.ts';
 import { prepareInstance } from '../../tools/database/prepare-instance.ts';
 import { dropPostgresTestDatabase, postgresTestConnectionString } from '../database/postgres-fixture.ts';
+import { exchangeFixture, exchangeId, stoppedEmby } from './emby-exchange-fixture.ts';
 
 export const requiredValidationServices = ['postgres'];
+
+test('a stopped Emby import starts with its selected owner and refuses anonymous setup', {
+  skip: !postgresTestConnectionString, timeout: 120000,
+}, async t => {
+  const fixture = await exchangeFixture(t);
+  const users = fixture.emby.prepare('INSERT INTO accounts.LocalUsersv2 VALUES(?,?,?)');
+  users.run(1, toBlob(exchangeId(1)), JSON.stringify({ Name: 'Viewer' }));
+  users.run(2, toBlob(exchangeId(2)), JSON.stringify({ Name: 'Alice' }));
+  const source = await stoppedEmby(fixture), instance = path.join(fixture.directory, 'Imported');
+  const schema = 'emby_setup_' + randomUUID().replaceAll('-', '').slice(0, 20), password = randomUUID();
+  const args = ['--postgres-url-env', 'MEDIAMANAGER_TEST_POSTGRES', '--schema', schema];
+  await runEmby('import', ['--source', source, '--output', instance, ...args,
+    '--admin-user', 'Alice', '--admin-password-env', 'MM_NEW_PASSWORD'], { ...process.env, MM_NEW_PASSWORD: password });
+  t.after(async () => dropPostgresTestDatabase(await PostgresDatabase.open({ connectionString: postgresTestConnectionString, schema })));
+  const network = path.join(instance, 'config/network.xml'), xml = await readFile(network, 'utf8');
+  assert.match(xml, /<EnableRemoteAccess>false<\/EnableRemoteAccess>/);
+  await writeFile(network, xml.replace('8096', '0').replace('</NetworkConfiguration>',
+    '<LocalNetworkAddresses><string>127.0.0.1</string></LocalNetworkAddresses><AutoDiscovery>false</AutoDiscovery></NetworkConfiguration>'));
+  const runtime = await startProductionInstance({ environment: { ...process.env, MEDIAMANAGER_INSTANCE: instance,
+    MEDIAMANAGER_POSTGRES: postgresTestConnectionString, MEDIAMANAGER_POSTGRES_SCHEMA: schema } });
+  try {
+    const base = 'http://127.0.0.1:' + runtime.networkHost.listeners.find(listener => listener.scheme === 'http')!.port;
+    const info = await (await fetch(base + '/System/Info/Public')).json();
+    assert.equal(info.StartupWizardCompleted, true);
+    for (const route of ['/Startup/User', '/Startup/Configuration']) assert.equal((await fetch(base + route)).status, 401);
+    const login = await fetch(base + '/Users/AuthenticateByName', { method: 'POST', signal: t.signal,
+      headers: { 'Content-Type': 'application/json', Authorization: 'MediaBrowser Client="Setup", Device="Isolated", DeviceId="emby", Version="1"' },
+      body: JSON.stringify({ Username: 'Alice', Pw: password }) });
+    assert.equal(login.status, 200);
+    const { User } = await login.json();
+    assert.equal(User.Name, 'Alice');
+    assert.equal(User.Policy.IsAdministrator, true);
+  } finally { await runtime.close(); }
+  const returned = path.join(fixture.directory, 'Returned');
+  await runEmby('export', ['--source', instance, '--output', returned, ...args]);
+  assert.equal((await runEmby('inspect', ['--source', returned])).counts.users, 2);
+});
 
 test('preparation rejects ambiguous plans before creating a directory or opening PostgreSQL', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'instance-input-'));

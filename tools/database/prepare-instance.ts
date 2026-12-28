@@ -5,7 +5,7 @@ import path from 'node:path';
 import { isCliEntry } from '../cli-entry.ts';
 import { inspectInstanceConfiguration } from '../../src/configuration.js';
 import { withCleanup } from '../../src/core/operation-failure.js';
-import { createInstanceSeed } from '../../src/migration/instance-seed.js';
+import { createInstanceSeed, writeInitialSettings } from '../../src/migration/instance-seed.js';
 import { discoverInstanceState } from '../../src/migration/instance-state.js';
 import { verifyProductionDatabaseContract } from '../../src/production-target.js';
 import { cliError, databaseCliExitCodes, parseNamedOptions, readExplicitPostgresSchema,
@@ -34,14 +34,7 @@ async function seed(root: string, port: string) {
   // database creation fails, preserve the offline copy for inspection.
   await mkdir(root, { mode: 0o700 });
   await createInstanceSeed(root, randomUUID().replaceAll('-', ''));
-  for (const name of ['data/metadata', 'cache', 'log']) await mkdir(path.join(root, name), { mode: 0o700 });
-  const file = (name: string, xml: string) => writeFile(path.join(root, 'config', name),
-    '<?xml version="1.0" encoding="utf-8"?>\n' + xml + '\n', { flag: 'wx', mode: 0o600 });
-  await file('system.xml', '<ServerConfiguration><IsStartupWizardCompleted>false</IsStartupWizardCompleted>'
-    + '<ServerName>MediaManager</ServerName><UICulture>en-US</UICulture><MetadataCountryCode>US</MetadataCountryCode>'
-    + '<PreferredMetadataLanguage>en</PreferredMetadataLanguage><ContentTypes/></ServerConfiguration>');
-  await file('network.xml', '<NetworkConfiguration><EnableRemoteAccess>false</EnableRemoteAccess>'
-    + '<InternalHttpPort>' + port + '</InternalHttpPort><PublicPort>' + port + '</PublicPort></NetworkConfiguration>');
+  await writeInitialSettings(root, Number(port), false);
 }
 
 export async function prepareInstance(argv: readonly string[], environment = process.env) {
