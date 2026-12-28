@@ -928,14 +928,19 @@ test('repository rating limits apply to all manual link owners and ignore shortc
     })),
     item(id(7), 'Movies.Movie', { InheritedParentalRatingValue: 12, InheritedParentalRatingSubValue: 2 }),
     item(id(8), 'Movies.Movie', { InheritedParentalRatingValue: 12, InheritedParentalRatingSubValue: 1 }),
+    item(id(9), 'Movies.Movie', { InheritedParentalRatingValue: 13 }),
   ]);
   const link = (parent: number, child: number, ChildType = 0, SortOrder = 0) =>
     ({ ParentId: id(parent), ChildId: id(child), ChildType, SortOrder });
   await postgres.insertBatch('LinkedChildren', [
     link(1, 7), link(2, 7), link(2, 8, 0, 1), link(3, 7, 1), link(3, 7, 3, 1),
-    link(4, 99), link(5, 8), link(6, 7), link(6, 8, 1, 1),
+    link(4, 9), link(5, 8), link(6, 7), link(6, 8, 1, 1),
   ]);
   const query = { ids, sortby: ['SortName'] };
+  const unrestricted = await queryPostgresItemPage(postgres, query);
+  assert.deepEqual(unrestricted.rows.map(row => row.Id), ids);
+  const higherSubScore = await queryPostgresItemPage(postgres, query, { visibility: { maxRating: 12, maxSubRating: 2 } });
+  assert.deepEqual(higherSubScore.rows.map(row => row.Id), [id(0), id(1), id(2), id(3), id(6)]);
   for (const [filters, options] of [
     [{ maxparentalrating: { score: 12, subScore: 1 } }, {}],
     [{}, { visibility: { maxRating: 12, maxSubRating: 1 } }],
