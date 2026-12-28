@@ -389,6 +389,22 @@ test('a whole CI-native instance completes real library verification and preserv
     assert.deepEqual(await orderedExchangeSnapshot(database), report.snapshots.nativeInitial);
     await startNode(database, 'node-mutations');
     assert.deepEqual(await observeEnvironment('node-directory-controls'), nativeEnvironment);
+    // A delegate may use the Emby subtitle editor without receiving
+    // Jellyfin's upload grant, including when a native host takes over.
+    const delegate = await request('/Users/New', { method: 'POST', body: { Name: 'Subtitle delegate' } });
+    assert.equal(delegate.status, 200);
+    const account = '/Users/' + delegate.value.Id;
+    const subtitleGrants = async () => {
+      const { value, status } = await request('/emby' + account);
+      assert.equal(status, 200);
+      return [value.Policy.EnableSubtitleDownloading, value.Policy.EnableSubtitleManagement];
+    };
+    assert.deepEqual(await subtitleGrants(), [false, false]);
+    assert.equal((await request('/emby' + account + '/Policy', { method: 'POST', body: {
+      ...delegate.value.Policy, EnableSubtitleDownloading: true, EnableSubtitleManagement: true,
+    } })).status, 204);
+    assert.deepEqual(await subtitleGrants(), [true, true]);
+    assert.equal((await request(account)).value.Policy.EnableSubtitleManagement, false);
     await edit('retained', { Overview: 'Node complete-instance edit & 保留', ProviderIds: { CompleteOpaque: 'opaque-00000000000000000000000000000001' },
       Tags: ['Complete instance', '保留'] });
     assert.equal((await request('/UserFavoriteItems/' + idKey(knownIds.retained), { method: 'POST' })).status, 200);
@@ -488,6 +504,13 @@ test('a whole CI-native instance completes real library verification and preserv
     await rename(originalInstance, path.join(root, 'retained-node-instance'));
     instanceRoot = restoredRoot;
     await startNative('native-restored-package');
+    const nativeDelegate = await request(account);
+    assert.equal(nativeDelegate.status, 200);
+    assert.equal(nativeDelegate.value.Policy.EnableSubtitleManagement, false);
+    assert.equal(nativeDelegate.value.Policy.EnableSubtitleDownloading, undefined);
+    assert.equal((await request(account + '/Policy', { method: 'POST', body: {
+      ...nativeDelegate.value.Policy, EnableContentDownloading: false,
+    } })).status, 204);
     report.nativeRestoredRetained = await detail('retained');
     assert.deepEqual(projectItemBody(report.nativeRestoredRetained), projectItemBody(report.nodeRetained));
     assert.equal((await detail('played')).UserData.Played, true);
@@ -514,6 +537,10 @@ test('a whole CI-native instance completes real library verification and preserv
     fresh = await PostgresDatabase.open({ connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES, schema });
     assert.deepEqual(await orderedExchangeSnapshot(fresh), report.snapshots.nativeContinued);
     await startNode(fresh, 'fresh-node-consumer');
+    assert.deepEqual(await subtitleGrants(), [true, true]);
+    const continuedDelegate = await request(account);
+    assert.equal(continuedDelegate.value.Policy.EnableSubtitleManagement, false);
+    assert.equal(continuedDelegate.value.Policy.EnableContentDownloading, false);
     await verify(fresh, 'fresh-node-complete');
     report.freshRetained = await detail('retained');
     assert.equal(report.freshRetained.Overview, 'Native continued whole instance & 保留');
