@@ -24,6 +24,7 @@ interface CaptureProgress {
   wizardModules?: { source: string; resources: string[] };
   editorModules?: { source: string; resources: string[] };
   pluginModules?: { source: string; resources: string[] };
+  subtitleModules?: { source: string; resources: string[] };
   externalResources?: (HostedFile & { resolvedUrl: string })[];
   finished?: string;
 }
@@ -229,6 +230,25 @@ export async function captureHostedEmbyWeb(environment: NodeJS.ProcessEnv, reque
       const resources = ['legacy/dashboard.js', 'legacy/dashboard.css'].filter(resource => code.includes(resource));
       for (const resource of resources) await capture(resource);
       receipt.pluginModules = { source: viewManager, resources };
+    }
+
+    // ASS rendering is loaded on demand, outside the offline catalog. Trace
+    // the dependencies used by the Chromium WebAssembly worker from the
+    // actual player scripts. Never inject our own renderer into the client.
+    const videoPlayer = 'modules/htmlvideoplayer/plugin.js';
+    if (files.has(videoPlayer)) {
+      const code = await readFile(hostedEmbyMember(runtime, videoPlayer), 'utf8');
+      const root = 'bower_components/javascriptsubtitlesoctopus/dist/';
+      const renderer = root + 'subtitles-octopus.js', worker = root + 'subtitles-octopus-worker.js';
+      if (code.includes(renderer) && code.includes(worker)) {
+        const resources = [renderer, worker];
+        const library = (await capture(renderer)).toString('utf8');
+        const executor = (await capture(worker)).toString('utf8');
+        if (library.includes('default.woff2')) resources.push(root + 'default.woff2');
+        if (executor.includes('subtitles-octopus-worker.wasm')) resources.push(root + 'subtitles-octopus-worker.wasm');
+        for (const relative of resources.slice(2)) await capture(relative);
+        receipt.subtitleModules = { source: videoPlayer, resources };
+      }
     }
 
     // Freeze the Cast scripts used by the fixed Chromium browser. The real

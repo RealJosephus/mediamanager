@@ -57,12 +57,20 @@ test('hosted Emby binds the dashboard editor omitted by the worker to its same-r
   const { environment, receipt } = await fixture(t);
   const assets = publication('27.1.0');
   const source = 'transcoding/codeceditor.js', module = 'modules/genericedit/genericedit.js';
-  const view = 'modules/viewmanager/viewmanager.js';
+  const view = 'modules/viewmanager/viewmanager.js', player = 'modules/htmlvideoplayer/plugin.js';
+  const root = 'bower_components/javascriptsubtitlesoctopus/dist/';
+  const subtitles = ['subtitles-octopus.js', 'subtitles-octopus-worker.js', 'default.woff2',
+    'subtitles-octopus-worker.wasm'].map(file => root + file);
   const entries = [[source, 'define(["./../' + module + '"])'], ['modules/common/arrayhelper.js', 'define([])'],
+    [player, 'Emby.importModule("./' + subtitles[0] + '");const workerUrl = "/' + subtitles[1] + '"'],
     [view, 'Emby.importModule("./legacy/dashboard.js");require(["css!legacy/dashboard.css"])']];
   const catalog = entries.map(([name, body]) => [name, createHash('md5').update(body).digest('hex')]);
   assets.set('serviceworker.js', 'const precacheConfig = ' + JSON.stringify(catalog) + ';');
   for (const [name, body] of entries) assets.set(name, body);
+  assets.set(subtitles[0], 'self.fallbackFont = "default.woff2"');
+  assets.set(subtitles[1], 'const wasm = "subtitles-octopus-worker.wasm"');
+  assets.set(subtitles[2], 'font');
+  assets.set(subtitles[3], 'wasm');
   assets.set(module, 'define(["./../common/arrayhelper.js","https://example.invalid/unrelated.js"]);' +
     'require(["css!legacy/dashboard.css","css!modules/genericedit/genericedit.css"]);');
   assets.set('legacy/dashboard.css', '.dashboard{}');
@@ -74,6 +82,9 @@ test('hosted Emby binds the dashboard editor omitted by the worker to its same-r
   const resources = [module, 'modules/common/arrayhelper.js', 'legacy/dashboard.css', 'modules/genericedit/genericedit.css'];
   assert.deepEqual(supplied.receipt.editorModules, { source, resources });
   assert.deepEqual(supplied.receipt.pluginModules, { source: view, resources: ['legacy/dashboard.js', 'legacy/dashboard.css'] });
+  assert.deepEqual(supplied.receipt.subtitleModules, { source: player, resources: subtitles });
+  await writeFile(receipt, JSON.stringify({ ...supplied.receipt, subtitleModules: { source: player, resources: ['absent.wasm'] } }));
+  await assert.rejects(embyWebInputs(environment), /subtitle dependencies are incomplete/u);
   for (const dependency of resources) {
     assert.equal(requests.filter(url => url === 'https://app.emby.media/' + dependency).length, 1);
   }

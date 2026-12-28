@@ -41,6 +41,7 @@ interface WebPreparation {
 }
 interface WebMedia {
   name: string; libraryName: string; filename?: string; files: Partial<Record<string, { bytes: number; sha256: string }>>;
+  font?: { bytes: number; sha256: string };
   preparation?: Awaited<ReturnType<typeof prepareMovieMedia>>;
   item?: { Id: string; Name: string; Path: string; ImageTags?: { Primary?: string }; MediaStreams?: Array<{ Type: string; Codec: string }>; RunTimeTicks?: string | number; [key: string]: unknown };
   scan?: unknown; storage?: unknown;
@@ -147,7 +148,7 @@ export async function serveWebClient(root: string) {
 }
 
 export type WebLibrary = boolean | 'photos' | 'collections' | 'series' | 'concert' | 'album' | 'lyrics' | 'books' | 'spoken'
-  | 'captions' | 'search' | 'track-preferences' | 'accessible-tracks';
+  | 'captions' | 'search' | 'track-preferences' | 'accessible-tracks' | 'styled-captions';
 
 /** Import the current native database, then use the production entry and public APIs. */
 export async function createWebServerFixture({ populated = false, audioFixture, resumePlayback = false, timeline = false,
@@ -285,15 +286,37 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
     } else if (populated) {
       const movieDirectory = path.join(mediaRoot, 'Web feature (2026)');
       await mkdir(movieDirectory, { recursive: true });
-      const filename = path.join(movieDirectory, 'Web feature (2026).mp4');
-      const mediaPreparation = await prepareMovieMedia({ root: directory, filename, preparation, signal,
+      const styled = populated === 'styled-captions';
+      const original = path.join(styled ? directory : movieDirectory, 'Web feature (2026).mp4');
+      const filename = styled ? path.join(movieDirectory, 'Web feature (2026).mkv') : original;
+      const mediaPreparation = await prepareMovieMedia({ root: directory, filename: original, preparation, signal,
         alternateAudio: populated === 'track-preferences' || populated === 'accessible-tracks' });
+      let font: WebMedia['font'];
+      if (styled) {
+        const [family, input] = process.platform === 'win32' ? ['Arial', path.join(process.env.SystemRoot!, 'Fonts', 'arial.ttf')]
+          : process.platform === 'darwin' ? ['Arial', '/System/Library/Fonts/Supplemental/Arial.ttf']
+          : ['DejaVu Sans', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'];
+        const bytes = await readFile(input);
+        font = { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+        const subtitle = path.join(directory, 'film.ass');
+        await writeFile(subtitle, [
+          '[Script Info]', 'ScriptType: v4.00+', 'PlayResX: 640', 'PlayResY: 360', '', '[V4+ Styles]',
+          'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+          'Style: Default,' + family + ',32,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,2,10,10,20,1',
+          '', '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+          'Dialogue: 0,0:00:00.00,0:01:25.00,Default,,0,0,0,,Harbour lights', '',
+        ].join('\n'));
+        await runMediaTool('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error', '-n', '-i', original, '-i', subtitle,
+          '-map', '0:v:0', '-map', '0:a:0', '-map', '1:s:0', '-c', 'copy',
+          '-disposition:s:0', 'default', '-metadata:s:s:0', 'language=eng', '-attach', input, '-metadata:s:t:0',
+          'filename=Harbour.ttf', '-metadata:s:t:0', 'mimetype=application/x-truetype-font', filename], mediaPreparation.commands, signal);
+      }
       const credits = populated === 'search'
         ? '<mpaa>TV-Y7-FV</mpaa><actor><name>Web feature lead</name><role>Skipper</role></actor><studio>Web feature studio</studio>' : '';
       await writeFile(path.join(movieDirectory, 'movie.nfo'), '<movie><title>Web feature</title><year>2026</year><plot>Controlled media for the unmodified Web client.</plot><runtime>2</runtime>' + credits + '</movie>');
       await copyFile(new URL('../images/fixtures/processor/single.png', import.meta.url), path.join(movieDirectory, 'poster.png'));
       const files: Partial<Record<string, { bytes: number; sha256: string; }>> = {};
-      const entries = ['Web feature (2026).mp4', 'movie.nfo', 'poster.png'];
+      const entries = [path.basename(filename), 'movie.nfo', 'poster.png'];
       if (populated === 'captions' || populated === 'track-preferences' || populated === 'accessible-tracks') {
         const captions = ['spa', 'por'];
         if (populated === 'accessible-tracks') captions.push('por.sdh');
@@ -307,7 +330,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
         const bytes = await readFile(path.join(movieDirectory, name));
         files[name] = { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
       }
-      media = { name: 'Web feature', libraryName: 'Web Movies', files, preparation: mediaPreparation };
+      media = { name: 'Web feature', libraryName: 'Web Movies', files, preparation: mediaPreparation, ...font && { font } };
       if (populated === 'collections') {
         const second = path.join(mediaRoot, 'Second showing (2024)');
         await mkdir(second);
