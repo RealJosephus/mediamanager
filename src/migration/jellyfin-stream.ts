@@ -88,7 +88,9 @@ export async function sendJellyfinDatabase(source: PostgresDatabase, serverId: s
     }, { readOnly: true, isolation: 'repeatable-read' }), [unlock]);
   });
   // An aborted snapshot or failed writer release can never publish a target.
-  await send(Buffer.from(JSON.stringify(digest.digest('hex')) + '\n'));
+  const streamSha256 = digest.digest('hex');
+  await send(Buffer.from(JSON.stringify(streamSha256) + '\n'));
+  return streamSha256;
 }
 
 async function* lines(source: AsyncIterable<Uint8Array>) {
@@ -168,7 +170,8 @@ export async function receiveJellyfinDatabase(source: AsyncIterable<Uint8Array>,
       return { name: pair[0], seq: BigInt(pair[1]) };
     });
     const envelope = assertPinnedJellyfinEnvelope({ ...canonicalNativeSqliteSchema(header[2]), history: header[3], sqliteSequence });
-    return await buildReceivedSqlite(filename, envelope, async target => {
+    let streamSha256 = '';
+    const result = await buildReceivedSqlite(filename, envelope, async target => {
       const tables: TableDigest[] = [];
       for (const table of nativeModel.tables) {
         if (await next() !== table.name) invalid();
@@ -190,8 +193,10 @@ export async function receiveJellyfinDatabase(source: AsyncIterable<Uint8Array>,
         if (batch.length) target.insertBatch(table.name, batch);
         tables.push({ name: table.name, rows: count, sha256: hash.digest('hex') });
       }
-      if (await next(false) !== digest.digest('hex') || !(await input.next()).done) invalid();
+      streamSha256 = digest.digest('hex');
+      if (await next(false) !== streamSha256 || !(await input.next()).done) invalid();
       return tables;
     });
+    return { ...result, streamSha256 };
   } finally { await input.return(undefined); }
 }

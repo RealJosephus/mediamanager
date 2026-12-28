@@ -3,6 +3,7 @@ import { lstat, mkdtemp, rm, statfs, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { readServerIdentity } from '../../src/core/server-identity.js';
+import { PostgresDatabase } from '../../src/database/postgres.js';
 import { localFolders } from '../../src/migration/library-storage-plan.js';
 import { exchangeMetadataRoot } from '../../src/migration/emby/assets.js';
 import { directory, exists, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
@@ -11,6 +12,7 @@ import { runEmby } from './emby.ts';
 import { migrateInstance } from './migrate-instance.ts';
 import { planStorage } from './plan-storage.ts';
 import { prepareInstance } from './prepare-instance.ts';
+import { connectReceiver, ReceiverError } from './ssh-receiver.ts';
 
 export type MigrationOptions = Record<string, string | undefined>;
 export type Input = Record<string, unknown>;
@@ -58,6 +60,20 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
   const inbound = direction.startsWith('from-'), emby = direction.endsWith('emby'), fresh = direction === 'create';
   if (!fresh && input.stopped !== true) reject('stopped');
   const workspace = await directory(args['--workspace'] ?? homedir());
+  if (input.receiver === true) {
+    const alias = args['--ssh-receiver'], instance = args['--instance'];
+    const schema = readExplicitPostgresSchema({ '--schema': field(input.schema) });
+    if (direction !== 'to-jellyfin' || !alias || !instance || input.source || input.reuse || input.compact ||
+      schema !== env.MEDIAMANAGER_POSTGRES_SCHEMA) throw new ReceiverError();
+    const source = await directory(instance);
+    const serverId = await readServerIdentity(path.join(source, 'data/data'));
+    const storage = await planStorage(['--instance', source, '--schema', schema, '--postgres-url-env', pgVariable], env);
+    const receiver = await connectReceiver(alias, serverId);
+    return { direction, source, schema, serverId, output: receiver.output, availableBytes: receiver.availableBytes,
+      receiver: alias, storage, metadata: undefined, template: undefined, metadataMode: '', databaseMode: 'stream',
+      embyAccounts: [] as Accounts, managerAccounts: [] as Accounts, command: [] as string[],
+      files: [await identity(path.join(source, 'data/data/device.txt'))] };
+  }
   const name = field(input.name);
   if (!/^[\p{Letter}\p{Number}][\p{Letter}\p{Number} _-]{0,62}[\p{Letter}\p{Number}_-]$/u.test(name)
     || /^(?:nul|aux|con|prn|com\d|lpt\d)$/iu.test(name)) reject('name');
@@ -160,6 +176,16 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
   const plan = await planMigration(args, original, env);
   if (generation(saved) !== generation(plan)) reject('changed');
   const { direction, command, embyAccounts, managerAccounts } = plan;
+  if ('receiver' in plan && plan.receiver) {
+    if (input.transfer !== true) reject('confirm');
+    const connectionString = readExplicitPostgresUrl({ '--postgres-url-env': pgVariable }, env);
+    const database = await PostgresDatabase.open({ connectionString, schema: plan.schema, deferRuntimeSchemaInitialization: true });
+    try {
+      const sent = await connectReceiver(plan.receiver, plan.serverId, { output: plan.output, database });
+      return { serverId: plan.serverId, receiver: plan.receiver, output: sent.output, streamSha256: sent.streamSha256,
+        verified: true, databaseOnly: true };
+    } finally { await database.close(); }
+  }
   if (direction === 'create') {
     const result = await prepareInstance(command, env);
     return { output: result.instancePath, serverId: result.serverId, schema: result.schema, verified: result.verified };

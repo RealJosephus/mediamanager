@@ -962,7 +962,7 @@ export async function buildReceivedSqlite(filename: string, input: NativeEnvelop
   }, [() => lease.release()], 'SQLite receipt and lease release failed');
 }
 
-async function assertNewSqliteDestination(filename: string) {
+export async function assertNewSqliteDestination(filename: string) {
   for (const suffix of sqliteCompanionSuffixes) {
     if (await optionalRegularFile(filename + suffix, 'Migration destination'))
       throw new Error('Migration target already exists or has SQLite recovery files');

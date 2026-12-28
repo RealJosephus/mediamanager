@@ -1,15 +1,18 @@
 import path from 'node:path';
+import { statfs } from 'node:fs/promises';
+import { assertNewSqliteDestination } from '../../src/migration/database-transfer.js';
 import { isServerIdentity } from '../../src/core/server-identity.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { sendJellyfinDatabase, receiveJellyfinDatabase } from '../../src/migration/jellyfin-stream.js';
 import { isCliEntry } from '../cli-entry.ts';
-import { parseNamedOptions, readExplicitPostgresSchema, readExplicitPostgresUrl, runDatabaseCli } from './cli-common.ts';
+import { parseNamedOptions, readExplicitPostgresSchema, readExplicitPostgresUrl, runDatabaseCli, writeJsonLine } from './cli-common.ts';
 import { directory } from '../../src/migration/emby/files.js';
 
 const usage = `
 Usage:
   npm --silent run db:send -- --schema <schema> --postgres-url-env <variable> --expect-server-id <id>
   npm --silent run db:receive -- --output <new-absolute-local-file> --expect-server-id <id>
+  node tools/database/stream-jellyfin.ts receiver --output <new-absolute-local-file> --expect-server-id <id>
 
 Send the database through a trusted byte-preserving pipe, e.g. SSH with
 a verified host key and no TTY. Leave stderr separate. Never log the pipe
@@ -18,6 +21,8 @@ Run the sender on a stopped MediaManager installation, with PostgreSQL
 available. Run the receiver on the destination. Verify the receipt and
 restore matching configuration, metadata, private databases and mounts
 before starting Jellyfin. Existing output and recovery files are refused.
+Use receiver only as a dedicated SSH remote command. It announces the
+destination to the source before reading. An empty pipe is a review only.
 `;
 
 if (isCliEntry(import.meta)) {
@@ -43,13 +48,32 @@ if (isCliEntry(import.meta)) {
         return { serverId: id, sent: true };
       } finally { await database.close(); }
     } });
-  } else if (action === 'receive') {
+  } else if (action === 'receive' || action === 'receiver') {
     process.exitCode = await runDatabaseCli({ argv, usage, async operation(args) {
       if (process.stdin.isTTY) throw new Error('A database pipe is required on standard input.');
       const options = parseNamedOptions(args, { required: ['--expect-server-id', '--output'] });
-      const output = options['--output'], id = options['--expect-server-id'];
-      if (!path.isAbsolute(output) || output.startsWith('\\\\')) throw new Error('Choose an absolute local output file.');
-      await directory(path.dirname(output));
+      const output = path.resolve(options['--output']), id = options['--expect-server-id'];
+      if (!path.isAbsolute(options['--output']) || output.startsWith('\\\\')) throw new Error('Choose an absolute local output file.');
+      if (!isServerIdentity(id)) throw new Error('Check the expected server identity.');
+      const parent = await directory(path.dirname(output));
+      if (action === 'receiver') {
+        await assertNewSqliteDestination(output);
+        const disk = await statfs(parent, { bigint: true });
+        writeJsonLine(process.stdout, { receiver: 'MediaManager', serverId: id, output, availableBytes: String(disk.bsize * disk.bavail) });
+        const input = process.stdin[Symbol.asyncIterator]();
+        const first = await input.next();
+        if (first.done) return { review: true };
+        async function* bytes() {
+          yield first.value;
+          for (;;) {
+            const chunk = await input.next();
+            if (chunk.done) return;
+            yield chunk.value;
+          }
+        }
+        const receipt = await receiveJellyfinDatabase(bytes(), output, id);
+        return { serverId: id, output, verified: receipt.verified, streamSha256: receipt.streamSha256, tables: receipt.tables.length };
+      }
       const receipt = await receiveJellyfinDatabase(process.stdin, output, id);
       return { serverId: id, output, ...receipt };
     } });

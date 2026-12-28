@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -12,6 +12,7 @@ import { SystemLifecycle } from '../../src/system/lifecycle.js';
 import { createMigrationService } from '../../tools/database/migration-service.ts';
 import { serverSelection } from '../../tools/database/first-start.ts';
 import { planActivation } from '../../tools/database/migration-switch.ts';
+import { exchangeWithReceiver, receiverName } from '../../tools/database/ssh-receiver.ts';
 import { toBlob } from '../../src/migration/emby/format.js';
 import { exists, fileHash } from '../../src/migration/emby/files.js';
 import { createInstanceSeed, writeInitialSettings } from '../../src/migration/instance-seed.js';
@@ -413,6 +414,30 @@ test('a new production instance completes startup and keeps its identity and acc
   const accepted = await fileHash(output);
   await assert.rejects(receiveJellyfinDatabase(fragment(pipe), output, prepared.serverId), /already exists/);
   assert.equal(await fileHash(output), accepted);
+  // Run the same bidirectional receiver over isolated OS pipes. No network
+  // credentials are needed to verify the announcement and delivery checks.
+  const remote = path.join(work, 'Remote copy.db');
+  const start = () => spawn(process.execPath, [cli, 'receiver', '--output', remote, ...expected]);
+  const alias = 'library-receiver';
+  assert.equal(receiverName(alias), alias);
+  for (const invalid of ['-F', 'user@host', 'host command', '../remote', 'host:1234'])
+    assert.equal(receiverName(invalid), undefined);
+  const review = await exchangeWithReceiver(start(), alias, prepared.serverId);
+  assert.equal(review.output, remote);
+  assert.equal(await exists(remote), false);
+  const pgSource = await PostgresDatabase.open({ connectionString: postgresTestConnectionString, schema: first,
+    deferRuntimeSchemaInitialization: true });
+  try {
+    await assert.rejects(exchangeWithReceiver(start(), alias, randomUUID()), /SSH receiver/);
+    await assert.rejects(exchangeWithReceiver(start(), alias, prepared.serverId, { database: pgSource, output }), /SSH receiver/);
+    assert.equal(await exists(remote), false);
+    const sent = await exchangeWithReceiver(start(), alias, prepared.serverId, { database: pgSource, output: remote });
+    assert.equal(sent.streamSha256, received.streamSha256);
+    assert.ok(await exists(remote));
+    const final = await fileHash(remote);
+    await assert.rejects(exchangeWithReceiver(start(), alias, prepared.serverId), /SSH receiver/);
+    assert.equal(await fileHash(remote), final);
+  } finally { await pgSource.close(); }
   const imported = await prepareInstance(['--jellyfin', copy, '--paths', 'unchanged', ...pg(second)]);
   await release(second);
   assert.equal(imported.serverId, prepared.serverId);

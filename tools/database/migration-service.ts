@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { MigrationActivation, MigrationControl } from '../../src/http/migration-routes.js';
 import { planActivation } from './migration-switch.ts';
 import { SqliteRecoveryRequired } from './cli-common.ts';
+import { ReceiverError, receiverName } from './ssh-receiver.ts';
 import { SchemaCompatibilityError } from '../../src/database/sqlite-schema.js';
 import type { ProductionEnvironment } from '../../src/production-target.js';
 import { directory, inside } from '../../src/migration/emby/files.js';
@@ -15,6 +16,7 @@ type Task = { id: string; owner: string; direction: string; result: Job; expires
   activation?: Awaited<ReturnType<typeof planActivation>> };
 const life = 15 * 60_000;
 const issue = (error: unknown) => error instanceof ReviewError ? error.message
+  : error instanceof ReceiverError ? 'receiver'
   : error instanceof SqliteRecoveryRequired ? 'recovery'
   : error instanceof SchemaCompatibilityError ? 'incompatible' : 'operator';
 
@@ -39,13 +41,14 @@ export function createMigrationService(environment: ProductionEnvironment, selec
     '--rclone-mounts': env.MEDIAMANAGER_MIGRATION_MOUNTS,
     '--paths': env.MEDIAMANAGER_MIGRATION_PATHS,
     '--asset-roots': env.MEDIAMANAGER_MIGRATION_ASSETS,
+    '--ssh-receiver': receiverName(env.MEDIAMANAGER_MIGRATION_SSH_RECEIVER),
   };
   if (!path.isAbsolute(args['--workspace'])) throw new Error('An absolute migration workspace is required.');
   let busy = false, pending: Review | undefined, task: Task | undefined;
   let queued: (() => Promise<MigrationActivation | void>) | undefined;
 
   function reviewed(owner: string, input: Input, plan: Plan) {
-    if (inside(instance!, plan.output) || inside(plan.output, instance!) ||
+    if (!input.receiver && (inside(instance!, plan.output) || inside(plan.output, instance!)) ||
       plan.direction.startsWith('from-') && (inside(instance!, plan.source) || inside(plan.source, instance!)))
       throw new ReviewError('overlap');
     pending = { id: randomUUID(), input, plan, owner, expires: Date.now() + life };
@@ -66,7 +69,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
       if (input.action === 'status') {
         if (task) return task.owner === owner ? { body: { id: task.id, direction: task.direction,
           activation: task.activation?.summary, ...task.result } } : problem('active');
-        return { body: { state: 'idle', schema, workspace: args['--workspace'], instance } };
+        return { body: { state: 'idle', schema, workspace: args['--workspace'], instance, receiver: args['--ssh-receiver'] } };
       }
       if (input.action === 'acknowledge') {
         if (!task || task.result.state === 'running' || task.owner !== owner || input.id !== task.id) return problem('changed');
@@ -114,7 +117,8 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           if (!outbound && target === schema) return problem('schema');
           const root = await directory(args['--workspace']);
           if (root === path.parse(root).root || root.startsWith('\\\\')) return problem('source');
-          const fields = { direction, name, source, schema: target, compact, reuse, stopped, port };
+          if (input.receiver !== undefined && typeof input.receiver !== 'boolean') return problem('receiver');
+          const fields = { direction, name, source, schema: target, compact, reuse, stopped, port, receiver: input.receiver };
           return reviewed(owner, fields, await planMigration(args, fields, env));
         }
         if (!pending || pending.owner !== owner || pending.id !== input.id) return problem('changed');
@@ -128,7 +132,8 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           return reviewed(owner, next.input, next.plan);
         }
         if (input.action !== 'execute' || input.confirm !== true || input.stopped !== true ||
-          input.maintenance !== true || plan.metadataMode === 'reuse' && input.exclusive !== true) return problem('confirm');
+          input.maintenance !== true || plan.metadataMode === 'reuse' && input.exclusive !== true ||
+          original.receiver === true && input.transfer !== true) return problem('confirm');
         pending = undefined;
         const active: Task = { id, owner, direction: plan.direction, result: { state: 'running' }, expires: Infinity };
         task = active;
