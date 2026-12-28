@@ -141,6 +141,25 @@ test('migration review is bound to the operator and refuses replay, disconnectio
   assert.equal(state.state, 'failed');
   assert.equal(state.problem, 'changed');
   assert.equal(await exists(plan.output), false);
+  await request({ action: 'acknowledge', id: retry.id });
+  const source = path.join(root, 'data/data/jellyfin.db');
+  const fixture = new DatabaseSync(source);
+  try { fixture.exec('CREATE TABLE FutureSchema (Key TEXT PRIMARY KEY)'); }
+  finally { fixture.close(); }
+  const before = await fileHash(source);
+  const unsupported = await request({ ...review, stopped: true, compact: false });
+  const checked = await migration.request('operator', { ...execute, id: unsupported.id });
+  assert.ok(checked.restart);
+  checked.restart.commit();
+  await migration.beforeStart();
+  assert.equal((await request(status)).problem, 'incompatible');
+  assert.equal(await exists(plan.output), false);
+  assert.equal(await fileHash(source), before);
+  await request({ action: 'acknowledge', id: unsupported.id });
+  await writeFile(source + '-wal', 'recover', { flag: 'wx' });
+  assert.equal((await request({ ...review, stopped: true })).problem, 'recovery');
+  assert.equal(await readFile(source + '-wal', 'utf8'), 'recover');
+  assert.equal(await fileHash(source), before);
 });
 
 test('a stopped Emby import starts with its selected owner and refuses anonymous setup', {
@@ -247,6 +266,8 @@ test('native directory discovery and compact reservations reject unsafe source o
     await reserved.assertUnchanged();
   } finally { await reserved.close(); }
   await writeFile(db + '-journal', 'unfinished');
+  await assert.rejects(plan(output), /sidecar present/);
+  assert.equal(await exists(output), false);
   await assert.rejects(reserveStoppedSqlite(db), /sidecar present/);
   assert.equal(await readFile(db + '-journal', 'utf8'), 'unfinished');
   assert.equal(await fileHash(db), before);

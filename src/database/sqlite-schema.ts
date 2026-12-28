@@ -251,7 +251,7 @@ export function canonicalNativeSqliteSchema(fingerprint: string = currentFingerp
   return { ddl: [...generationSchema(fingerprint).ddl], fingerprint };
 }
 
-export function preflightSqlite(database: DatabaseSync, { requireMigrationHistory = false, validateRows = true }: SqlitePreflightOptions = {}) {
+function inspectCompatibility(database: DatabaseSync, requireMigrationHistory: boolean) {
   const schema = inspectSqliteSchema(database);
   const canonicalFingerprint = schema.objects.some(object => object.type === 'index' && object.name === 'IX_AncestorIds_ParentItemId')
     ? previousFingerprint : currentFingerprint;
@@ -285,6 +285,18 @@ export function preflightSqlite(database: DatabaseSync, { requireMigrationHistor
       if (requireMigrationHistory && !acceptsJellyfinHistory(canonicalFingerprint, ids, true)) differences.push('Incomplete native EF migration history');
     }
   }
+  return { schema, canonicalFingerprint, history, differences };
+}
+
+/** Fail before copying instance assets. Full integrity and row validation
+ * still run in preflightSqlite on the reserved import source. */
+export function checkJellyfinLayout(database: DatabaseSync) {
+  const { differences } = inspectCompatibility(database, true);
+  if (differences.length) throw new SchemaCompatibilityError(differences);
+}
+
+export function preflightSqlite(database: DatabaseSync, { requireMigrationHistory = false, validateRows = true }: SqlitePreflightOptions = {}) {
+  const { schema, canonicalFingerprint, history, differences } = inspectCompatibility(database, requireMigrationHistory);
   const integrity = database.prepare('PRAGMA integrity_check').all();
   if (integrity.length !== 1 || Object.values(integrity[0])[0] !== 'ok') differences.push('SQLite integrity check failed');
   if (database.prepare('PRAGMA foreign_key_check').all().length) differences.push('Foreign key violations');

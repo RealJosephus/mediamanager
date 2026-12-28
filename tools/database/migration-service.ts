@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { MigrationActivation, MigrationControl } from '../../src/http/migration-routes.js';
 import { planActivation } from './migration-switch.ts';
+import { SqliteRecoveryRequired } from './cli-common.ts';
+import { SchemaCompatibilityError } from '../../src/database/sqlite-schema.js';
 import type { ProductionEnvironment } from '../../src/production-target.js';
 import { directory, inside } from '../../src/migration/emby/files.js';
 import { describePlan, executeMigration, planMigration, ReviewError, reviewFolders } from './migration-plan.ts';
@@ -12,7 +14,9 @@ type Review = { id: string; input: Input; plan: Plan; expires: number; owner: st
 type Task = { id: string; owner: string; direction: string; result: Job; expires: number;
   activation?: Awaited<ReturnType<typeof planActivation>> };
 const life = 15 * 60_000;
-const issue = (error: unknown) => error instanceof ReviewError ? error.message : 'operator';
+const issue = (error: unknown) => error instanceof ReviewError ? error.message
+  : error instanceof SqliteRecoveryRequired ? 'recovery'
+  : error instanceof SchemaCompatibilityError ? 'incompatible' : 'operator';
 
 /** One operation per server. The lifecycle owner retains this object while
  * the HTTP listener, application services and PostgreSQL pool are drained.

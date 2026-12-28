@@ -135,11 +135,11 @@ async function assertSameRegularFile(filename: string, expected: BigIntStats, la
   return actual;
 }
 
-/** Keep a clean, stopped local SQLite database reserved until all transfer
- * checks finish. Opening a hot rollback journal can recover the original, so
- * reject unfinished generations *before* opening SQLite. Never unlink sidecars. */
-export async function reserveStoppedSqlite(filename: string,
-  { whileLocked, expected }: { whileLocked?: () => unknown; expected?: BigIntStats } = {}) {
+export class SqliteRecoveryRequired extends Error {}
+
+/** Opening a hot rollback journal can recover the original. A review only
+ * inspects directory entries. Never open or unlink recovery files. */
+export async function inspectStoppedSqlite(filename: string, expected?: BigIntStats) {
   const source = await assertRegularInputFile(filename, 'Stopped SQLite database');
   const before = await lstat(source, { bigint: true });
   if (before.nlink !== 1n || !before.size) throw new Error('Use a nonempty local SQLite database with no hard links.');
@@ -148,8 +148,16 @@ export async function reserveStoppedSqlite(filename: string,
     const sidecar = await lstat(source + suffix).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error;
     });
-    if (sidecar) throw new Error('SQLite sidecar present (' + suffix + '). Stop Jellyfin cleanly or migrate an isolated copy. Never delete recovery files.');
+    if (sidecar) throw new SqliteRecoveryRequired('SQLite sidecar present (' + suffix + '). Stop Jellyfin cleanly or migrate an isolated copy. Never delete recovery files.');
   }
+  return { source, before };
+}
+
+/** Keep a clean, stopped local SQLite database reserved until all transfer checks finish. */
+export async function reserveStoppedSqlite(filename: string,
+  { whileLocked, expected, checkLayout }: { whileLocked?: () => unknown; expected?: BigIntStats;
+    checkLayout?: (database: DatabaseSync) => void } = {}) {
+  const { source, before } = await inspectStoppedSqlite(filename, expected);
   const lock = new DatabaseSync(source, { allowExtension: false });
   let closed = false;
   const assertUnchanged = async () => {
@@ -167,6 +175,7 @@ export async function reserveStoppedSqlite(filename: string,
   };
   try {
     lock.exec('PRAGMA trusted_schema = OFF; PRAGMA busy_timeout = 0; BEGIN IMMEDIATE; PRAGMA query_only = ON');
+    checkLayout?.(lock);
     await assertUnchanged();
     if (whileLocked) await whileLocked();
     await assertUnchanged();

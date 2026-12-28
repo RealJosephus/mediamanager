@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, rename, statfs, writeFile } from 'node:fs/promises';
+import { mkdir, rename, statfs, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { inspectInstanceConfiguration } from '../../src/configuration.js';
+import { checkJellyfinLayout } from '../../src/database/sqlite-schema.js';
 import { cloneDirectory, directory, exists, fileHash, inside, inventory } from '../../src/migration/emby/files.js';
 import { discoverInstanceState } from '../../src/migration/instance-state.js';
 import { isCliEntry } from '../cli-entry.ts';
-import { parseNamedOptions, readExplicitPostgresSchema, readExplicitPostgresUrl, reserveStoppedSqlite,
+import { inspectStoppedSqlite, parseNamedOptions, readExplicitPostgresSchema, readExplicitPostgresUrl, reserveStoppedSqlite,
   runDatabaseCli } from './cli-common.ts';
 import { exportJellyfinSqlite } from './export-jellyfin.ts';
 import { reconcileSkipperCopies } from './intro-skipper-data.ts';
@@ -73,7 +74,7 @@ export async function migrateInstance(argv: readonly string[], environment = pro
         throw new Error('Program data or output overlaps a media directory. Separate the roots first.');
     }
   }
-  const database = returning ? undefined : await lstat(sqlite, { bigint: true });
+  const database = returning ? undefined : (await inspectStoppedSqlite(sqlite)).before;
   const free = bundle && await statfs(path.dirname(bundle), { bigint: true });
   const available = free ? free.bavail * free.bsize : undefined;
   const receipt = {
@@ -111,7 +112,7 @@ export async function migrateInstance(argv: readonly string[], environment = pro
     return hash(records);
   };
 
-  const reserved = !returning ? await reserveStoppedSqlite(sqlite, { expected: database }) : undefined;
+  const reserved = !returning ? await reserveStoppedSqlite(sqlite, { expected: database, checkLayout: checkJellyfinLayout }) : undefined;
   const result = await (async () => {
     try {
       const digest = await generation();
