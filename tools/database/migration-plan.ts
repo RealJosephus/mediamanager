@@ -6,7 +6,7 @@ import { readServerIdentity } from '../../src/core/server-identity.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { clrTrim } from '../../src/metadata/whitespace.js';
 import { equalsIgnoreCase } from '../../src/users/native.js';
-import { localFolders } from '../../src/migration/library-storage-plan.js';
+import { localFolders, mediaFoldersUnchanged } from '../../src/migration/library-storage-plan.js';
 import { exchangeMetadataRoot } from '../../src/migration/emby/assets.js';
 import { directory, exists, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
 import { readExplicitPostgresSchema, readExplicitPostgresUrl } from './cli-common.ts';
@@ -217,7 +217,7 @@ export function reviewAccounts(plan: Plan, input: Input, keepOwner: boolean) {
 
 export function describePlan({ command: _command, files: _files, ...publicPlan }: Plan) {
   const storage = publicPlan.storage;
-  return { ...publicPlan, storage: storage && { folders: storage.folders, ready: storage.ready,
+  return { ...publicPlan, storage: storage && { folders: storage.folders.map(({ directoryId: _private, ...folder }) => folder), ready: storage.ready,
     unsupported: storage.unsupported } };
 }
 
@@ -228,7 +228,7 @@ export async function reviewFolders(args: MigrationOptions, source: Input, saved
   for (const [index, row] of rows.entries()) {
     const value = field(raw[index]);
     if (value !== raw[index]) reject('source');
-    if (!value || value === row.root) continue;
+    if (!value || value === row.root && (row.status !== 'empty' || row.ready)) continue;
     changed.push([row.identityRoot, value]);
   }
   const input = { ...source, paths: Object.fromEntries([...mappings(source), ...changed]) };
@@ -238,12 +238,18 @@ export async function reviewFolders(args: MigrationOptions, source: Input, saved
   return { input, plan };
 }
 
+export function reviewEmptyFolders(plan: Plan, input: Input) {
+  if (plan.direction.startsWith('from-') && plan.storage?.ready &&
+    plan.storage.folders.some(folder => folder.status === 'empty') && input.allowEmpty !== true) reject('confirm');
+}
+
 export async function executeMigration(args: MigrationOptions, original: Input, saved: Plan, input: Input, env: NodeJS.ProcessEnv,
   adminVerifier?: string) {
   if (input.confirm !== true || input.maintenance !== true || saved.metadataMode === 'reuse' && input.exclusive !== true)
     reject('confirm');
   const plan = await planMigration(args, original, env);
   if (generation(saved) !== generation(plan)) reject('changed');
+  reviewEmptyFolders(plan, input);
   const { direction, command } = plan;
   const returnFolders = direction.startsWith('to-') ? plan.storage?.folders
     .filter(folder => folder.returnAction !== 'verify-original-path')
@@ -298,6 +304,7 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
   }
   if (direction.startsWith('from-') && plan.storage?.folders.length) {
     try {
+      if (!plan.storage.ready || !await mediaFoldersUnchanged(plan.storage.folders)) return { ...receipt, ready: false };
       const storage = await planStorage(['--instance', receipt.output, '--schema', plan.schema, '--postgres-url-env', pgVariable,
         ...['--paths', '--rclone-mounts'].flatMap(k => args[k] ? [k, args[k]] : []),
         '--output', plan.output + '.storage.json'], env, mappings(original));

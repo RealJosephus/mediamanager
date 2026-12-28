@@ -142,6 +142,20 @@ test('migration review is bound to the operator and refuses replay, disconnectio
     assert.ok((await request({ ...review, stopped: true })).problem);
     await writeFile(config, previous);
   }
+  const offline = path.join(workspace, 'offline');
+  await mkdir(offline);
+  const blank = await request({ ...review, stopped: true });
+  assert.equal(blank.plan.storage.ready, false);
+  const keep = await request({ action: 'folders', id: blank.id, paths: [offline] });
+  assert.equal(keep.plan.storage.ready, true);
+  assert.equal(keep.plan.storage.folders[0].status, 'empty');
+  assert.equal('directoryId' in keep.plan.storage.folders[0], false);
+  const permit = { action: 'execute', id: keep.id, confirm: true, maintenance: true };
+  assert.equal((await request(permit)).problem, 'confirm');
+  const accepted = await migration.request('operator', { ...permit, allowEmpty: true });
+  assert.ok(accepted.restart);
+  accepted.restart.cancel();
+  await rm(offline, { recursive: true });
   const { id, plan } = await request({ ...review, stopped: true });
   assert.ok(id);
   assert.equal(plan.source, path.join(root, 'data'));

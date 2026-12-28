@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { linuxRcloneMounts, planLocalMedia, rcloneMountPoints } from '../../src/migration/library-storage-plan.js';
+import { linuxRcloneMounts, mediaFoldersUnchanged, planLocalMedia, rcloneMountPoints } from '../../src/migration/library-storage-plan.js';
 import { libraryReturnPaths } from '../../src/storage-bootstrap.js';
 import { planStorage } from '../../tools/database/plan-storage.ts';
 import { openStorageFixture } from '../storage/configured-fixture.ts';
@@ -39,6 +39,7 @@ test('storage review handles missing drives, empty mount points, rclone and real
   const empty = await planStorage(args);
   assert.equal(empty.folders[0].status, 'empty');
   assert.equal(empty.output, null);
+  assert.equal(await mediaFoldersUnchanged(empty.folders), true);
   await writeFile(path.join(media, 'clip.mkv'), 'movie content');
   await writeFile(paths, JSON.stringify({ [missing]: media }));
   const mapped = [...args, '--paths', paths];
@@ -52,6 +53,13 @@ test('storage review handles missing drives, empty mount points, rclone and real
   // An old mount can be readable again yet contain unrelated files. Follow
   // the actual active mapping, even if the original path looks healthy.
   await writeFile(path.join(missing, 'unrelated.mkv'), 'unrelated');
+  assert.equal(await mediaFoldersUnchanged(empty.folders), false);
+  const occupied = await planStorage(['--jellyfin-data', data]);
+  assert.equal(await mediaFoldersUnchanged(occupied.folders), true);
+  await rename(missing, path.join(root, 'disconnected'));
+  await mkdir(missing);
+  await writeFile(path.join(missing, 'unrelated.mkv'), 'unrelated');
+  assert.equal(await mediaFoldersUnchanged(occupied.folders), false);
   const settings = JSON.parse(before);
   const contract = { mounts: [] };
   const configured = libraryReturnPaths(settings, contract);

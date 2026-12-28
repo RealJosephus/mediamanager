@@ -98,6 +98,23 @@ async function checkFolder(directory: string) {
   }
 }
 
+async function mediaDirectoryId(root: string) {
+  const entry = await lstat(root, { bigint: true });
+  if (!entry.isDirectory() || path.relative(await realpath(root), root)) throw Error('The media directory changed during review.');
+  return createHash('sha256').update(JSON.stringify([root, String(entry.dev), String(entry.ino)])).digest('hex');
+}
+
+export type ReviewedMediaFolder = { root: string; status: string; directoryId?: string };
+
+// A mount can disappear during a long conversion or while the administrator
+// reviews the result. A directory at the same path may now be a different one.
+export async function mediaFoldersUnchanged(folders: readonly ReviewedMediaFolder[]) {
+  for (const { root, status, directoryId } of folders) {
+    if (!directoryId || await checkFolder(root) !== status || await mediaDirectoryId(root) !== directoryId) return false;
+  }
+  return true;
+}
+
 export async function planLocalMedia(programData: string, persisted: PortableMountContract, overrides = new Map<string, string>(),
   points: string[] = [], configuredPath?: (identityPath: string) => string | null | undefined) {
   const pinned = canonicalPortableMountContract(persisted);
@@ -121,7 +138,8 @@ export async function planLocalMedia(programData: string, persisted: PortableMou
     const status = configured === null ? 'virtual' : root !== identityRoot ? await checkFolder(root) : original;
     const point = configured === null ? undefined : pathStyle === local || manual || configured ? rclone.find(value => inside(value, root)) : undefined;
     const ready = status === 'readable' && (root !== path.parse(root).root || !!manual) || !!manual && status === 'empty';
-    rows.push({ identityRoot, accessRoot, style: pathStyle, caseSensitive, root, status, ready,
+    const directoryId = status === 'readable' || status === 'empty' ? await mediaDirectoryId(root) : undefined;
+    rows.push({ identityRoot, accessRoot, style: pathStyle, caseSensitive, root, status, ready, directoryId,
       original, rcloneMount: point, returnAction: !ready || root !== identityRoot ? 'restore-original-path'
         : point ? 'keep-rclone-mounted' : 'verify-original-path' });
   }

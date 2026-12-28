@@ -9,7 +9,7 @@ import { ReceiverError, receiverName } from './ssh-receiver.ts';
 import { SchemaCompatibilityError } from '../../src/database/sqlite-schema.js';
 import type { ProductionEnvironment } from '../../src/production-target.js';
 import { directory, exists, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
-import { describePlan, executeMigration, installationChoices, planMigration, ReviewError, reviewAccounts, reviewFolders } from './migration-plan.ts';
+import { describePlan, executeMigration, installationChoices, planMigration, ReviewError, reviewAccounts, reviewEmptyFolders, reviewFolders } from './migration-plan.ts';
 import type { Input, Job } from './migration-plan.ts';
 
 type Plan = Awaited<ReturnType<typeof planMigration>>;
@@ -170,6 +170,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
         // password verifier from the wire or keep one in the review plan.
         const keepOwner = input.keepOwner === true;
         if (keepOwner && (!localOwner || !input.owner || matchingOwner(plan, localOwner) !== input.owner)) return problem('owner');
+        reviewEmptyFolders(plan, input);
         reviewAccounts(plan, input, keepOwner);
         const verifier = keepOwner ? localOwner?.verifier : undefined;
         pending = undefined;
@@ -193,7 +194,8 @@ export function createMigrationService(environment: ProductionEnvironment, selec
                 active.result = { state: 'done', receipt: visible };
                 if (selector && plan.direction.startsWith('from-')) {
                   const ownerId = plan.direction === 'from-emby' && typeof input.owner === 'string' ? input.owner : undefined;
-                  active.activation = await planActivation(selector, env, receipt, args['--workspace'], ownerId).catch(() => undefined);
+                  active.activation = await planActivation(selector, env, receipt, args['--workspace'], ownerId,
+                    plan.storage?.folders).catch(() => undefined);
                 }
               } catch (error) {
                 active.result = { state: 'failed', problem: issue(error) };

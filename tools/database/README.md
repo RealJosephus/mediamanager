@@ -19,6 +19,8 @@ For a container on either side, use the paths visible inside that container and 
 
 Before returning, compare each current folder with the original library path. The selected instance's storage settings can identify a local mapping even when a different folder already exists at the old location. If you have configured a separate storage file, use the same `MEDIAMANAGER_STORAGE` as the running server. For a virtual or composed mount, check the storage connections and make the same media available at the original path before scanning. Keep any rclone mounts available to the new service account. The return plan does not move your media or change mounts.
 
+An empty media directory may be a disconnected mount. Restore it and review again, or confirm that it should be empty. A changed directory identity or a newly empty folder during transfer prevents switching to the new server. Recheck the mount as the service account before starting a scan.
+
 ## Reviewing Emby results
 
 Client shows counts by category. The detailed report in `.mediamanager-exchange/report.json` can contain private paths, identifiers and field values. Keep it with the protected server files. Check external references and missing files, restore mounts and resolve conflicting edits before a cutover. Keep the original data for fields that have no equivalent in the other product.

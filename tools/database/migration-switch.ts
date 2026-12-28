@@ -5,6 +5,7 @@ import { inspectInstanceConfiguration } from '../../src/configuration.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { nativeGuid, permissionNames } from '../../src/users/native.js';
 import { directory, fileHash, inside } from '../../src/migration/emby/files.js';
+import { mediaFoldersUnchanged, type ReviewedMediaFolder } from '../../src/migration/library-storage-plan.js';
 import { canonicalProductionTarget, publishProductionTarget, resolveProductionEnvironment } from '../../src/production-target.js';
 import type { ProductionEnvironment } from '../../src/production-target.js';
 import type { MigrationActivation } from '../../src/http/migration-routes.js';
@@ -47,7 +48,8 @@ async function privateFile(file: string) {
 
 /** Only an automatically managed installation may change its own selector.
  * All paths come from the completed job. No selector is accepted over HTTP. */
-export async function planActivation(selector: string, env: ProductionEnvironment, result: Destination, workspace: string, owner?: string) {
+export async function planActivation(selector: string, env: ProductionEnvironment, result: Destination, workspace: string,
+  owner?: string, media: readonly ReviewedMediaFolder[] = []) {
   const disabledAccounts = result.loginReviews ?? 0, playbackNotes = result.playbackNotes ?? 0;
   const followUps = disabledAccounts + playbackNotes;
   const pending = result.loginAccountIds ?? [];
@@ -83,7 +85,8 @@ export async function planActivation(selector: string, env: ProductionEnvironmen
     async prepare(failed: () => void): Promise<MigrationActivation> {
       if (await privateFile(selector) !== selected || (await generation()).some((hash, i) => hash !== captured[i]))
         throw new ReviewError('changed');
-      if (JSON.stringify(await verifyAccounts()) !== JSON.stringify(accounts)) throw new ReviewError('changed');
+      if (JSON.stringify(await verifyAccounts()) !== JSON.stringify(accounts) || !await mediaFoldersUnchanged(media))
+        throw new ReviewError('changed');
       const staged = path.join(path.dirname(selector), '.' + randomUUID() + '.json');
       const provision = { ...env };
       for (const name of ['MEDIAMANAGER_INSTANCE', 'MEDIAMANAGER_STORAGE', 'MEDIAMANAGER_POSTGRES_SCHEMA']) delete provision[name];
