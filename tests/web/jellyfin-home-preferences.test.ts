@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test from 'node:test';
+import type { Locator, Page } from 'playwright';
+import { administrator } from './fixtures/dashboard/administrator.mts';
+
+export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
+
+interface View { Id: string; Name: string; CollectionType?: string }
+
+test('Jellyfin Web restores a viewer’s reordered home, exclusions and movie landing page on another device', {
+  timeout: 240000,
+}, async t => {
+  const name = 'Home viewer', password = randomUUID();
+  let id = '';
+  const { fixture, client, signIn, userRequest: otherRequest, check } = await administrator(t, async server => {
+    server.secrets.add(password);
+    const created = await server.administratorRequest('/Users/New', { method: 'POST', body: { Name: name, Password: password } });
+    assert.equal(created.status, 200);
+    const viewer = await created.json();
+    id = viewer.Id;
+    assert.equal((await server.administratorRequest('/Users/' + id + '/Policy', {
+      method: 'POST', body: { ...viewer.Policy, EnableAllFolders: true },
+    })).status, 204);
+    const movie = server.media!.item!.Id;
+    assert.equal((await server.administratorRequest('/Collections?Name=Double%20Bill&Ids=' + movie, { method: 'POST' })).status, 200);
+    assert.equal((await server.administratorRequest('/Playlists', { method: 'POST',
+      body: { Name: 'Home watchlist', MediaType: 'Video', UserId: id, Ids: [movie], IsPublic: false } })).status, 200);
+  }, true);
+  const movie = fixture.media!.item!.Id;
+  const { page, views, userRequest, deviceId } = await signIn(name, password, id);
+  const read = async (path: string, request = userRequest) => {
+    const response = await request(path);
+    assert.equal(response.status, 200, path);
+    return response.json();
+  };
+  const display = (user: string) => '/DisplayPreferences/usersettings?client=emby&userId=' + user;
+  const latest = (user: string, parent?: string) => '/Users/' + user + '/Items/Latest?IncludeItemTypes=Movie'
+    + (parent ? '&ParentId=' + parent : '');
+  const ids = (rows: View[]) => rows.map(row => row.Id);
+  const sibling = async () => ({
+    layout: (await read(display(fixture.userId), otherRequest)).CustomPrefs,
+    libraries: ids((await read('/UserViews', otherRequest)).Items),
+    configuration: (await read('/Users/Me', otherRequest)).Configuration,
+    latest: ids(await read(latest(fixture.userId), otherRequest)),
+  });
+  const before = await sibling();
+  assert.deepEqual(before.latest, [movie]);
+  const initial: View[] = (await views!.json()).Items;
+  const movies = initial.find(v => v.CollectionType === 'movies');
+  const playlist = initial.find(v => v.CollectionType === 'playlists');
+  const collection = initial.find(v => v.CollectionType === 'boxsets');
+  assert.ok(movies && playlist && collection, JSON.stringify(initial.map(({ Name, CollectionType }) => [Name, CollectionType])));
+  const title = page.locator('#indexPage .homeSectionsContainer .card[data-id="' + movie + '"]');
+  await title.first().waitFor({ state: 'visible' });
+  assert.deepEqual(ids(await read(latest(id))), [movie]);
+  for (const kind of ['FavoriteItems', 'PlayedItems']) {
+    assert.equal((await userRequest('/Users/' + id + '/' + kind + '/' + movie, { method: 'POST' })).status, 200);
+  }
+  assert.deepEqual(ids(await read(latest(id, movies.Id))), []);
+
+  const open = async (tab: Page) => {
+    await tab.goto(client.origin + '/index.html#/mypreferencesmenu');
+    await tab.locator('a.lnkHomePreferences:visible').click();
+    const form = tab.locator('form:has(#selectHomeSection1):visible');
+    await form.locator('.viewItem[data-viewid="' + playlist.Id + '"]').waitFor({ state: 'visible' });
+    return form;
+  };
+  const order = async (form: Locator) => form.locator('.viewItem').evaluateAll(nodes => nodes.map(n => n.getAttribute('data-viewid')));
+  const boxes = (form: Locator) => [
+    form.locator('.chkHidePlayedFromLatest'),
+    form.locator('.chkIncludeInLatest[data-folderid="' + movies.Id + '"]'),
+    form.locator('.chkIncludeInMyMedia[data-folderid="' + playlist.Id + '"]'),
+  ];
+  const landing = (form: Locator) => form.locator('.selectLanding[data-folderid="' + movies.Id + '"]');
+  const form = await open(page);
+  assert.deepEqual(await order(form), ids(initial));
+  const target = initial.filter(v => v.Id !== playlist.Id).reverse();
+  target.push(playlist);
+  for (const [index, item] of target.entries()) {
+    const position = (await order(form)).indexOf(item.Id);
+    assert.ok(position >= index);
+    for (let i = position; i > index; --i) {
+      await form.locator('.viewItem[data-viewid="' + item.Id + '"] .btnViewItemUp').click();
+    }
+  }
+  assert.deepEqual(await order(form), ids(target));
+  for (const input of boxes(form)) {
+    assert.equal(await input.isChecked(), true);
+    await input.locator('..').locator('.checkboxLabel').click();
+    assert.equal(await input.isChecked(), false);
+  }
+  await form.locator('#selectHomeSection1').selectOption('librarybuttons');
+  await form.locator('#selectHomeSection2').selectOption('latestmedia');
+  for (let index = 3; index <= 10; ++index) await form.locator('#selectHomeSection' + index).selectOption('none');
+  await landing(form).selectOption('favorites');
+  const posted = (pattern: RegExp) => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === fixture.origin && pattern.test(url.pathname) && response.request().method() === 'POST';
+  });
+  const [account, settings] = await Promise.all([
+    posted(/^\/Users(?:\/[^/]+)?\/Configuration$/iu), posted(/^\/DisplayPreferences\/usersettings$/iu),
+    form.locator('button[type="submit"]:visible').click(),
+  ]);
+  assert.equal(account.status(), 204);
+  assert.equal(settings.status(), 204);
+  const configuration = (await read('/Users/Me')).Configuration;
+  for (const [key, value] of Object.entries({ HidePlayedInLatest: false, LatestItemsExcludes: [movies.Id],
+    MyMediaExcludes: [playlist.Id], OrderedViews: ids(target) })) {
+    assert.deepEqual(account.request().postDataJSON()[key], value, key + ' sent');
+    assert.deepEqual(configuration[key], value, key + ' persisted');
+  }
+  const preferences = (await read(display(id))).CustomPrefs;
+  for (const [key, value] of Object.entries({ homesection0: 'librarybuttons', homesection1: 'latestmedia',
+    homesection6: 'none', ['landing-' + movies.Id]: 'favorites' })) {
+    assert.equal(settings.request().postDataJSON().CustomPrefs[key], value, key + ' sent');
+    assert.equal(preferences[key], value, key + ' persisted');
+  }
+  const visible = target.filter(v => v.Id !== playlist.Id);
+  assert.deepEqual(ids((await read('/UserViews?IncludeHidden=true')).Items), ids(target));
+  assert.deepEqual(ids((await read('/Users/' + id + '/Views')).Items), ids(visible));
+  // Root excludes this library. A direct library request still sees the watched movie.
+  assert.deepEqual(ids(await read(latest(id))), []);
+  assert.deepEqual(ids(await read(latest(id, movies.Id))), [movie]);
+
+  const next = await signIn(name, password, id);
+  assert.notEqual(next.deviceId, deviceId);
+  assert.deepEqual(ids((await next.views!.json()).Items), ids(visible));
+  const buttons = next.page.locator('#indexPage .homeLibraryButton');
+  await buttons.first().waitFor({ state: 'visible' });
+  assert.deepEqual(await buttons.locator('.homeLibraryText').allTextContents(), visible.map(view => view.Name));
+  assert.equal(await next.page.locator('#indexPage .card[data-id="' + movie + '"]').count(), 0);
+  const [favorites] = await Promise.all([
+    next.page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === fixture.origin && /\/Items$/iu.test(url.pathname)
+        && [...url.searchParams].some(([key, value]) => key.toLowerCase() === 'isfavorite' && value.toLowerCase() === 'true');
+    }),
+    buttons.nth(visible.indexOf(movies)).click(),
+  ]);
+  assert.equal(favorites.status(), 200);
+  assert.deepEqual(ids((await favorites.json()).Items), [movie]);
+  await next.page.locator('.page:not(.hide) .card[data-id="' + movie + '"]:visible').first().waitFor();
+  const restored = await open(next.page);
+  assert.deepEqual(await order(restored), ids(target));
+  for (const input of boxes(restored)) assert.equal(await input.isChecked(), false);
+  assert.equal(await landing(restored).inputValue(), 'favorites');
+  assert.equal(await restored.locator('#selectHomeSection1').inputValue(), 'librarybuttons');
+  assert.deepEqual(await sibling(), before);
+  check({ movie, viewOrder: ids(target), visible: ids(visible), landing: 'favorites' });
+});
