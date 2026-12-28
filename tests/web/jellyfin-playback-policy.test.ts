@@ -5,7 +5,7 @@ import { administrator, openDashboardUsers } from './fixtures/dashboard/administ
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
 
-test('Jellyfin Web retains catalog and favorites across a playback restriction and a dashboard grant', {
+test('Jellyfin Web retains catalog and favorites across a playback restriction, a grant and live resume policy changes', {
   timeout: 240000,
 }, async t => {
   const { fixture, client, page, signIn, check } = await administrator(t, undefined, true);
@@ -102,27 +102,91 @@ test('Jellyfin Web retains catalog and favorites across a playback restriction a
   assert.equal(current.PlayAccess, 'Full');
   assert.equal(current.CanDownload, false);
   assert.equal(current.UserData.IsFavorite, true);
-  const { page: device } = await signIn(username, password, id);
-  const allowed = await open(device);
-  assert.equal(allowed.dto.PlayAccess, 'Full');
-  assert.equal(await allowed.favorite.getAttribute('data-isfavorite'), 'true');
-  const status = (suffix: string) => device.waitForResponse(response => {
-    const url = new URL(response.url());
-    return url.origin === fixture.origin && url.pathname.endsWith(suffix) && response.request().method() === 'POST';
-  });
-  const [negotiation, started] = await Promise.all([
-    status('/Items/' + movie + '/PlaybackInfo'), status('/Sessions/Playing'), allowed.play.click(),
-  ]);
-  assert.equal(negotiation.status(), 200);
-  assert.equal(started.status(), 204);
-  assert.equal(started.request().postDataJSON().ItemId, movie);
-  await device.waitForFunction(() => {
-    const video = document.querySelector<HTMLVideoElement>('video.htmlvideoplayer');
-    return video && !video.paused && !video.error && video.videoWidth > 0 && video.currentTime >= 2;
-  });
-  const [stopped] = await Promise.all([status('/Sessions/Playing/Stopped'), device.goBack()]);
-  assert.equal(stopped.status(), 204);
-  assert.equal(stopped.request().postDataJSON().ItemId, movie);
+  const configPath = '/System/Configuration';
+  await page.goto(client.origin + '/index.html#/dashboard/playback/resume');
+  const panel = page.locator('#playbackConfigurationPage');
+  async function saveResume(minimum: number, maximum: number) {
+    const values = { MinResumePercentage: minimum, MaxResumePercentage: maximum, MinResumeDuration: 0,
+      MinAudiobookResume: 2, MaxAudiobookResume: 4 };
+    for (const [name, value] of Object.entries(values)) {
+      await panel.locator('input[name="' + name + '"]').fill(String(value));
+    }
+    const [post] = await Promise.all([
+      page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.origin === fixture.origin && url.pathname === configPath && response.request().method() === 'POST';
+      }),
+      panel.locator('button[type="submit"]').click(),
+    ]);
+    assert.equal(post.status(), 204);
+    const read = await fixture.administratorRequest(configPath);
+    assert.equal(read.status, 200);
+    const persisted = await read.json(), sent = post.request().postDataJSON();
+    for (const [name, value] of Object.entries({ MinResumePct: minimum, MaxResumePct: maximum, MinResumeDurationSeconds: 0,
+      MinAudiobookResume: 2, MaxAudiobookResume: 4 })) {
+      assert.equal(sent[name], value, name);
+      assert.equal(persisted[name], value, name);
+    }
+  }
+
+  async function play(savedTicks: number) {
+    const { page: device } = await signIn(username, password, id);
+    const allowed = await open(device);
+    assert.equal(allowed.dto.PlayAccess, 'Full');
+    assert.equal(allowed.dto.UserData.PlaybackPositionTicks, savedTicks);
+    assert.equal(await allowed.favorite.getAttribute('data-isfavorite'), 'true');
+    assert.equal(await allowed.play.getAttribute('title'), savedTicks ? 'Resume' : 'Play');
+    const status = (suffix: string) => device.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === fixture.origin && url.pathname.endsWith(suffix) && response.request().method() === 'POST';
+    });
+    const [negotiation, started] = await Promise.all([
+      status('/Items/' + movie + '/PlaybackInfo'), status('/Sessions/Playing'), allowed.play.click(),
+    ]);
+    assert.equal(negotiation.status(), 200);
+    if (savedTicks) assert.equal(negotiation.request().postDataJSON().StartTimeTicks, savedTicks);
+    assert.equal(started.status(), 204);
+    assert.equal(started.request().postDataJSON().ItemId, movie);
+    await device.waitForFunction(seconds => {
+      const video = document.querySelector<HTMLVideoElement>('video.htmlvideoplayer');
+      return video && !video.paused && !video.error && !video.seeking && video.videoWidth > 0 && video.currentTime >= seconds + 3;
+    }, savedTicks / 10000000);
+    const [stopped] = await Promise.all([status('/Sessions/Playing/Stopped'), device.goBack()]);
+    assert.equal(stopped.status(), 204);
+    const report = stopped.request().postDataJSON();
+    assert.equal(report.ItemId, movie);
+    assert.ok(report.PositionTicks > savedTicks);
+    return Number(report.PositionTicks);
+  }
+
+  async function checkProgress(position: number, played: boolean) {
+    // Read through the original, still logged-in viewer, outside the
+    // playback tab's detail cache. The administrator owns no progress.
+    const detail = await account.userRequest(items);
+    assert.equal(detail.status, 200);
+    const { UserData } = await detail.json();
+    assert.equal(UserData.IsFavorite, true);
+    assert.equal(UserData.Played, played);
+    assert.equal(UserData.PlaybackPositionTicks, position);
+    const resume = '/UserItems/Resume?MediaTypes=Video&UserId=';
+    const list = await account.userRequest(resume + id);
+    assert.equal(list.status, 200);
+    const rows = await list.json();
+    assert.deepEqual(rows.Items.map((item: { Id: string }) => item.Id), position ? [movie] : []);
+    if (position) assert.equal(rows.Items[0].UserData.PlaybackPositionTicks, position);
+    const own = await fixture.administratorRequest(resume + fixture.userId);
+    assert.equal(own.status, 200);
+    assert.deepEqual((await own.json()).Items, []);
+  }
+
+  await saveResume(1, 90);
+  const position = await play(0);
+  await checkProgress(position, false);
+  await saveResume(0, 1);
+  // A configuration change does not rewrite an existing user's position.
+  await checkProgress(position, false);
+  const completed = await play(position);
+  await checkProgress(0, true);
   assert.deepEqual(attempts, []);
-  check({ movie, username, restricted: true, favorite: true, granted: true, stopped: true });
+  check({ movie, username, restricted: true, favorite: true, granted: true, stopped: true, position, completed });
 });
