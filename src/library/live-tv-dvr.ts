@@ -73,6 +73,7 @@ interface PendingJob {
   readers: Set<Promise<void>>;
   finishing: boolean;
   writing: boolean;
+  channel?: NativeItemEntity;
   path?: string;
   readPath?: string;
   spool?: string | null;
@@ -268,6 +269,17 @@ export class LiveTvDvr {
       if (job.writing && typeof job.path === 'string' && job.path) paths.push(job.path);
     }
     return paths;
+  }
+
+  activeRecordingInfo(item: { Path?: string | null }) {
+    if (!item.Path || !this.#jobs.size || this.#lifetime.signal.aborted) return;
+    for (const [id, job] of this.#jobs) {
+      // The recording DTO follows the exact path and live timer. The broader
+      // deletion guard below also protects aliases during cancellation.
+      if (!job.writing || job.path !== item.Path || job.controller.signal.aborted || !job.channel) continue;
+      const timer = this.#timers.get(id);
+      if (timer?.Status === 'InProgress') return { timer, channel: job.channel };
+    }
   }
 
   isActiveRecording(item: string | { Path?: string | null } | null | undefined) {
@@ -766,6 +778,7 @@ export class LiveTvDvr {
           const saved = await this.timers.updateRecordingTimer(timer, { Status: 'InProgress' });
           if (!saved) job.controller.abort();
           signal.throwIfAborted();
+          job.channel = channel;
           job.writing = true;
           if (!job.publication!.fileIdentity) return;
           const { seriesPath } = job.publication!;
@@ -804,6 +817,7 @@ export class LiveTvDvr {
       interrupted = this.#lifetime.signal.aborted && !job.controller.signal.aborted && Date.now() < end;
       clearTimeout(job.deadline);
       job.writing = false;
+      job.channel = undefined;
       job.finishing = true;
     }
     for (const release of [() => reader?.close(), () => bridge?.release(), () => input?.close()]) {

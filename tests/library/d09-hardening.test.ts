@@ -71,13 +71,20 @@ fs.unlinkSync(src);
       RecordingPath: recordingRoot, RecordingPostProcessor: process.execPath,
       RecordingPostProcessorArguments: `"${script}" "{path}"`,
     }), release() {} },
-    library: { itemCreation: { getItemById: async () => ({ Type: 'LiveTvChannel' }) } },
+    library: { itemCreation: { getItemById: async () => ({ Type: 'LiveTvChannel', Name: 'Channel one' }) } },
     mediaSources: { getMediaSources: async () => [source] },
     liveStreams: { openOwned: async () => ({
       MediaSource: source, async release() {},
       openRead: async () => ({ async close() {}, stream: (async function* () {
         yield footage;
         activeChecks.push({ activePaths: dvr.activeRecordingPaths(), matched: dvr.isActiveRecording({ Path: dvr.activeRecordingPaths()[0] }) });
+        const Path = dvr.activeRecordingPaths()[0];
+        const active = requireFixture(dvr.activeRecordingInfo({ Path }), 'timer for the growing file');
+        assert.equal(active.timer.Id, initialTimer.Id);
+        assert.equal(active.timer.Status, 'InProgress');
+        assert.equal(active.channel.Name, 'Channel one');
+        assert.equal(dvr.activeRecordingInfo({ Path: Path.toUpperCase() }), undefined);
+        assert.equal(dvr.activeRecordingInfo({ Path: Path + '.other' }), undefined);
       })() }),
     }) },
     timers: {
@@ -108,6 +115,7 @@ fs.unlinkSync(src);
   assert.equal(activeChecks[0].matched, true);
   assert.deepEqual(dvr.activeRecordingPaths(), []);
   assert.equal(dvr.isActiveRecording({ Path: recordingPath }), false);
+  assert.equal(dvr.activeRecordingInfo({ Path: recordingPath }), undefined);
 });
 
 test('D09-02: planSeriesEpisodes short-circuits Completed timers (both auto and manual)', async () => {

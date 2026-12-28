@@ -19,6 +19,8 @@ import { DomainStore } from '../../src/database/domain-store.js';
 import { LibraryService } from '../../src/library/library-service.js';
 import { LiveTvService } from '../../src/library/live-tv-service.js';
 import { LiveTvRecordingsService } from '../../src/library/live-tv-recordings-service.js';
+import { decodeLiveTvDocument, indexLiveTvDocument } from '../../src/library/live-tv-state.js';
+import { stringifyNativeJson } from '../../src/core/json.js';
 import { createPostgresRecordingQuery } from '../../src/library/postgres-live-tv-recordings-query.js';
 import { MetadataImageAssets } from '../../src/metadata/image-assets.js';
 import { idKey, guid, mapRecord, loadLibrary, repositoryValue } from '../../src/library/records.js';
@@ -418,9 +420,41 @@ test('existing recordings match actual native manager and EF queries through Pos
       const target = nativeRows.BaseItems.find(row => idKey(row.Id) === idKey(id(index)));
       await database.update('BaseItems', { Id: target!.Id }, { Path });
     }
-    const activeRecordings = await library.queryLiveTvRecordings({ isinprogress: true, enableimages: false }, { user, folderIds: folders.folderIds });
+    const timerSource = JSON.stringify([{ Id: 'capture-A', SeriesTimerId: 'schedule-B', ChannelId: 'station',
+      StartDate: '2026-01-01T10:00:00Z', EndDate: '2026-01-01T12:00:00Z', Status: 'InProgress',
+      IsSeries: true, EpisodeTitle: 'Morning game', Tags: ['LIVE', 'sports', 'Premiere'], PrePaddingSeconds: 30, PostPaddingSeconds: 60 }]);
+    const [timer] = decodeLiveTvDocument('timers', timerSource).entries;
+    const [indexed] = indexLiveTvDocument('timers', timerSource).rows;
+    assert.ok(timer && indexed);
+    const channel = { Name: 'Sports Channel', Path: null, ImageInfos: [{ Type: 'Primary', DateModified: timer.StartDate }] };
+    library.options.activeRecordingInfo = item => idKey(item.Id) === idKey(id(11)) ? { timer, channel } : undefined;
+    const readActive = () => library!.queryLiveTvRecordings({ isinprogress: true, enableimages: false }, { user, folderIds: folders.folderIds });
+    const activeRecordings = await readActive();
     assert.deepEqual(activeRecordings.Items.map(item => idKey(item.Id)).sort(), [idKey(id(10)), idKey(id(11))]);
     assert.equal(activeRecordings.TotalRecordCount, 2);
+    const capture = activeRecordings.Items.find(item => idKey(item.Id) === idKey(id(11)));
+    assert.ok(capture);
+    assert.equal(capture.Type, 'Recording');
+    assert.equal(capture.Status, 'InProgress');
+    assert.equal(capture.TimerId, indexed.internalId);
+    assert.equal(capture.SeriesTimerId, indexed.seriesTimerInternalId);
+    assert.equal(capture.EpisodeTitle, 'Morning game');
+    assert.equal(capture.StartDate, indexed.dto.StartDate);
+    assert.equal(capture.EndDate, indexed.dto.EndDate);
+    assert.equal(capture.ChannelName, channel.Name);
+    assert.match(String(capture.ChannelPrimaryImageTag), /^[a-f0-9]{32}$/u);
+    assert.deepEqual([capture.IsSeries, capture.IsSports, capture.IsLive, capture.IsPremiere, capture.IsMovie, capture.IsNews,
+      capture.IsKids, capture.IsRepeat], [true, true, true, true, false, false, false, false]);
+    assert.equal(capture.CompletionPercentage, 0);
+    assert.equal(capture.CanDownload, false);
+    assert.equal(capture.RunTimeTicks, null);
+    assert.doesNotMatch(stringifyNativeJson(capture)!, /RunTimeTicks|capture-A|schedule-B/u);
+    assert.equal(activeRecordings.Items.find(item => idKey(item.Id) === idKey(id(10)))?.Type, 'Movie');
+    library.options.activeRecordingInfo = () => undefined;
+    const finished = (await readActive()).Items.find(item => idKey(item.Id) === idKey(id(11)));
+    assert.equal(finished?.Type, 'Episode');
+    assert.equal(finished?.TimerId, undefined);
+    assert.equal(finished?.CanDownload, undefined);
     report.activePaths = projection(activeRecordings);
   } catch (error) { failure = error; }
   finally {

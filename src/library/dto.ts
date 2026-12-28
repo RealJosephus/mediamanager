@@ -6,7 +6,8 @@ import { loadStreams, selectDefaultTracks } from './media-streams.js';
 import { withNativeNulls, withNativeFloats } from '../core/json.js';
 import { failureProperty } from '../core/operation-failure.js';
 import type { ItemSortConfiguration } from '../database/postgres-item-query-contracts.js';
-import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
+import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
+import { timerDates, timerId } from './live-tv-state.js';
 import { clrTrim, clrTrimStart } from '../metadata/whitespace.js';
 import { metadataSortName } from '../metadata/sort-cache.js';
 import { nativePersonIdentity, nativeItemByNameFolderName } from './identity.js';
@@ -29,7 +30,7 @@ import { resolveSeries } from './series-reference.js';
 import { ownedExtraCountKey, queryPostgresOwnedExtraCounts } from './postgres-owned-media-query.js';
 import { parentChainForItem } from './collection-membership.js';
 import type { UserDataItem, UserDataState } from '../sessions/user-data-contracts.js';
-import type { DtoCacheEntries, DtoImageRow, DtoItem, DtoMediaSource, DtoNamedItem, DtoOptions,
+import type { ActiveRecordingInfo, DtoCacheEntries, DtoImageRow, DtoItem, DtoMediaSource, DtoNamedItem, DtoOptions,
   DtoRowCaches, DtoSelection, DtoState, DtoViewer, ItemDto, PersonDto, ScopedDtoState } from './dto-contracts.js';
 type OptionalText = string | null | undefined;
 export interface DtoQuery {
@@ -794,6 +795,35 @@ export async function projectSearchHints(items: readonly DtoItem[], state: DtoSt
   return output;
 }
 
+function attachActiveRecording(dto: ItemDto, { timer, channel }: ActiveRecordingInfo) {
+  const tagged = (name: string) => timer.Tags?.some(tag => ordinalIgnoreCaseEquals(tag, name)) ?? false;
+  dto.Type = 'Recording';
+  dto.CanDownload = false;
+  dto.RunTimeTicks = null;
+  if (dto.SeriesName) dto.Name = dto.SeriesName;
+  dto.TimerId = timer.Id ? timerId(timer.Id) : undefined;
+  dto.SeriesTimerId = timer.SeriesTimerId ? timerId(timer.SeriesTimerId) : undefined;
+  Object.assign(dto, timerDates(timer));
+  dto.Status = String(timer.Status);
+  dto.EpisodeTitle = timer.EpisodeTitle;
+  dto.IsRepeat = timer.IsRepeat;
+  dto.IsMovie = timer.IsMovie;
+  dto.IsSeries = timer.IsSeries;
+  dto.IsSports = tagged('Sports');
+  dto.IsLive = tagged('Live');
+  dto.IsNews = tagged('News');
+  dto.IsKids = tagged('Kids');
+  dto.IsPremiere = tagged('Premiere');
+  // Match LiveTvManager.AddInfoToRecordingDto, including its integer division
+  // by padded end ticks before multiplication. This is not a duration ratio.
+  const start = dateTicks(timer.StartDate) - BigInt(timer.PrePaddingSeconds) * 10000000n;
+  const end = dateTicks(timer.EndDate) + BigInt(timer.PostPaddingSeconds) * 10000000n;
+  dto.CompletionPercentage = Number((dateTicks(new Date().toISOString()) - start) / end * 100n);
+  dto.ChannelName = channel.Name;
+  const primary = channel.ImageInfos?.find(image => image.Type === 'Primary' || image.Type === 0);
+  if (primary) dto.ChannelPrimaryImageTag = imageTagAndBlurHash({}, channel, { ImageType: 0, DateModified: primary.DateModified });
+}
+
 const audioTypes: Readonly<Record<string, string | undefined>> = Object.fromEntries(
   ['Mono', 'Stereo', 'Dolby', 'DolbyDigital', 'Thx', 'Atmos'].map((value, index) => [index, value]));
 export async function projectItem<State extends ScopedDtoState<State>>(item: DtoItem, state: State, user: DtoUserOption, selected: DtoSelection, options: DtoOptions): Promise<ItemDto> {
@@ -1069,6 +1099,8 @@ export async function projectItem<State extends ScopedDtoState<State>>(item: Dto
     collectionFolders: options.collectionFolders ?? (() => state.library.getCollectionFolders(item, state)), isActiveRecording: options.isActiveRecording, precomputedFolders: selected.precomputedDeleteFolders !== false,
     channelCanDelete: state.channelCanDelete,
   });
+  const recording = options.activeRecordingInfo?.(item);
+  if (recording) attachActiveRecording(dto, recording);
   withNativeFloats(dto, ['CriticRating', 'CommunityRating', 'NormalizationGain', 'AlbumNormalizationGain']);
   return withNativeNulls(dto, ['ChannelId', ...(has('ParentId') ? ['ParentId'] : []),
     ...(item.Type === 'Episode' ? ['SeasonId', 'SeriesId'] : item.Type === 'Season' ? ['SeriesId'] : [])]);

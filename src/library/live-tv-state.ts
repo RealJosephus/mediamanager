@@ -139,13 +139,17 @@ export function decodeLiveTvDocument(kind: LiveTvStateKind, text: StateText): De
 
 const bytes = (value: string | null) => value == null ? null : Buffer.from(nativeTextBytes(value)).toString('hex');
 export const recordingRetentionKey = (id: unknown) => typeof id === 'string' ? `${id.length}:${bytes(ordinalIgnoreCaseKey(id))}` : null;
-const internalId = (value: string | null) => md5Guid(lowerInvariant('Emby' + (value ?? '') + '4'));
+export const timerId = (value: string | null | undefined) => md5Guid(lowerInvariant('Emby' + (value ?? '') + '4'));
 const itemId = (value: string | null, type: 'LiveTvChannel' | 'LiveTvProgram') =>
   md5Guid(`MediaBrowser.Controller.LiveTv.${type}` + lowerInvariant('Emby' + (value ?? '') + '4'));
 
-function dto(entry: StateEntry) {
+export function timerDates(entry: StateEntry) {
   const states = dateStates.get(entry);
-  const shared = { StartDate: writeNativeDate(entry.StartDate, states?.StartDate), EndDate: writeNativeDate(entry.EndDate, states?.EndDate),
+  return { StartDate: writeNativeDate(entry.StartDate, states?.StartDate), EndDate: writeNativeDate(entry.EndDate, states?.EndDate) };
+}
+
+function dto(entry: StateEntry) {
+  const shared = { ...timerDates(entry),
     Priority: entry.Priority, PrePaddingSeconds: entry.PrePaddingSeconds, PostPaddingSeconds: entry.PostPaddingSeconds,
     IsPrePaddingRequired: entry.IsPrePaddingRequired, IsPostPaddingRequired: entry.IsPostPaddingRequired, KeepUntil: entry.KeepUntil };
   return 'Days' in entry ? { ...shared, RecordAnyTime: entry.RecordAnyTime, SkipEpisodesInLibrary: entry.SkipEpisodesInLibrary,
@@ -156,8 +160,8 @@ function dto(entry: StateEntry) {
 export function indexLiveTvDocument(kind: LiveTvStateKind, text: StateText) {
   const decoded = decodeLiveTvDocument(kind, text);
   return { issue: decoded.issue, rows: decoded.entries.map(entry => entry == null ? null : {
-    internalId: internalId(entry.Id), channelInternalId: itemId(entry.ChannelId, 'LiveTvChannel'),
-    programInternalId: itemId(entry.ProgramId, 'LiveTvProgram'), seriesTimerInternalId: internalId(entry.SeriesTimerId),
+    internalId: timerId(entry.Id), channelInternalId: itemId(entry.ChannelId, 'LiveTvChannel'),
+    programInternalId: itemId(entry.ProgramId, 'LiveTvProgram'), seriesTimerInternalId: timerId(entry.SeriesTimerId),
     id: bytes(entry.Id), name: bytes(entry.Name), programId: bytes(entry.ProgramId), seriesId: bytes(entry.SeriesId),
     channelId: bytes(entry.ChannelId), overview: bytes(entry.Overview),
     seriesTimerId: bytes(entry.SeriesTimerId), startDate: entry.StartDate, endDate: entry.EndDate, status: String(entry.Status),

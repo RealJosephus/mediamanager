@@ -439,6 +439,7 @@ export type CurrentLibraryOptions = Omit<LibraryServiceOptions, 'store' | 'confi
   filterSourceIds(db: PostgresDatabase, user: LibraryUser | null, ids: readonly string[]): Promise<ReadonlySet<string>>;
   activeRecordingPaths?(): readonly string[];
   isActiveRecording?(item: NativeItemEntity): boolean;
+  activeRecordingInfo?: DtoOptions['activeRecordingInfo'];
   getImageDimensions?: DtoOptions['getImageDimensions'];
 };
 export type LibraryEvent = { Item: MonitorEventItem; Parent: MonitorEventItem | null; UpdateReason?: number };

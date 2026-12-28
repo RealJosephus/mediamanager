@@ -9,14 +9,13 @@ import { readNativeImageRows } from '../database/native-relation-order.js';
 import { decodeNativeTextBytes } from '../database/native-text.js';
 import { cloneNativeValue, stringifyNativeJson } from '../core/json.js';
 import { tokenizeJson } from '../core/json-tokens.js';
-import { md5Guid, lowerInvariant } from '../core/identity.js';
 import { quoteIdentifier as q } from '../database/model.js';
 import { nativeGuid } from '../users/native.js';
 import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { loadPostgresRowsByIds } from './postgres-library-query.js';
 import { queryPostgresLiveTvTimerPage } from './postgres-live-tv-timers-query.js';
 import { imageTagAndBlurHash } from './dto-inherited-images.js';
-import { decodeLiveTvDocument, indexLiveTvDocument, liveTvStateKey, liveTvStateVersion, recordingRetentionKey } from './live-tv-state.js';
+import { decodeLiveTvDocument, indexLiveTvDocument, liveTvStateKey, liveTvStateVersion, recordingRetentionKey, timerId } from './live-tv-state.js';
 import { guideProgramId } from './live-tv-guide-program.js';
 import { planSeriesEpisodes, recordingPadding as padding, selectTimerFields as select, seriesTimerSettings } from './live-tv-series-schedule.js';
 import { writeNativeDate } from './native-item-data.js';
@@ -91,7 +90,6 @@ function stateText(value: unknown) {
 }
 const text = stateText;
 const present = (value: Text): value is string => value != null && value !== '';
-const timerId = (value: Text) => md5Guid(lowerInvariant('Emby' + (value ?? '') + '4'));
 const days: readonly LiveTvWeekday[] = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const filenames: Record<LiveTvStateKind, string> = { timers: 'timers.json', seriesTimers: 'seriestimers.json' };
 const nonblank = (value: unknown): value is string => typeof value === 'string' && clrTrim(value) !== '';

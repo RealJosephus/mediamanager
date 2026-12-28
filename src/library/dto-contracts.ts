@@ -13,6 +13,7 @@ import type { ItemImageTags } from './dto-inherited-images.js';
 import type { LibraryIdentityOptions } from './identity.js';
 import type { MediaStreamProjection, StreamProjectionOptions } from './media-streams.js';
 import type { NativeItemEntity } from './native-item-entity-contracts.js';
+import type { LiveTvTimer } from './live-tv-state.js';
 import type { PathSubstitution } from './path-substitution.js';
 import type { projectExternalUrls } from './external-urls.js';
 import type { queryPostgresOwnedExtraCounts } from './postgres-owned-media-query.js';
@@ -160,6 +161,11 @@ export interface DtoSelection {
   addCurrentProgram?: boolean;
   precomputedDeleteFolders?: boolean;
 }
+export interface ActiveRecordingInfo {
+  timer: LiveTvTimer;
+  channel: Pick<NativeItemEntity, 'Name' | 'Path' | 'ImageInfos'>;
+}
+
 export interface DtoOptions extends Omit<StreamProjectionOptions, 'configuration' | 'expandPath'>,
   Omit<LibraryIdentityOptions, 'configuration'>, NonNullable<Parameters<typeof projectExternalUrls>[2]> {
   serverId?: string;
@@ -177,6 +183,7 @@ export interface DtoOptions extends Omit<StreamProjectionOptions, 'configuration
   logger?: { error?(error: unknown, detail: string): unknown };
   collectionFolders?(): ValueOrTask<readonly DtoItem[]>;
   isActiveRecording?(item: DtoItem): unknown;
+  activeRecordingInfo?(item: DtoItem): ActiveRecordingInfo | undefined;
 }
 
 export interface DtoMediaSource {
@@ -225,6 +232,9 @@ type RelatedProjection = 'ChannelNumber' | 'ChannelType' | 'ChannelPrimaryImageT
 export interface ItemDto extends ItemImageTags, Partial<Record<ItemFlags | ItemText | ItemNumbers | ItemEnums | ItemDates | RelatedProjection, unknown>> {
   Id: string;
   Type: string;
+  TimerId?: string;
+  SeriesTimerId?: string;
+  CompletionPercentage?: number;
   PlaylistItemId?: string;
   ListItemEntryId?: string;
   TagItems?: { Name: string; Id?: string }[];

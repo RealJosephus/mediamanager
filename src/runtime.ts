@@ -879,6 +879,7 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
         queueLibraryScan: () => { void tasks.queueScheduled(refreshLibraryTaskId).catch(onError); } });
       liveTvTimers.dvr = dvr;
       library.options.isActiveRecording = item => dvr.isActiveRecording(item);
+      library.options.activeRecordingInfo = item => dvr.activeRecordingInfo(item);
       library.options.activeRecordingPaths = () => dvr.activeRecordingPaths();
       rollback.push(() => dvr.close());
     }
