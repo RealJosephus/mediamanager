@@ -64,6 +64,8 @@ export function checkResourceRevision(request: Request, scope: string, current: 
   }
 }
 
-export function accountRevisionCheck(context: Pick<RouteContext, 'auth' | 'request'>, users: Pick<UserService, 'getUserDto'>) {
-  return configurationCheck(context.request, 'user', (user: UserSnapshot) => users.getUserDto(user, context.auth.IsAdministrator));
+export function accountRevisionCheck(context: Pick<RouteContext, 'auth' | 'request'>, users: Pick<UserService, 'getUserDto'>,
+  includeSubtitlePermissions = false) {
+  return configurationCheck(context.request, 'user', (user: UserSnapshot) =>
+    users.getUserDto(user, context.auth.IsAdministrator, includeSubtitlePermissions));
 }

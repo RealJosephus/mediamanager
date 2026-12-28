@@ -169,7 +169,7 @@ interface PolicyUpdateOptions {
   currentToken?: string | null;
   editBlockedAccess?: boolean;
   embySubtitlePolicy?: { download: boolean | undefined; remove: boolean | undefined };
-  copiedSubtitlePermissions?: SubtitlePermissions;
+  storedSubtitlePermissions?: SubtitlePermissions;
   check?: AccountCheck;
 }
 
@@ -493,9 +493,13 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     };
   }
 
-  getUserDto(user: UserSnapshot | null | undefined, administration = false) {
+  getUserDto(user: UserSnapshot | null | undefined, administration = false, includeSubtitlePermissions = false) {
     if (!user) throw domainError(404, 'User not found');
     const Policy = administration ? this.getPolicy(user, true) : user.Policy;
+    if (administration && includeSubtitlePermissions) {
+      const { download, remove } = subtitlePermissions(user.Permissions);
+      Object.assign(Policy, { EnableEmbySubtitleDownloading: download, EnableEmbySubtitleDeletion: remove });
+    }
     const Configuration = this.getConfiguration(user);
     return { Name: user.Username, ServerId: this.serverId, Id: wireGuid(user.Id), PrimaryImageTag: this.primaryImageTag(user), HasPassword: true, HasConfiguredPassword: true, HasConfiguredEasyPassword: false,
     EnableAutoLogin: user.EnableAutoLogin, LastLoginDate: wireDate(user.LastLoginDate), LastActivityDate: wireDate(user.LastActivityDate),
@@ -759,7 +763,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
   }
 
   async #updatePolicy(id: unknown, request: unknown, { currentToken = null, editBlockedAccess, embySubtitlePolicy,
-    copiedSubtitlePermissions, check }: PolicyUpdateOptions) {
+    storedSubtitlePermissions, check }: PolicyUpdateOptions) {
     const policy = normalizeMembers(request, defaultPolicy());
     for (const key of ['AuthenticationProviderId', 'PasswordResetProviderId'] as const) {
       const value = policy[key];
@@ -769,7 +773,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
       const user = await this.loadUser(database, id);
       if (!user) throw domainError(404, 'User not found');
       check?.(user);
-      const grants = copiedSubtitlePermissions ?? subtitlePermissions(user.Permissions);
+      const grants = storedSubtitlePermissions ?? subtitlePermissions(user.Permissions);
       if (embySubtitlePolicy) {
         const { download, remove } = embySubtitlePolicy;
         const existing = user.Policy.EnableSubtitleManagement;
@@ -782,7 +786,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
           }
           if (download !== undefined) {
             policy.EnableSubtitleManagement = existing && download;
-            grants.download = download && !existing;
+            grants.download = download && (grants.download || !existing);
           }
           if (remove !== undefined) grants.remove = remove;
         }

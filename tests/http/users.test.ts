@@ -646,7 +646,7 @@ test('Emby reports effective subtitle operations without persisting elevation or
   type Policy = TestedUser['Policy'] & { EnableSubtitleDownloading?: boolean };
   const read = async (prefix = '/emby') => (await request<{ Policy: Policy }>(prefix + path, { token: adminToken })).data.Policy;
   const save = async (body: object, prefix = '/emby') =>
-    (await request(prefix + path + '/Policy', { method: 'POST', token: adminToken, body })).status;
+    (await request(prefix + path + '/Policy', { method: 'POST', token: adminToken, body: { ...body } })).status;
   const rights = (policy: Policy) => [policy.EnableSubtitleDownloading, policy.EnableSubtitleManagement];
   assert.deepEqual(rights(await read()), [false, false]);
   assert.equal(await save({ ...await read(), EnableSubtitleDownloading: 'true' }), 400);
@@ -706,6 +706,55 @@ test('Emby reports effective subtitle operations without persisting elevation or
     assert.deepEqual(rights(await read('')), [undefined, false]);
     assert.deepEqual(rights(await read()), [false, false]);
   }
+});
+
+test('only an elevated review can change the stored Emby grants through native account management', async t => {
+  const { runtime, request, adminToken } = await setup(t);
+  const user = await runtime.users.createUser({ Name: 'Reviewed delegate' });
+  const path = '/Users/' + user.Id, query = '?includeSubtitlePermissions=true';
+  const admin = { token: adminToken, device: 'admin-device' };
+  type Policy = TestedUser['Policy'] & { EnableEmbySubtitleDownloading?: boolean; EnableEmbySubtitleDeletion?: boolean;
+    EnableSubtitleDownloading?: boolean };
+  const read = async (target = path + query, credentials = admin) => {
+    const result = await request<{ Policy: Policy }>(target, credentials);
+    assert.equal(result.status, 200);
+    return { policy: result.data.Policy, tag: result.headers.get('etag')! };
+  };
+  const stored = ({ policy }: { policy: Policy }) =>
+    [policy.EnableEmbySubtitleDownloading, policy.EnableEmbySubtitleDeletion, policy.EnableSubtitleManagement];
+  const save = async (body: object, tag?: string, target = path + '/Policy' + query) =>
+    (await request(target, { ...admin, method: 'POST', headers: tag ? { 'If-Match': tag } : {}, body: { ...body } })).status;
+  const login = await request('/Users/AuthenticateByName', { method: 'POST', body: { Username: user.Name, Pw: '' } });
+  const viewer = { token: login.data.AccessToken, device: 'http-device' };
+  const plain = await read(path), before = await read();
+  assert.deepEqual(stored(plain), [undefined, undefined, false]);
+  assert.deepEqual(stored(before), [false, false, false]);
+  assert.notEqual(before.tag, plain.tag);
+  const both = { ...before.policy, EnableEmbySubtitleDeletion: true, EnableEmbySubtitleDownloading: true };
+  assert.equal(await save(both), 428);
+  assert.equal(await save(both, '*'), 428);
+  assert.equal(await save(both, plain.tag), 412);
+  assert.equal(await save({ ...both, EnableEmbySubtitleDownloading: 'true' }, before.tag), 400);
+  assert.equal(await save({ ...both, EnableEmbySubtitleDeletion: undefined }, before.tag), 400);
+  assert.equal(await save(both, undefined, path + '/Policy'), 204);
+  assert.deepEqual(stored(await read()), [false, false, false]);
+  assert.equal(await save(both, (await read()).tag), 204);
+  assert.deepEqual(stored(await read()), [true, true, false]);
+  assert.deepEqual(stored(await read(path + query, viewer)), [undefined, undefined, false]);
+  assert.deepEqual(stored(await read(path)), [undefined, undefined, false]);
+  const linked = await read('/emby' + path + query);
+  assert.deepEqual(stored(linked), [undefined, undefined, true]);
+  assert.equal(linked.policy.EnableSubtitleDownloading, true);
+  const stale = await read();
+  assert.equal(await save({ ...linked.policy, EnableSubtitleManagement: false }, undefined, '/emby' + path + '/Policy'), 204);
+  assert.equal(await save(both, stale.tag), 412);
+  assert.deepEqual(stored(await read()), [true, false, false]);
+  // An unrelated edit through the linked API must preserve an independent download grant.
+  assert.equal(await save({ ...both, EnableSubtitleManagement: true }, (await read()).tag), 204);
+  assert.equal(await save((await read('/emby' + path)).policy, undefined, '/emby' + path + '/Policy'), 204);
+  assert.deepEqual(stored(await read()), [true, true, true]);
+  assert.equal(await save(before.policy, (await read()).tag), 204);
+  assert.deepEqual(stored(await read()), [false, false, false]);
 });
 
 test('Emby parental controls round-trip inclusive tags without reversing native restrictions', async t => {

@@ -240,8 +240,9 @@ function modelObject(value: UserBodyValue | undefined): UserBodyObject | undefin
   if (value !== null && typeof value === 'object' && !Array.isArray(value)) return value;
 }
 
-export function validateUserBody(kind: UserRequestKind, body: ParsedRequestBody, emby = false) {
-  const fields = (emby ? embySchemas : schemas)[kind];
+export function validateUserBody(kind: UserRequestKind, body: ParsedRequestBody, emby = false, includeSubtitlePermissions = false) {
+  const fields = emby ? embySchemas[kind] : kind === 'policy' && includeSubtitlePermissions
+    ? { ...policy, EnableEmbySubtitleDownloading: bool, EnableEmbySubtitleDeletion: bool } : schemas[kind];
   if (!fields) throw new TypeError(`Unsupported user request: ${kind}`);
   const raw: RawTokens = new WeakMap();
   const source = body[jsonSource];

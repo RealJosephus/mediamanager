@@ -363,11 +363,18 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     return userResponse(context, users.createUser(body, template, template ? accountRevisionCheck(context, users) : undefined));
   }, { policy: 'RequiresElevation', body: true, allowForm: 'emby' });
   add('POST', '/Users/{userId}/Policy', async context => {
-    const body = validateUserBody('policy', context.body, context.embyClient);
+    const extended = !context.embyClient && boolean(context, 'includeSubtitlePermissions', false);
+    const body = validateUserBody('policy', context.body, context.embyClient, extended);
+    // The administrative projection carries the stored grants independently
+    // of elevation and the native permission. Require that exact review.
+    const download = body.EnableEmbySubtitleDownloading, remove = body.EnableEmbySubtitleDeletion;
+    if (extended && !/^"[0-9a-f]{64}"$/.test(context.request.headers['if-match']?.trim() ?? '')) return new HttpResult(428);
+    if (extended && (typeof download !== 'boolean' || typeof remove !== 'boolean')) return badRequest();
     // Jellyfin returns both block lists but its policy writer leaves them alone.
     // Editing them requires Emby's policy contract or a matching account revision.
-    const check = accountRevisionCheck(context, users);
+    const check = accountRevisionCheck(context, users, extended);
     const updated = await users.updatePolicy(guid(context, 'userId'), body, { currentToken: context.auth.Token,
+      storedSubtitlePermissions: extended ? { download: download === true, remove: remove === true } : undefined,
       embySubtitlePolicy: context.embyClient ? {
         download: typeof body.EnableSubtitleDownloading === 'boolean' ? body.EnableSubtitleDownloading : undefined,
         remove: typeof body.EnableSubtitleManagement === 'boolean' ? body.EnableSubtitleManagement : undefined,
@@ -461,7 +468,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const user = await users.getUser(id);
     if (!user) return new HttpResult(404, 'User not found');
     if (context.embyClient) return userResponse(context, users.getUserDto(user));
-    const dto = users.getUserDto(user, context.auth.IsAdministrator);
+    const extended = context.auth.IsAdministrator && boolean(context, 'includeSubtitlePermissions', false);
+    const dto = users.getUserDto(user, context.auth.IsAdministrator, extended);
     // Profile controls may conditionally replace the viewer's own picture.
     // Use the same non-elevated projection as accountRevisionCheck.
     if (context.auth.UserId && id === context.auth.UserId) return resourceSnapshot(context.request, 'user', dto);
