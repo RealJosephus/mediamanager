@@ -556,6 +556,7 @@ test('Emby language order and accessible subtitles survive partial edits without
     assert.equal((await runtime.users.getUser(user.Id))?.playbackPreferences, undefined);
     assert.deepEqual((await runtime.users.getUser(user.Id, { embyPlayback: true }))?.playbackPreferences, {
       audioLanguages: ['fr', 'pt-br', 'es'], subtitleLanguages: ['zh-cn', 'pt', 'es'], hearingImpaired: true,
+      showSubtitlesOnSkipBack: true,
     });
   };
   assert.equal((await post(native, config)).status, 400);
@@ -586,6 +587,8 @@ test('Emby language order and accessible subtitles survive partial edits without
     SubtitleLanguagePreference: 'zh-cn', AudioLanguagePreference: 'fr' })).status, 204);
   const cleared = await get(path);
   assert.equal(cleared.ShowSubtitlesOnSkipBack, false);
+  assert.equal((await runtime.users.getUser(user.Id, { embyPlayback: true }))?.playbackPreferences?.showSubtitlesOnSkipBack, false);
+  assert.equal((await runtime.users.getUser(user.Id))?.playbackPreferences, undefined);
   assert.equal(cleared.SubtitleMode, 'Always');
   assert.equal(cleared.SubtitleLanguagePreference, 'zh-cn');
   assert.equal(cleared.AudioLanguagePreference, 'fr');
