@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { LibraryService } from '../../src/library/library-service.js';
 import { ChannelService } from '../../src/library/channel-service.js';
+import { LiveTvService } from '../../src/library/live-tv-service.js';
 import { nativeGuid } from '../../src/users/native.js';
 import { postgresTestRow } from '../database/postgres-fixture.ts';
 import { openScenario, within, removeOwnedDirectory } from './fixtures/channels/scenario.mts';
@@ -136,16 +137,19 @@ test('Channel capability filters preserve creation and range errors before skipp
   }
 });
 
-test('an admitted filter query reaches real Views after Channel close and metadata cancellation without new admission', {
+test('an admitted filter query reaches real Views after Channel and Live TV close without new admission', {
   skip: !process.env.MEDIAMANAGER_TEST_POSTGRES, timeout: 90000,
 }, async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'channel-lifecycle-'));
   const entered = Promise.withResolvers<void>(), proceed = Promise.withResolvers<void>();
+  const liveTv = new LiveTvService();
   let fixture: Awaited<ReturnType<typeof openScenario>> | undefined, pending: ReturnType<Awaited<ReturnType<typeof openScenario>>['library']['queryItemFilters']> | undefined, closing: Promise<void> | undefined;
   try {
-    fixture = await openScenario({ name: 'empty inventory', providers: [], seeds: [], query: {}, user: true }, {
+    fixture = await openScenario({ name: 'empty inventory', providers: [], seeds: [], query: {}, user: true,
+      policy: { EnableLiveTvAccess: true } }, {
       metadataPath: path.join(root, 'metadata'), beforeRows: [], identities: [], userData: [],
     }, root);
+    fixture.library.options.liveTv = liveTv;
     const original = fixture.library.userViews.views.bind(fixture.library.userViews);
     let admissions = 0, reserved;
     const admit = fixture.channels.admitOperation.bind(fixture.channels);
@@ -157,21 +161,28 @@ test('an admitted filter query reaches real Views after Channel close and metada
     pending = fixture.library.queryItemFilters({ includeItemTypes: ['Movie'] }, { user: fixture.user });
     await within(entered.promise, 'query before its actual Views consumer'); assert.ok(reserved); assert.equal(admissions, 1);
     let closed = false; closing = fixture.channels.close().then(() => { closed = true; }); fixture.metadata.cancel();
+    let tvClosed = false;
+    const tvClosing = liveTv.close().then(() => { tvClosed = true; });
+    await assert.rejects(liveTv.getConfiguration(), { status: 503 });
     await assert.rejects(fixture.channels.getChannels(), { status: 503 });
+    assert.equal(tvClosed, false);
     assert.equal(closed, false, 'The held real query still owns the provider reader.');
     proceed.resolve(); const result = await within(pending, 'admitted filter query drain'); await within(closing, 'channel close drain');
+    await within(tvClosing, 'live tv reader release');
+    assert.equal(tvClosed, true);
     assert.deepEqual(result, { Genres: [], Tags: [], AudioLanguages: [], SubtitleLanguages: [], Years: [], OfficialRatings: [] });
     assert.equal(admissions, 2, 'Only the original reservation and the explicitly rejected new request entered admitOperation.');
     assert.equal(closed, true); assert.deepEqual(await fixture.snapshot(), before); assert.deepEqual(fixture.diagnostics, []); await fixture.released();
   } finally {
-    proceed.resolve(); await Promise.allSettled([pending, closing]); try { await fixture?.close(); } finally { await removeOwnedDirectory(os.tmpdir(), root); }
+    proceed.resolve(); await Promise.allSettled([pending, closing, liveTv.close()]); try { await fixture?.close(); } finally { await removeOwnedDirectory(os.tmpdir(), root); }
   }
 });
 
-test('a rejected SQL admission releases the explicitly reserved Channel reader', async () => {
+test('a rejected SQL or Live TV admission releases all reserved view readers', async () => {
   const rejected = Object.assign(new Error('Controlled store admission rejection.'), { status: 503 });
+  const liveTv = new LiveTvService();
   let permits = 0, releases = 0;
-  const library = new LibraryService({ store: testDouble<import('../../src/database/domain-store.js').DomainStore<import('../../src/database/postgres.js').PostgresDatabase>>({ run: () => Promise.reject(rejected) }), serverId: 'channel-admission' });
+  const library = new LibraryService({ liveTv, store: testDouble<import('../../src/database/domain-store.js').DomainStore<import('../../src/database/postgres.js').PostgresDatabase>>({ run: () => Promise.reject(rejected) }), serverId: 'channel-admission' });
   library.channels = testDouble<NonNullable<ChannelService>>({ admitOperation() { permits++; return { async release() { permits--; releases++; } }; } });
   try {
     await assert.rejects(library.queryItemFilters({}, { user: { Id: 'cf100000000000000000000000000001' } }), error => error === rejected);
@@ -184,6 +195,10 @@ test('a rejected SQL admission releases the explicitly reserved Channel reader',
       user: { Id: 'cf100000000000000000000000000001' },
     }), error => error === rejected);
     assert.equal(permits, 0); assert.equal(releases, 3);
+    await within(liveTv.close(), 'release after SQL rejection');
+    await assert.rejects(library.queryItemFilters({}, { user: { Id: 'cf100000000000000000000000000001' } }),
+      /Live TV configuration is closing/);
+    assert.equal(permits, 0); assert.equal(releases, 4);
   } finally { await library.close(); }
 });
 

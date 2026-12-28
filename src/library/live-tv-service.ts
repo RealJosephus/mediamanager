@@ -25,10 +25,11 @@ export class LiveTvService extends LiveTvConfigurationStore {
     };
   }
 
-  async isEnabledForUser(user: { Policy?: { EnableLiveTvAccess?: boolean } | null } | null | undefined) {
+  async isEnabledForUser(user: { Policy?: { EnableLiveTvAccess?: boolean } | null } | null | undefined,
+    configuration: Pick<LiveTvConfigurationStore, 'getConfiguration'> = this) {
     if (!user) throw new TypeError('A user is required.');
     if (!user.Policy) throw new TypeError('Live TV requires an authoritative user policy.');
-    return user.Policy.EnableLiveTvAccess === true && (await this.getConfiguration())!.TunerHosts!.length > 0;
+    return user.Policy.EnableLiveTvAccess === true && (await configuration.getConfiguration())!.TunerHosts!.length > 0;
   }
 
   async getGuideInfo() {

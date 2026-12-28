@@ -328,7 +328,7 @@ export class UserViewService {
       if (channelAccess) for (const item of (await channelAccess.getChannelsInternal({ UserId: user.Id })).Items) {
         list.push(this.library.adoptLiveItem(state, item));
       }
-      if (await this.library.options.liveTv?.isEnabledForUser(user)) {
+      if (await this.library.options.liveTv?.isEnabledForUser(user, this.library.liveTvViewsAccess)) {
         list.push(await this.global('livetv', this.library.options.localization?.text('HeaderLiveTV') ?? 'Live TV', state.db, state));
       }
     }

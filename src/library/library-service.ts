@@ -288,6 +288,7 @@ interface LibraryOperationScope {
   rootFrames: Map<string | null, Promise<ScopeRootFrame>>;
   readyRootFrames: Map<string | null, ScopeRootFrame>;
   channelAccess?: ChannelAdmission;
+  viewConfiguration?: ReturnType<LiveTvService['admitRead']>;
 }
 type UserQueryOptions = { user?: LibraryUser | null };
 type NamedSelectionOptions = UserRequestOptions & { autoMusicGenre?: boolean; itemValueTypes?: readonly number[] };
@@ -682,6 +683,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   }
 
   get channelViewsAccess() { return this.#stateScopes.getStore()?.channelAccess; }
+  get liveTvViewsAccess() { return this.#stateScopes.getStore()?.viewConfiguration; }
 
   #runWithStates<Result>(operation: (database: PostgresDatabase) => Result | PromiseLike<Result>,
     { channelViews = false, channelItems = false, channelAccess: suppliedChannels, ...options }: QueryScopeOptions = {}): Promise<Result> {
@@ -689,27 +691,35 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     const parent = this.#stateScopes.getStore();
     const channelAccess = suppliedChannels ?? (parent?.active && parent.channelAccess || ((channelViews || channelItems) ? this.channels?.admitOperation() : undefined));
     const ownsChannels = !suppliedChannels && channelAccess && channelAccess !== parent?.channelAccess;
-    const scope: LibraryOperationScope = { active: true, states: new Set(), rootFrames: new Map(), readyRootFrames: new Map(), channelAccess };
+    const inherited = parent?.active ? parent.viewConfiguration : undefined;
+    const scope: LibraryOperationScope = { active: true, states: new Set(), rootFrames: new Map(), readyRootFrames: new Map(),
+      channelAccess, viewConfiguration: inherited };
     let work: Promise<Result>;
-    try { work = this.store.run(db => this.#stateScopes.run(scope, async () => {
-      let primary: unknown, primaryFailed = false;
-      try { return await operation(db); }
-      catch (error) { primary = error; primaryFailed = true; throw error; }
-      finally {
-        try {
-        const failures = [];
-        for (const state of scope.states) try { await state.dispose({ session: db }); } catch (error) { failures.push(error); }
-        for (const frame of scope.readyRootFrames.values()) try { await frame.close(primary); } catch (error) { failures.push(error); }
-        try { await this.options.linkedChildren?.flushReleases({ session: db }); } catch (error) { failures.push(error); }
-        if (failures.length) throw libraryScopeFailure(primaryFailed ? [primary,...failures] : failures,
-          'Library query state release failed.');
-        } finally { scope.active=false; }
-      }
-    }), options); } catch (error) { work = Promise.reject(error); }
+    try {
+      // External views consult the current tuner configuration after the
+      // channel and SQL reads. Reserve that read before either can block.
+      if (channelViews && !inherited) scope.viewConfiguration = this.options.liveTv?.admitRead();
+      work = this.store.run(db => this.#stateScopes.run(scope, async () => {
+        let primary: unknown, primaryFailed = false;
+        try { return await operation(db); }
+        catch (error) { primary = error; primaryFailed = true; throw error; }
+        finally {
+          try {
+            const failures = [];
+            for (const state of scope.states) try { await state.dispose({ session: db }); } catch (error) { failures.push(error); }
+            for (const frame of scope.readyRootFrames.values()) try { await frame.close(primary); } catch (error) { failures.push(error); }
+            try { await this.options.linkedChildren?.flushReleases({ session: db }); } catch (error) { failures.push(error); }
+            if (failures.length) throw libraryScopeFailure(primaryFailed ? [primary, ...failures] : failures,
+              'Library query state release failed.');
+          } finally { scope.active = false; }
+        }
+      }), options);
+    } catch (error) { work = Promise.reject(error); }
     const task = (async () => {
       let outcome: { success: true; value: Result } | { success: false; error: unknown };
       try { outcome = { success: true, value: await work }; } catch (error) { outcome = { success: false, error }; }
       scope.active = false;
+      if (!inherited) scope.viewConfiguration?.release();
       try { if (ownsChannels) await channelAccess.release(); }
       catch (error) {
         if (outcome.success) throw error;
