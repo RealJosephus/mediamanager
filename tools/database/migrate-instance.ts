@@ -32,6 +32,7 @@ The result is offline. Neither service is started, uninstalled or replaced.
 `;
 
 const local = process.platform === 'win32' ? 'windows' : 'posix';
+export class MountedDatabaseError extends Error {}
 function hash(input: unknown) {
   return createHash('sha256').update(JSON.stringify(input)).digest('hex');
 }
@@ -59,6 +60,10 @@ export async function migrateInstance(argv: readonly string[], environment = pro
   const storage = await planStorage([...(returning ? ['--instance', source, ...pg] : ['--jellyfin-data', paths.data]),
     ...storageArgs], environment, reviewed, { returningToJellyfin: returning });
   const bundle = args['--output'] && path.resolve(args['--output']);
+  // The media can live on rclone while SQLite stays local. Validate the
+  // actual database locations, independently of the library paths.
+  if (storage.rclone.some(root => !returning && inside(root, sqlite) || bundle && inside(root, bundle)))
+    throw new MountedDatabaseError('Keep the stopped SQLite database and migration workspace on local storage outside rclone. Media folders may stay mounted.');
   if (bundle) {
     if (!path.isAbsolute(args['--output']!) || process.platform === 'win32' && bundle.startsWith('\\\\'))
       throw new Error('Use an absolute local output path.');

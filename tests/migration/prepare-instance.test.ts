@@ -358,6 +358,13 @@ test('native directory discovery and compact reservations reject unsafe source o
   assert.equal(review.serverId, serverId);
   assert.equal(review.databaseMode, 'reserved-source');
   assert.equal(await exists(output), false);
+  const mounts = path.join(work, 'rclone.json');
+  for (const point of [work, path.dirname(db)]) {
+    await writeFile(mounts, JSON.stringify({ mountPoints: [{ MountPoint: point }] }));
+    await assert.rejects(plan(output, '--rclone-mounts', mounts), /outside rclone/);
+  }
+  await writeFile(mounts, JSON.stringify({ mountPoints: [{ MountPoint: path.join(work, 'media') }] }));
+  assert.equal((await plan(output, '--rclone-mounts', mounts)).databaseMode, 'reserved-source');
   const external = path.join(work, 'artwork'), unused = path.join(root, 'data/metadata');
   await mkdir(external);
   await writeFile(path.join(external, 'poster.jpg'), 'active');
