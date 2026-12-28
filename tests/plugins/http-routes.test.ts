@@ -79,6 +79,7 @@ test('installed HTTP extensions serve conditional JSON, protect patches and with
       },
     },
     { method: 'POST', path: template, handle: (_input, reply) => reply.json(201, { status: 409, body: 'created' }) },
+    { method: 'PUT', path: template, body: true, handle: ({ body }, reply) => reply.json(200, { received: body }) },
     { method: 'GET', path: '/Notebook', handle: () => ({ status: 201, body: 'ordinary JSON' }) },
   ]);
   const origin = 'https://reader.example';
@@ -105,6 +106,12 @@ test('installed HTTP extensions serve conditional JSON, protect patches and with
     assert.notEqual(different.headers.get('etag'), tag);
     await different.arrayBuffer();
   }
+  for (const body of [null, true, 0, 'Next', ['notes', 1], { title: 'value' }]) {
+    const echoed = await request('PUT', route, { body });
+    assert.equal(echoed.status, 200);
+    assert.deepEqual(await echoed.json(), { received: body });
+  }
+  assert.equal((await request('PUT', route, { body: 1, headers: { 'Content-Type': 'text/plain' } })).status, 415);
   const patch = (headers: Record<string, string>, body: unknown = 'Next', role = 'admin') =>
     request('PATCH', route, { headers, body, role });
   const match = { 'If-Match': tag };

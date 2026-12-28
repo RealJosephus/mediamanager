@@ -299,7 +299,10 @@ export async function createApplication(services?: ApplicationServices) {
       if (admission?.isAdmitted() === false) return new HttpResult(503);
       return result;
     }, {
-      policy, body: extension.body === true, isAdmitted: admission?.isAdmitted, abortOnDisconnect: true,
+      // A plugin owns its JSON schema. The native object binder would
+      // discard legal scalar, array and null documents before admission.
+      policy, body: extension.body === true, bindBody: value => value,
+      isAdmitted: admission?.isAdmitted, abortOnDisconnect: true,
     });
     const registered = routes.slice(first);
     return () => {
