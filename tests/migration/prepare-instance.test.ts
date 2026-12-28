@@ -396,7 +396,8 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
     assert.equal(await outstanding(), 0);
   } finally { await runtime.close(); }
   const returned = path.join(fixture.directory, 'Returned');
-  await runEmby('export', ['--source', instance, '--output', returned, ...args]);
+  const exported = await runEmby('export', ['--source', instance, '--output', returned, ...args]);
+  assert.doesNotMatch(await readFile(exported.report, 'utf8'), /Emby\.Server\.Implementations\.Playlists\.PlaylistsFolder/);
   assert.equal(await readFile(path.join(returned, path.relative(source, reader), 'config.xml'), 'utf8'), playbackSettings);
   assert.equal((await runEmby('inspect', ['--source', returned])).counts.users, 5);
 });

@@ -373,6 +373,27 @@ export function embyCatalog(db: CatalogDatabase, serverId: string, report: Excha
   return { rows, items: rawItems, users, states, idMap, userMap, shared, hasDateLastSearched };
 }
 
+// initializeLibraryRoot creates this virtual container on the first start,
+// even on a server with no playlists. Emby creates its own navigation.
+// Only omit the untouched empty root. Its original row stays in the sealed
+// source, and real playlists are exchanged as independent media items.
+function emptyPlaylistRoot(db: CatalogDatabase, row: NativeRow) {
+  if (row.Type !== 'Emby.Server.Implementations.Playlists.PlaylistsFolder' || row.Name !== 'Playlists' ||
+    typeof row.Path !== 'string' || !/^%AppDataPath%[\\/]playlists$/u.test(row.Path) ||
+    row.Id !== row.TopParentId || !row.ParentId || !row.IsFolder || row.IsLocked || row.Data != null ||
+    row.Overview || row.Tags || row.Genres || row.Studios || row.CustomRating) return false;
+  return !!db.prepare(`SELECT 1 FROM BaseItems p WHERE p.Id=$parent AND p.Type=$type
+    AND NOT EXISTS (SELECT 1 FROM BaseItems WHERE ParentId=$id)
+    AND NOT EXISTS (SELECT 1 FROM LinkedChildren WHERE ParentId=$id OR ChildId=$id)
+    AND NOT EXISTS (SELECT 1 FROM UserData WHERE ItemId=$id)
+    AND NOT EXISTS (SELECT 1 FROM BaseItemProviders WHERE ItemId=$id)
+    AND NOT EXISTS (SELECT 1 FROM BaseItemMetadataFields WHERE ItemId=$id)
+    AND NOT EXISTS (SELECT 1 FROM BaseItemImageInfos WHERE ItemId=$id)
+    AND NOT EXISTS (SELECT 1 FROM ItemValuesMap WHERE ItemId=$id)`).get({
+    $parent: row.ParentId, $type: itemTypes[1], $id: row.Id,
+  });
+}
+
 export function jellyfinCatalog(db: CatalogDatabase, report: ExchangeReport, peerRows?: ExchangeRows, store?: CatalogStore) {
   const rows = catalogMap<string, ExchangeRow>(store),
     items = catalogMap<NativeCell, ItemRecord>(store),
@@ -388,6 +409,7 @@ export function jellyfinCatalog(db: CatalogDatabase, report: ExchangeReport, pee
     rememberStoredId(storedItemIds, id, r.Id, canonicalItem);
     const type = r.Type;
     if ((type !== null && typeof type !== 'string') || !itemTypes.includes(type)) {
+      if (emptyPlaylistRoot(db, r)) continue;
       report('origin-only', 'item', id, 'type', r.Type);
       continue;
     }

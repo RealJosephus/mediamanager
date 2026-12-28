@@ -39,6 +39,29 @@ import { readJellyfinLibraryOptions, reconcileJellyfinLibraryRemovals, writeJell
 import { markerProviderId, readMarkers, reserveChapterIndexes, writeMarker } from '../../src/migration/emby/chapter-markers.js';
 import { exchangeFixture, exchangeId, stoppedEmby, withCatalog } from './emby-exchange-fixture.ts';
 
+test('only the untouched empty startup playlist root is absent from the Emby exchange', async t => {
+  const { jellyfin, issues, readJellyfin } = await exchangeFixture(t);
+  const root = exchangeId(1), folder = exchangeId(2), playlist = exchangeId(3);
+  const defaults = { IsFolder: 1, IsInMixedFolder: 0, IsLocked: 0, IsMovie: 0, IsRepeat: 0, IsSeries: 0, IsVirtualItem: 0 };
+  insert(jellyfin, 'BaseItems', { ...defaults, Id: root, Type: 'MediaBrowser.Controller.Entities.AggregateFolder', Name: 'root' });
+  insert(jellyfin, 'BaseItems', { ...defaults, Id: folder, TopParentId: folder, ParentId: root, Name: 'Playlists',
+    Path: '%AppDataPath%/playlists', Type: 'Emby.Server.Implementations.Playlists.PlaylistsFolder' });
+  assert.ok(readJellyfin().rows.has('item/' + root));
+  assert.equal(issues.length, 0);
+  const rename = jellyfin.prepare('UPDATE BaseItems SET Name=?, Path=? WHERE Id=?');
+  rename.run('Personal', '%AppDataPath%/playlists', folder);
+  readJellyfin();
+  assert.deepEqual(issues.shift()?.slice(0, 4), ['origin-only', 'item', folder, 'type']);
+  rename.run('Playlists', '%AppDataPath%\\playlists', folder);
+  readJellyfin();
+  assert.equal(issues.length, 0);
+  insert(jellyfin, 'BaseItems', { ...defaults, Id: playlist, ParentId: folder, Name: 'Favorites',
+    Type: 'MediaBrowser.Controller.Playlists.Playlist' });
+  assert.equal(readJellyfin().rows.get('item/' + playlist)?.Name, 'Favorites');
+  assert.deepEqual(issues.shift()?.slice(0, 4), ['origin-only', 'item', folder, 'type']);
+  assert.equal(jellyfin.prepare('SELECT count(*) AS n FROM BaseItems').get()?.n, 3);
+});
+
 test('Jellyfin imports reuse prepared SQLite statements across movies and relations', async t => {
   const fixture = await exchangeFixture(t);
   const put = fixture.emby.prepare('INSERT INTO MediaItems(Id,guid,type,Name,Overview) VALUES(?,?,5,?,?)');
