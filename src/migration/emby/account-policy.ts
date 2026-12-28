@@ -90,8 +90,9 @@ async function localPassword(account: unknown, policy: Policy) {
   const provider = policy.AuthenticationProviderId || failureProperty(account, 'AuthenticationProviderId');
   if (provider && provider !== 'Emby.Server.Implementations.Library.DefaultAuthenticationProvider') return;
   const encoded = failureProperty(account, 'Password');
+  if (typeof encoded !== 'string') return;
   if (transferablePassword(encoded)) return encoded;
-  if (typeof encoded === 'string' && !failureProperty(account, 'PasswordSalt') && !failureProperty(account, 'Salt'))
+  if (!failureProperty(account, 'PasswordSalt') && !failureProperty(account, 'Salt'))
     return protectImportedPassword(encoded);
 }
 
@@ -109,18 +110,31 @@ function restricted(): AccountAccess {
     subtitles: { download: false, remove: false } };
 }
 
+async function sourcePolicy(root: string | undefined, account: unknown, guid: unknown, ambiguous: ReadonlySet<string>) {
+  const directory = policyDirectory(account, guid);
+  if (ambiguous.has(directory.normalize().toUpperCase())) throw Error('Ambiguous account path');
+  const raw = (root ? await filePolicy(root, directory) : undefined) ?? failureProperty(account, 'Policy') ?? {};
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw Error('Invalid policy');
+  const policy = raw as Policy;
+  if (flags.some(key => policy[key] !== undefined && typeof policy[key] !== 'boolean')) throw Error('Invalid policy');
+  return policy;
+}
+
+// Only suggest a live administrator. A matching display name does not
+// establish an administrator role or override a lockout.
+export async function activeAdministrator(root: string, account: unknown, guid: unknown, ambiguous: ReadonlySet<string>) {
+  try {
+    const policy = await sourcePolicy(root, account, guid, ambiguous);
+    return policy.IsAdministrator === true && policy.IsDisabled === false && !policy.LockedOutDate;
+  } catch { return false; }
+}
+
 /** Read the stopped source before aliasing its ID or changing its login.
  * The native policy file supersedes the older inline policy. */
 export async function importedAccount(root: string | undefined, account: unknown, guid: unknown, id: string,
   report: ExchangeReport, ambiguous: ReadonlySet<string>, folder: (value: string) => string): Promise<AccountAccess> {
   try {
-    const directory = policyDirectory(account, guid);
-    if (ambiguous.has(directory.normalize().toUpperCase())) throw Error('Ambiguous account path');
-    const raw = (root ? await filePolicy(root, directory) : undefined) ?? failureProperty(account, 'Policy') ?? {};
-    if (typeof raw !== 'object' || Array.isArray(raw)) throw Error('Invalid policy');
-    const policy = raw as Policy;
-    if (flags.some(key => policy[key] !== undefined && typeof policy[key] !== 'boolean'))
-      throw Error('Invalid policy');
+    const policy = await sourcePolicy(root, account, guid, ambiguous);
     const access = restricted();
     const getNumber = (key: string) => {
       const n = policy[key] ?? 0;

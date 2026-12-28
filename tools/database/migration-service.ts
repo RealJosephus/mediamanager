@@ -50,7 +50,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
   function matchingOwner(plan: Plan, local?: LocalMigrationOwner) {
     if (plan.direction !== 'from-emby' || !local) return;
     const matches = plan.embyAccounts.filter(a => a.name === local.name);
-    if (matches.length === 1) return matches[0].id;
+    if (matches.length === 1 && matches[0].administrator) return matches[0].id;
   }
   function reviewed(owner: string, input: Input, plan: Plan, local?: LocalMigrationOwner) {
     if (!input.receiver && (inside(instance!, plan.output) || inside(plan.output, instance!)) ||

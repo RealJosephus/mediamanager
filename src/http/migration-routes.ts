@@ -35,7 +35,7 @@ export function registerMigrationRoutes(add: RouteRegistrar, { migration, system
     const owner = createHash('sha256').update(auth.IsApiKey ? 'key:' + auth.Token : 'user:' + auth.UserId).digest('hex');
     const localOwner = !auth.IsApiKey && auth.User?.AuthenticationProviderId === AUTHENTICATION_PROVIDER &&
       auth.User.Policy.IsAdministrator && !auth.User.Policy.IsDisabled && !auth.User.MustUpdatePassword &&
-      transferablePassword(auth.User.Password)
+      typeof auth.User.Password === 'string' && transferablePassword(auth.User.Password)
       ? { name: auth.User.Username, verifier: auth.User.Password } : undefined;
     const result = await migration.request(owner, body as Record<string, unknown>, localOwner);
     const headers = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' };

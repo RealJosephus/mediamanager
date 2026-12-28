@@ -13,7 +13,7 @@ import { changedRows } from './reconcile.js';
 import { activeSystemRoots, alignIdentities, translatedKey, translatedRows } from './identities.js';
 import type { IdentityMap } from './identity-map.js';
 import { writeJellyfin } from './write-jellyfin.js';
-import { exportedSubtitlePolicy } from './account-policy.js';
+import { activeAdministrator, ambiguousPolicyDirectories, exportedSubtitlePolicy } from './account-policy.js';
 import { writeEmby } from './write-emby.js';
 import { openPublication } from './publication.js';
 import type { ExchangeDirection, PreparedPublication, PublicationInputHash } from './publication.js';
@@ -213,15 +213,17 @@ export async function inspectEmby(root: string, includeAccounts = false) {
     const catalog = embyCatalog(db, id, (status, _kind, item, field, reason) => {
       if (isMarkerField(field) || field.startsWith('Chapters3.')) markerIssues.push({ status, item, field, reason });
     }, undefined, store);
-    const accounts: { id: string; name: string }[] = [];
+    const accounts: { id: string; name: string; administrator?: true }[] = [];
     if (includeAccounts) {
       // Reuse the identities chosen by the exchange, including the stable
       // fallback for older accounts without a native GUID. Never return the
       // serialized account, policy or any authentication material.
-      for (const [userId] of catalog.users) {
+      const ambiguous = ambiguousPolicyDirectories(catalog.users.values());
+      for (const [userId, row] of catalog.users) {
         const name = catalog.rows.get('user/' + userId)?.Username;
         if (typeof name !== 'string' || !name) throw new Error('Emby account name is missing');
-        accounts.push({ id: userId, name });
+        const administrator = await activeAdministrator(root, JSON.parse(String(row.data)), row.guid, ambiguous);
+        accounts.push({ id: userId, name, ...administrator && { administrator: true as const } });
       }
     }
     return {

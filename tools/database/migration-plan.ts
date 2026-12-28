@@ -41,7 +41,7 @@ async function identity(filename: string) {
   if (!state.isFile()) reject('source');
   return [state.dev, state.ino, state.mtimeNs, state.ctimeNs, state.size].join('/');
 }
-type Accounts = { id: string; name: string }[];
+type Accounts = { id: string; name: string; administrator?: true }[];
 
 // Never turn a remotely supplied network share into a login attempt.
 // The operator may explicitly approve such roots in a host-side paths file.

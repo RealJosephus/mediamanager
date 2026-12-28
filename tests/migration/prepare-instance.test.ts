@@ -187,13 +187,13 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   fixture.emby.exec('CREATE TABLE UserDataKeys2(Id INTEGER PRIMARY KEY, UserDataKey TEXT UNIQUE)');
   const users = fixture.emby.prepare('INSERT INTO accounts.LocalUsersv2 VALUES(?,?,?)');
   users.run(1, toBlob(exchangeId(1)), JSON.stringify({ Name: 'Viewer', Password: 'never print credentials' }));
-  users.run(2, toBlob(exchangeId(2)), JSON.stringify({ Name: 'Alice' }));
+  users.run(2, toBlob(exchangeId(2)), JSON.stringify({ Name: 'Alice', Policy: { IsDisabled: false, IsAdministrator: true } }));
   const readerPassword = randomUUID();
   const readerVerifier = await createPasswordHash(readerPassword);
   users.run(3, toBlob(exchangeId(3)), JSON.stringify({ Name: 'Reader', Password: readerVerifier, UsesIdForConfigurationPath: true,
     Policy: { IsDisabled: true, EnableContentDeletion: true } }));
   users.run(4, toBlob(exchangeId(4)), JSON.stringify({ Name: 'Inactive', Password: readerVerifier,
-    Policy: { IsDisabled: true, IsAdministrator: false, EnableMediaPlayback: true, EnableAllDevices: true } }));
+    Policy: { IsDisabled: true, IsAdministrator: true, EnableMediaPlayback: true, EnableAllDevices: true } }));
   users.run(5, toBlob(exchangeId(5)), JSON.stringify({ Name: 'Local', Password: createHash('sha1').update(readerPassword).digest('hex'),
     Policy: { IsDisabled: false, IsAdministrator: false, EnableAllDevices: true, EnableAllFolders: false } }));
   const source = await stoppedEmby(fixture), instance = path.join(fixture.directory, 'Imported');
@@ -211,6 +211,10 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
     MEDIAMANAGER_MIGRATION_EMBY: source, MEDIAMANAGER_MIGRATION_WORKSPACE: fixture.directory });
   const local = { name: 'Alice', verifier: await createPasswordHash(password) };
   const review = { action: 'review', direction: 'from-emby', name: 'Automatic', stopped: true };
+  for (const name of ['Reader', 'Inactive', 'Viewer']) {
+    const ordinary = (await control.request('session', review, { ...local, name })).body as { plan: { currentOwner?: string } };
+    assert.equal(ordinary.plan.currentOwner, undefined);
+  }
   const viewed = (await control.request('session', review, local)).body as { id: string; plan: { currentOwner?: string } };
   assert.equal(viewed.plan.currentOwner, exchangeId(2));
   assert.ok(!JSON.stringify(viewed).includes(local.verifier));
@@ -226,7 +230,8 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   assert.equal(Object.hasOwn(await runEmby('inspect', inspect), 'embyAccounts'), false);
   const accounts = ['Viewer', 'Alice', 'Reader', 'Inactive', 'Local'].map((name, i) => ({ id: exchangeId(i + 1), name }));
   const inventory = await runEmby('inspect', [...inspect, '--accounts', 'list']);
-  assert.deepEqual(inventory.embyAccounts, accounts);
+  const embyAccounts = accounts.map(account => account.name === 'Alice' ? { ...account, administrator: true } : account);
+  assert.deepEqual(inventory.embyAccounts, embyAccounts);
   assert.doesNotMatch(JSON.stringify(inventory), /never print credentials/);
   await assert.rejects(runEmby('inspect', [...inspect, '--compare-instance', instance, ...args]), /requires --accounts list/);
   const imported = await runEmby('import', ['--source', source, '--output', instance, ...args,
@@ -261,7 +266,7 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   await assert.rejects(compare(other), /different MediaManager instance/);
   const pairs = await compare(instance);
   assert.deepEqual(pairs.managerAccounts, accounts);
-  assert.deepEqual(pairs.embyAccounts, accounts);
+  assert.deepEqual(pairs.embyAccounts, embyAccounts);
   assert.ok(!JSON.stringify(pairs).includes(password));
   const network = path.join(instance, 'config/network.xml'), xml = await readFile(network, 'utf8');
   assert.match(xml, /<EnableRemoteAccess>false<\/EnableRemoteAccess>/);

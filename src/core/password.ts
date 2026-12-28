@@ -117,7 +117,7 @@ export async function createPasswordHash(password: unknown) {
 
 /** Only accept the local format with bounded work and no extra parameters.
  * The ordinary login parser also supports older Jellyfin installations. */
-export function transferablePassword(value: unknown): value is string {
+export function transferablePassword(value: unknown): boolean {
   if (typeof value !== 'string' || value.length > 1024) return false;
   try {
     const verifier = parsePasswordHash(value);
