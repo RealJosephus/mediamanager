@@ -81,11 +81,19 @@ export function embyUserFields<T extends { Configuration: object; Policy?: unkno
     ...(subtitleLanguages && { SubtitleLanguagePreference: subtitleLanguages.join(',') }),
     ...(hearingImpaired && { SubtitleMode: 'HearingImpaired' }),
   } };
-  if (policy && typeof policy === 'object' && 'AllowedTags' in policy && Array.isArray(policy.AllowedTags)
-    && policy.AllowedTags.length && 'BlockedTags' in policy && Array.isArray(policy.BlockedTags) && !policy.BlockedTags.length) {
-    return { ...result, Policy: { ...policy, BlockedTags: policy.AllowedTags, AllowedTags: [], IsTagBlockingModeInclusive: true } };
-  }
-  return result;
+  if (!policy || typeof policy !== 'object') return result;
+  const tags = 'AllowedTags' in policy && Array.isArray(policy.AllowedTags) && policy.AllowedTags.length
+    && 'BlockedTags' in policy && Array.isArray(policy.BlockedTags) && !policy.BlockedTags.length
+    ? { BlockedTags: policy.AllowedTags, AllowedTags: [], IsTagBlockingModeInclusive: true } : {};
+  // The hosted editor gates search and deletion separately. Only an
+  // administrator can remove a file, even for a delegated subtitle editor.
+  const elevated = 'IsAdministrator' in policy && policy.IsAdministrator === true;
+  return { ...result, Policy: { ...policy, ...tags,
+    ...('EnableSubtitleManagement' in policy && {
+      EnableSubtitleDownloading: elevated || policy.EnableSubtitleManagement === true,
+      EnableSubtitleManagement: elevated,
+    }),
+  } };
 }
 
 // Keep server-owned preferences separate from the replaceable UserSettings dictionary.

@@ -639,6 +639,35 @@ test('Emby user patches preserve omitted fields and password forms keep the orig
   assert.equal((await signIn('next & secret')).status, 200);
 });
 
+test('Emby reports effective subtitle operations without persisting elevation or granting native uploads', async t => {
+  const { runtime, request, adminToken } = await setup(t);
+  const reader = await runtime.users.createUser({ Name: 'CaptionReader' });
+  const path = '/Users/' + reader.Id;
+  type Policy = TestedUser['Policy'] & { EnableSubtitleDownloading?: boolean };
+  const read = async (prefix = '/emby') => (await request<{ Policy: Policy }>(prefix + path, { token: adminToken })).data.Policy;
+  const save = async (body: object, prefix = '/emby') =>
+    (await request(prefix + path + '/Policy', { method: 'POST', token: adminToken, body })).status;
+  const rights = (policy: Policy) => [policy.EnableSubtitleDownloading, policy.EnableSubtitleManagement];
+  assert.deepEqual(rights(await read()), [false, false]);
+  assert.equal(await save({ ...await read(), EnableSubtitleDownloading: 'true' }), 400);
+  assert.equal(await save({ ...await read(), EnableSubtitleDownloading: true }), 400);
+  assert.equal(await save({ ...await read(), EnableSubtitleManagement: true }), 400);
+  assert.deepEqual(rights(await read('')), [undefined, false]);
+  assert.equal(await save({ ...reader.Policy, EnableSubtitleManagement: true }, ''), 204);
+  const editor = await read();
+  assert.deepEqual(rights(editor), [true, false]);
+  assert.equal(await save({ ...editor, EnableContentDownloading: false }), 204);
+  assert.deepEqual(rights(await read('')), [undefined, true]);
+  assert.equal(await save({ ...editor, EnableSubtitleDownloading: false }), 204);
+  assert.deepEqual(rights(await read('')), [undefined, false]);
+  assert.equal(await save({ ...reader.Policy, IsAdministrator: true }, ''), 204);
+  const elevated = await read();
+  assert.deepEqual(rights(elevated), [true, true]);
+  assert.equal(await save({ ...elevated, IsAdministrator: false }), 204);
+  assert.deepEqual(rights(await read('')), [undefined, false]);
+  assert.deepEqual(rights(await read()), [false, false]);
+});
+
 test('Emby parental controls round-trip inclusive tags without reversing native restrictions', async t => {
   const { runtime, request, adminToken } = await setup(t);
   const reader = await runtime.users.createUser({ Name: 'TagReader' });

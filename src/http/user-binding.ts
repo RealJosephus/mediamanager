@@ -62,7 +62,7 @@ const embySchemas = {
   ...schemas,
   configuration: embyConfiguration,
   update: { ...user, Configuration: { ...user.Configuration, fields: embyConfiguration } },
-  policy: { ...policy, IsTagBlockingModeInclusive: bool, AllowTagOrRating: bool },
+  policy: { ...policy, IsTagBlockingModeInclusive: bool, AllowTagOrRating: bool, EnableSubtitleDownloading: bool },
 } satisfies Readonly<Record<keyof typeof schemas, UserObjectRule['fields']>>;
 export type UserRequestKind = keyof typeof schemas;
 const clrTypes: Readonly<Partial<Record<UserRule['type'], string>>> = {

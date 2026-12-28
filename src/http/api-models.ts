@@ -70,7 +70,7 @@ const extraFields: Record<string, Record<string, string>> = {
   ChapterInfo: { MarkerType: 'string' },
   SystemInfo: { HttpServerPortNumber: 'int', HttpsPortNumber: 'int' },
   UserConfiguration: { IntroSkipMode: 'IntroSkipMode', ResumeRewindSeconds: 'int', ShowSubtitlesOnSkipBack: 'bool' },
-  UserPolicy: { IsTagBlockingModeInclusive: 'bool', AllowTagOrRating: 'bool' },
+  UserPolicy: { IsTagBlockingModeInclusive: 'bool', AllowTagOrRating: 'bool', EnableSubtitleDownloading: 'bool' },
   LibraryOptions: { MinResumePct: 'int?', MaxResumePct: 'int?', MinResumeDurationSeconds: 'int?', ExcludeFromSearch: 'bool' },
 };
 const scalars: Record<string, ApiSchema> = {

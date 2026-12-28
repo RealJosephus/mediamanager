@@ -164,7 +164,7 @@ async function creationState(database: UserDatabase, normalizedUsername: string)
 interface CreationTemplate { source: string; policy: boolean; configuration: boolean; data: boolean }
 const blockedAccessPreferences = ['BlockedChannels', 'BlockedMediaFolders'] as const;
 type AccountCheck = (current: UserSnapshot) => void;
-interface PolicyUpdateOptions { currentToken?: string | null; editBlockedAccess?: boolean; check?: AccountCheck }
+interface PolicyUpdateOptions { currentToken?: string | null; editBlockedAccess?: boolean; embySubtitleDownload?: boolean; check?: AccountCheck }
 
 async function insertUser(database: UserDatabase, name: string, permissions = defaultPermissions(), template?: CreationTemplate) {
   const state = await creationState(database, upperInvariant(name));
@@ -747,7 +747,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     return this.store.serializeUserAdministration(() => this.#updatePolicy(id, request, options));
   }
 
-  async #updatePolicy(id: unknown, request: unknown, { currentToken = null, editBlockedAccess, check }: PolicyUpdateOptions) {
+  async #updatePolicy(id: unknown, request: unknown, { currentToken = null, editBlockedAccess, embySubtitleDownload, check }: PolicyUpdateOptions) {
     const policy = normalizeMembers(request, defaultPolicy());
     for (const key of ['AuthenticationProviderId', 'PasswordResetProviderId'] as const) {
       const value = policy[key];
@@ -757,6 +757,15 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
       const user = await this.loadUser(database, id);
       if (!user) throw domainError(404, 'User not found');
       check?.(user);
+      if (embySubtitleDownload !== undefined) {
+        // Never persist an administrator's effective rights on demotion, or
+        // promote an Emby download-only request to a native upload grant.
+        const existing = user.Policy.EnableSubtitleManagement;
+        if (!policy.IsAdministrator && !user.Policy.IsAdministrator && (policy.EnableSubtitleManagement || embySubtitleDownload && !existing)) {
+          throw domainError(400, 'Subtitle removal requires administration. Grant subtitle editing through the native user policy.');
+        }
+        policy.EnableSubtitleManagement = existing && (embySubtitleDownload || policy.IsAdministrator);
+      }
       const administrators = await database.rows('Permissions', {
         where: { Kind: permissionNames.indexOf('IsAdministrator'), Value: true }, columns: ['Id'], limit: 2
       });
