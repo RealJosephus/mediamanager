@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { copyRegular, createReleaseDirectory, deliverySkip, dependencyMaterials, dependencySkip, fileIdentity,
-  gitCommand, inside, install, json, minimalToolEnv, nodeCommand, npmCli, removeOwned, sourceMaterials, tree, writeJson } from './materials.ts';
+  gitCommand, inside, install, json, minimalToolEnv, nodeCommand, npmCli, removeOwned, sourceMaterials, tree, verifyFiles, writeJson } from './materials.ts';
 import { buildRuntime } from '../build.ts';
 import { runtimePath } from '../runtime-paths.ts';
 
@@ -30,13 +30,21 @@ export async function cleanCandidate(root: string, generated: Set<unknown>, deli
 }
 
 export async function includeWebClient(build: string, output: string) {
-  const { clientRevision, target, variant, members, build: evidence } = await json(path.join(build, 'build-manifest.json'));
-  if (target !== 'web' || variant !== 'pwa' || !/^[0-9a-f]{40}$/.test(clientRevision) || evidence?.commit !== clientRevision ||
-    !members?.['index.html'] || !members['manifest.webmanifest'] || !members['sw.js'] ||
-    !Object.keys(members).some(key => /^engine\/.+\/avplayer\/avplayer\.js$/.test(key)) ||
-    !Object.keys(members).some(key => /^engine\/.+\/decode\/.+\.wasm$/.test(key))) {
+  const { clientRevision, target, variant, members, webEngine, build: evidence } = await json(path.join(build, 'build-manifest.json'));
+  const engine = webEngine?.path;
+  if (target !== 'web' || variant !== 'pwa' || typeof clientRevision !== 'string' ||
+    !/^[0-9a-f]{40}$/.test(clientRevision) || evidence?.commit !== clientRevision ||
+    typeof engine !== 'string' || !/^engine\/[\w-]+$/.test(engine) ||
+    !['index.html', 'manifest.webmanifest', 'sw.js', engine + '/avplayer/avplayer.js'].every(name => members?.[name]?.bytes > 0) ||
+    !Object.keys(webEngine.modules ?? {}).some(key => /^decode\/.+\.wasm$/.test(key))) {
     throw new Error('Expected the verified Web Client including its playback engine.');
   }
+  for (const key of Object.keys(webEngine.modules)) {
+    const module = webEngine.modules[key], member = members[engine + '/' + key];
+    if (module?.file !== key || !member?.bytes || member.bytes !== module.bytes || member.sha256 !== module.sha256)
+      throw new Error('Web Client codec differs from the engine inventory.');
+  }
+  if (!(await lstat(path.join(build, 'dist'))).isDirectory()) throw new Error('Expected a Web Client distribution directory.');
   const source = await realpath(path.join(build, 'dist'));
   const rows = await tree(source);
   if (rows.length !== Object.keys(members).length || rows.some(row => row.kind || !Object.hasOwn(members, row.path)

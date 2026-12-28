@@ -8,13 +8,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { createServer } from 'node:http';
+import { createServer, get } from 'node:http';
+import { text } from 'node:stream/consumers';
 import { setTimeout as delay } from 'node:timers/promises';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { WebSocket } from 'ws';
 import { createApplication } from '../../src/http/application.js';
+import { loadWebClient } from '../../src/http/web-client.js';
 import { registerClientDiscoveryRoutes } from '../../src/http/client-discovery-routes.js';
 import { createTestRuntime } from '../helpers/runtime.ts';
 import { nativeGuid } from '../../src/users/native.js';
@@ -143,6 +145,10 @@ test('a bundled Web client shares the API base, worker isolation and single-rang
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'mm-web-')));
   t.after(() => rm(root, { force: true, recursive: true }));
   const webClientDirectory = path.join(root, 'dist');
+  assert.equal(await loadWebClient(undefined, root), undefined);
+  await writeFile(path.join(root, 'release.json'), '{}');
+  await assert.rejects(loadWebClient(undefined, root), /bundled Web Client is missing/);
+  await assert.rejects(loadWebClient(webClientDirectory, root), { code: 'ENOENT' });
   await mkdir(path.join(webClientDirectory, 'assets'), { recursive: true });
   const index = '<!doctype html><title>MediaManager</title><script src="./assets/test.js"></script>';
   for (const [file, body] of Object.entries({ 'index.html': index, 'sw.js': 'self.skipWaiting()', 'manifest.webmanifest': '{}',
@@ -157,6 +163,11 @@ test('a bundled Web client shares the API base, worker isolation and single-rang
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(async () => { app.beginClose(); await app.drainRequests(); await new Promise(resolve => server.close(resolve)); });
   const base = 'http://127.0.0.1:' + listeningPort(server) + '/media/web/';
+  const navigation = await new Promise<string>((resolve, reject) => {
+    get(base, { headers: { Accept: 'text/html,application/xhtml+xml', 'Sec-Fetch-Mode': 'navigate',
+      'Sec-Fetch-Dest': 'document' } }, response => resolve(text(response))).on('error', reject);
+  });
+  assert.equal(navigation, index);
   const page = await fetch(base + 'index.html');
   assert.equal(await page.text(), index);
   assert.equal(page.headers.get('cache-control'), 'no-cache');

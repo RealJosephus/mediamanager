@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { buildLogMaterials, copyRegular, createReleaseDirectory, dependencyMaterials, fileIdentity, gitCommand, inside, nodeCommand, removeOwned, tree, verifyCurrentSharpReverseCoverage, verifyFiles } from '../../tools/release/materials.ts';
 import { verifyRuntimePortability } from '../../tools/release/check-runtime-portability.ts';
-import { cleanCandidate } from '../../tools/release/package.ts';
+import { cleanCandidate, includeWebClient } from '../../tools/release/package.ts';
 import { resolveDependencyLicenseTexts, type PackageLicense } from '../../tools/release/license-texts.ts';
 import { nativeFullSourceMaterials } from '../../tools/release/native-full-sources.ts';
 import { buildRuntime, cleanStaleOutputs, writeBuildOutput } from '../../tools/build.ts';
@@ -22,6 +22,35 @@ async function fixture(t: import('node:test').TestContext) {
   t.after(() => removeOwned(temporaryParent, directory));
   return directory;
 }
+
+test('the bundled Client matches the actual build, player and decoder inventory', async t => {
+  const directory = await fixture(t);
+  const build = path.join(directory, 'client'), dist = path.join(build, 'dist');
+  const engine = 'engine/test-build', file = 'decode/example.wasm', modulePath = engine + '/' + file;
+  for (const asset of ['index.html', 'manifest.webmanifest', 'sw.js', 'assets/test.js', engine + '/avplayer/avplayer.js', modulePath]) {
+    await mkdir(path.dirname(path.join(dist, asset)), { recursive: true });
+    await writeFile(path.join(dist, asset), asset);
+  }
+  const rows = await tree(dist);
+  const members = Object.fromEntries(rows.map(row => [row.path, { bytes: row.bytes, sha256: row.sha256 }]));
+  const commit = 'a'.repeat(40);
+  const manifest = { target: 'web', variant: 'pwa', clientRevision: commit, build: { commit }, members,
+    webEngine: { path: engine, modules: { [file]: { file, ...members[modulePath] } } } };
+  const attempt = async (target: string, value: object) => {
+    const destination = path.join(directory, target);
+    await mkdir(destination);
+    await writeFile(path.join(build, 'build-manifest.json'), JSON.stringify(value));
+    return includeWebClient(build, destination);
+  };
+  await assert.rejects(attempt('other', { ...manifest, clientRevision: 'b'.repeat(40) }), /verified Web Client/);
+  await assert.rejects(attempt('missing', { ...manifest, webEngine: { path: engine, modules: {} } }), /playback engine/);
+  await assert.rejects(attempt('stale', { ...manifest, webEngine: { path: engine, modules: { [file]: { file, bytes: 42 } } } }), /codec/);
+  assert.equal((await attempt('complete', manifest)).clientRevision, commit);
+  await verifyFiles(path.join(directory, 'complete/web'), rows);
+  assert.deepEqual(JSON.parse(await readFile(path.join(directory, 'complete/client-materials/build-manifest.json'), 'utf8')), manifest);
+  await writeFile(path.join(dist, 'index.html'), 'unverified');
+  await assert.rejects(attempt('modified', manifest), /differ from the build manifest/);
+});
 
 test('runtime portability compares every platform and rejects duplicate paths and malformed output digests', async t => {
   const directory = await fixture(t), commit = 'a'.repeat(40);

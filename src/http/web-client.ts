@@ -11,7 +11,7 @@ const types: Record<string, string> = {
   '.glsl': 'text/plain; charset=utf-8', '.wgsl': 'text/plain; charset=utf-8', '.json': 'application/json',
   '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/vnd.microsoft.icon',
 };
-const packaged = fileURLToPath(new URL('../../web', import.meta.url));
+const installation = fileURLToPath(new URL('../../', import.meta.url));
 const missing = (reason: unknown) => ['ENOENT', 'ENOTDIR'].includes((reason as NodeJS.ErrnoException)?.code ?? '');
 
 export function webAsset(url: string, request: IncomingMessage) {
@@ -44,14 +44,22 @@ function isolate(request: IncomingMessage, response: ServerResponse) {
 
 // Only a dedicated static distribution can be served. Never resolve a
 // request against the working directory, instance data or a storage root.
-export async function loadWebClient(configured?: string) {
-  const directory = configured || packaged;
+export async function loadWebClient(configured?: string, installRoot = installation) {
+  const directory = configured || path.join(installRoot, 'web');
   if (!path.isAbsolute(directory)) throw new TypeError('MEDIAMANAGER_WEB_DIR must be absolute.');
   let root: string;
-  try { root = await realpath(directory); }
+  try {
+    const entry = await lstat(directory);
+    if (!entry.isDirectory()) throw new TypeError('Expected a MediaManager Web Client directory.');
+    root = await realpath(directory);
+  }
   catch (error) {
-    if (!configured && missing(error)) return; // API-only source checkout
-    throw error;
+    if (configured || !missing(error)) throw error;
+    // An API-only source checkout has no delivery manifest. Installed
+    // servers must never fall back to a blank discovery page.
+    try { await lstat(path.join(installRoot, 'release.json')); }
+    catch (reason) { if (missing(reason)) return; throw reason; }
+    throw new Error('The bundled Web Client is missing. Restore the web directory or configure MEDIAMANAGER_WEB_DIR.');
   }
   for (const required of ['index.html', 'sw.js', 'manifest.webmanifest']) {
     const file = await lstat(path.join(root, required));
