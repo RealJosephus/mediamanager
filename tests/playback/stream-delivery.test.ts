@@ -564,13 +564,16 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       if (rawFault === 'length') forwarded['content-length'] = '4';
       if (rawFault === 'encoding') forwarded['content-encoding'] = 'gzip';
       res.writeHead(result.status, forwarded);
-      if (['body', 'truncated', 'track', 'timestamp', 'lace', 'gap'].includes(windowFault)) {
+      if (['body', 'truncated', 'track', 'timestamp', 'unsafe-ticks', 'lace', 'gap'].includes(windowFault)) {
         await result.body?.cancel();
         const damaged = Buffer.from(stripped);
         if (windowFault === 'track') damaged[17] = 0x82;
         if (windowFault === 'lace') { damaged[20] = 0x84; damaged[21] = 2; }
         if (windowFault === 'timestamp') damaged[12] = 0x9b;
-        if (windowFault === 'gap') res.end(Buffer.concat([damaged, Buffer.from([0xec, 0x84, 0xff, 0xff, 0xff, 0xff])]));
+        if (windowFault === 'unsafe-ticks') {
+          res.write(damaged.subarray(0, 13));
+          res.end(Buffer.concat([Buffer.from([0x88, 0, 0x20, 0, 0, 0, 0, 0, 1]), damaged.subarray(15)]));
+        } else if (windowFault === 'gap') res.end(Buffer.concat([damaged, Buffer.from([0xec, 0x84, 0xff, 0xff, 0xff, 0xff])]));
         else res.end(windowFault === 'body' ? bytes : windowFault === 'truncated' ? stripped.subarray(0, 7) : damaged);
         return;
       }
@@ -636,7 +639,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       assert.deepEqual(Buffer.from(await result.arrayBuffer()), method === 'HEAD' ? Buffer.alloc(0) : stripped);
     }
   }
-  for (windowFault of ['body', 'truncated', 'track', 'timestamp', 'lace', 'x-stream-retained-bytes', 'x-stream-stripped-tracks', 'x-stream-stripped-bytes', 'ambiguous', 'date']) {
+  for (windowFault of ['body', 'truncated', 'track', 'timestamp', 'unsafe-ticks', 'lace', 'x-stream-retained-bytes', 'x-stream-stripped-tracks', 'x-stream-stripped-bytes', 'ambiguous', 'date']) {
     const result = await fetch(app + '/media/remote/movie.mkv?' + window);
     assert.equal(result.headers.get('x-stream-strip-mode'), 'server', windowFault);
     assert.deepEqual(Buffer.from(await result.arrayBuffer()), stripped);
