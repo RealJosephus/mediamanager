@@ -9,6 +9,7 @@ import { nativeGuid } from '../../src/users/native.js';
 import { defaultConfiguration } from '../../src/core/configuration-xml.js';
 import { validationExecutable } from '../../tools/validation/paths.ts';
 import { createTestRuntime } from '../helpers/runtime.ts';
+import { fixturePackage } from '../plugins/fixture.ts';
 import { createPostgresTestDatabase, dropPostgresTestDatabase } from '../database/postgres-fixture.ts';
 export const requiredValidationServices = ['postgres'];
 for (const foreign of [false, true])
@@ -89,6 +90,8 @@ for (const foreign of [false, true])
             LibraryOptions: {
               PathInfos: [{ Path: identity }],
               SaveSubtitlesWithMedia: false,
+              SubtitleDownloadLanguages: ['eng', 'jpn'],
+              RequirePerfectSubtitleMatch: true,
               MetadataSavers: [],
               TypeOptions: [{ Type: 'Movie', MetadataFetchers: [], ImageFetchers: [] }],
             },
@@ -147,5 +150,45 @@ for (const foreign of [false, true])
       );
       assert.equal(stream.status, 200);
       assert.match(await stream.text(), /Example/);
+
+      const source = await fixturePackage(work, { id: 'harbour-captions' });
+      const receipt = path.join(work, 'searches.txt');
+      await writeFile(receipt, '');
+      await writeFile(path.join(source, 'index.js'), `import { appendFile } from 'node:fs/promises';
+        export async function activate(context) {
+          await context.register('subtitle', {
+            name: 'Harbour Captions', supportedMediaTypes: ['Movie'],
+            async search(request) {
+              await appendFile(${JSON.stringify(receipt)}, request.Language + '\\n');
+              return request.ContentType === 'Movie' && request.IsAutomated && request.IsPerfectMatch
+                && request.TwoLetterISOLanguageName === 'ja' ? [{ id: 'evening', Format: 'srt' }] : [];
+            },
+            getSubtitles(id) {
+              if (id !== 'evening') throw Error('Unknown subtitle');
+              return { language: 'ja', format: 'srt', hearingImpaired: true,
+                bytes: Buffer.from('1\\n00:00:00,000 --> 00:00:01,000\\nEvening ferry\\n') };
+            }
+          });
+        }`);
+      assert.equal((await runtime.plugins.install(source)).status, 'active');
+      await runtime.probe!.refresh(movie, { force: true, metadataRefreshMode: 'ValidationOnly', signal: t.signal });
+      assert.equal(await readFile(receipt, 'utf8'), '');
+      if (foreign) await runtime.metadata!.refresh(movie, { MetadataRefreshMode: 'FullRefresh', ImageRefreshMode: 'None' });
+      else await runtime.probe!.refresh(movie, { force: true, metadataRefreshMode: 'Default', signal: t.signal });
+      assert.equal(await readFile(receipt, 'utf8'), 'jpn\n', JSON.stringify(errors));
+      const automatic = path.join(path.dirname(filename), 'movie.ja.sdh.srt');
+      assert.match(await readFile(automatic, 'utf8'), /Evening ferry/);
+      const after = await db.rows('MediaStreamInfos', { where: { ItemId: nativeGuid(movie) } });
+      const japanese = after.find(row => row.StreamType === 2 && row.IsExternal && row.Language === 'jpn');
+      assert.ok(japanese);
+      assert.equal(japanese.IsHearingImpaired, true);
+      assert.equal(japanese.Path, path.join('%MetadataPath%', path.relative(sidecars, automatic)));
+      const downloaded = await fetch(origin + '/Videos/' + movie + '/' + movie + '/Subtitles/' + japanese.StreamIndex + '/Stream.srt',
+        { headers, signal: t.signal });
+      assert.equal(downloaded.status, 200);
+      assert.match(await downloaded.text(), /Evening ferry/);
+      await runtime.probe!.refresh(movie, { force: true, metadataRefreshMode: 'FullRefresh', signal: t.signal });
+      assert.equal(await readFile(receipt, 'utf8'), 'jpn\n', 'Existing text tracks prevent a second search');
+      assert.equal((await get()).filter((row: { Type: string; IsExternal: boolean }) => row.Type === 'Subtitle' && row.IsExternal).length, 2);
     }
   );

@@ -110,6 +110,7 @@ import { ChapterImagesTaskWorker } from './tasks/chapter-images-task.js';
 import { RefreshPeopleTaskWorker } from './tasks/refresh-people-task.js';
 import { createLyricService } from './lyrics/service.js';
 import { DownloadMediaTaskWorker } from './tasks/download-media-tasks.js';
+import { downloadMissingSubtitles } from './playback/automatic-subtitles.js';
 import { CleanupUserDataTaskWorker, CleanActivityLogTaskWorker, CleanLogFilesTaskWorker, DeleteCacheFilesTaskWorker, DeleteTranscodeFilesTaskWorker } from './tasks/maintenance-tasks.js';
 import { ChapterImages } from './library/chapter-images.js';
 import { TrickplayImagesTaskWorker, TrickplayMoveImagesTaskWorker } from './tasks/trickplay-images-task.js';
@@ -1001,6 +1002,8 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
     runBackground, libraryMonitor, libraryMonitorHost
   });
   const downloadServices = Object.assign(mediaServices, { lyrics: createLyricService({ ...mediaServices, onError }) });
+  if (probe) probe.downloadSubtitles = (item, options, streams, signal, checkVersion) =>
+    downloadMissingSubtitles(downloadServices, plugins.entries('subtitle'), item, options, streams, signal, onError, checkVersion);
   for (const key of ['DownloadLyrics', 'DownloadSubtitles'] as const) {
     await tasks.register({ create: options => new DownloadMediaTaskWorker({ ...options, key, services: downloadServices, onError }) });
   }

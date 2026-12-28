@@ -40,6 +40,7 @@ import type { MetadataRefreshOptions } from '../metadata/refresh-contracts.js';
 import type { MetadataSaveResult } from '../metadata/save-item.js';
 import type { MetadataUpdateLibrary } from '../metadata/update-host.js';
 import type { MediaEncoder } from '../playback/media-encoder.js';
+import type { AutomaticSubtitleOptions, ProbeSubtitleDownload } from '../playback/automatic-subtitles.js';
 import type { StorageDirectoryEntry, StorageReadHandle } from '../storage/contracts.js';
 import type { ProbeReadOptions, ProbeResult } from '../storage/ffprobe.js';
 import type { IdentityAccessMap } from '../storage/identity-mapping.js';
@@ -53,7 +54,7 @@ type TransportTimestamp = 'None' | 'Zero' | 'Valid' | null;
 type NormalizedProbe = Omit<ReturnType<typeof normalizeProbe>, 'Timestamp'> & { Timestamp: TransportTimestamp };
 type ProbeInfo = NormalizedProbe | ReturnType<typeof mergeBlurayProbe<NormalizedProbe>>;
 type ProbeStream = { Index: number; Type?: string; IsTextSubtitleStream?: boolean; SupportsExternalStream?: boolean; IsAVC?: boolean | null; IsExternal?: boolean; Codec?: string | null; Path?: string | null; Language?: string | null };
-type ProbeSettings = Pick<LibraryOptions, 'AllowEmbeddedSubtitles' | 'EnableChapterImageExtraction' | 'ExtractChapterImagesDuringLibraryScan'
+type ProbeSettings = AutomaticSubtitleOptions & Pick<LibraryOptions, 'AllowEmbeddedSubtitles' | 'EnableChapterImageExtraction' | 'ExtractChapterImagesDuringLibraryScan'
   | 'DelimiterWhitelist' | 'CustomTagDelimiters' | 'UseCustomTagDelimiters' | 'PreferNonstandardArtistsTag' | 'EnableEmbeddedTitles' | 'EnableEmbeddedExtrasTitles'>;
 type ProbeContext = LibraryMetadataContext & {
   libraryOptions: LibraryMetadataContext['libraryOptions'] & ProbeSettings;
@@ -228,6 +229,7 @@ export class ProbeService {
   declare readonly ownedMetadataImages: MetadataImages | null;
   declare updates: NonNullable<ProbeServiceOptions['updates']>;
   declare readonly externalData: ExternalDataManager;
+  declare downloadSubtitles?: ProbeSubtitleDownload;
   declare chapterImages?: { refresh(item: NativeItemEntity, options: { libraryOptions: ProbeSettings; signal?: AbortSignal }): unknown };
 
   constructor({ store, vfs, identityMap, openBookArchive, bridge, mediaEncoder, probeOptions = {}, localization, library, externalData, logger = { error() {} },
@@ -475,7 +477,7 @@ export class ProbeService {
     const reliable = !directoryDisc && this.vfs.capabilities(virtualPath).reliableVersion === true && before.version != null;
     const candidates = await this.#externalCandidates(loaded?.item ?? { ...data, ...item, Path: identityPath }, loaded, virtualPath, signal);
     const candidatesReliable = candidates.every(candidate => candidate.version != null && this.vfs.capabilities(candidate.virtualPath).reliableVersion === true);
-    const cacheKey = !shortcut && reliable && candidatesReliable ? `${virtualPath}\0${before.version}\0${item.Path}\0${item.MediaType}\0${persistData(candidates)}\0${persistData(libraryOptions)}\0${replaceAllMetadata}\0${metadataRefreshMode}` : null;
+    let cacheKey = !shortcut && reliable && candidatesReliable ? `${virtualPath}\0${before.version}\0${item.Path}\0${item.MediaType}\0${persistData(candidates)}\0${persistData(libraryOptions)}\0${replaceAllMetadata}\0${metadataRefreshMode}` : null;
     const cached = this.#cache.get(itemId);
     if (!force && cacheKey && cached?.key === cacheKey) return { changed: false, reason: 'unchanged-version', mediaInfo: structuredClone(cached.info), sourceConsistency: 'versioned' };
     const missing = item.RunTimeTicks == null && item.TotalBitrate == null;
@@ -550,7 +552,43 @@ export class ProbeService {
       && timestampContainers.has(info!.Container?.toLowerCase())) {
         info!.Timestamp = await transportTimestamp(this.vfs, virtualPath, { signal, version: reliable ? before.version : undefined });
     }
-    const external = item.MediaType === 'Video' ? await discoverExternalStreams(candidates, { probe: this.probe, bridge: this.bridge, probeOptions: this.probeOptions, signal }) : null;
+    const externalOptions = { probe: this.probe, bridge: this.bridge, probeOptions: this.probeOptions, signal };
+    const external = item.MediaType === 'Video' ? await discoverExternalStreams(candidates, externalOptions) : null;
+    if (external && loaded && this.downloadSubtitles && libraryOptions.SubtitleDownloadLanguages?.length
+      && (metadataRefreshMode === 'Default' || metadataRefreshMode === 'FullRefresh')
+      && !directoryDisc && probeFileProtocol(loaded.item) && loaded.item.SupportsLocalMetadata !== false) {
+      // FFProbeVideoInfo evaluates the edition before applying AllowEmbeddedSubtitles.
+      // A shortcut without a fresh probe retains its previously stored streams.
+      const internal = info?.MediaStreams ?? (await this.store.run(db => db.rows('MediaStreamInfos', { where: { ItemId: itemId } }), { signal }))
+        .filter(row => !row.IsExternal).sort((a, b) => a.StreamIndex - b.StreamIndex)
+        .map(row => ({ ...row, Type: streamTypes[row.StreamType] }));
+      const sourcePath = virtualPath;
+      const checkVersion = async () => {
+        checkAbort(signal);
+        if (reliable && (await this.vfs.stat(sourcePath, { signal })).version !== before.version) {
+          throw new StorageError('version-changed', 'Media changed during subtitle download.');
+        }
+      };
+      const downloaded = await this.downloadSubtitles(loaded.item, libraryOptions,
+        [...external.Audio, ...internal, ...external.Subtitle], signal, checkVersion);
+      if (downloaded) {
+        // The metadata directory can have been created by the first download.
+        // Resolve it again, including its VFS mapping, without running a second video probe.
+        const subtitles = (await this.#externalCandidates(loaded.item, loaded, virtualPath, signal))
+          .filter(candidate => candidate.type === 'Subtitle');
+        const refreshed = await discoverExternalStreams(subtitles, externalOptions);
+        external.Subtitle = refreshed.Subtitle;
+        const previous = new Set(candidates.filter(candidate => candidate.type === 'Subtitle').map(candidate => candidate.identityPath));
+        external.failures = [...external.failures.filter(failure => !previous.has(failure.path)), ...refreshed.failures];
+        for (const candidate of subtitles) {
+          if (candidate.version != null && this.vfs.capabilities(candidate.virtualPath).reliableVersion === true
+            && (await this.vfs.stat(candidate.virtualPath, { signal })).version !== candidate.version) {
+            throw new StorageError('version-changed', 'A subtitle changed during probing.');
+          }
+        }
+        cacheKey = null;
+      }
+    }
     if (candidatesReliable) for (const candidate of candidates) if ((await this.vfs.stat(candidate.virtualPath, { signal })).version !== candidate.version) throw new StorageError('version-changed', 'An external stream changed during probing.');
     if (dvdFiles) await verifyDvdMediaFiles(this.vfs, virtualPath, dvdFiles, { signal });
     if (blurayPlan) await verifyBlurayDiscInfo(this.vfs, blurayPlan, { signal });

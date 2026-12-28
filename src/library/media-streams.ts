@@ -177,6 +177,12 @@ function copyStreamColumn<Column extends StreamColumn>(stream: StreamColumns, ro
   stream[column] = row[column];
 }
 const knownDolbyProfiles: ReadonlySet<unknown> = new Set([4, 5, 7, 8, 9, 10]);
+export function isTextSubtitleStream(stream: { Type?: string | number | null; Codec?: string | null; IsExternal?: boolean | null }) {
+  const codec = (stream.Codec ?? '').toLowerCase();
+  return stream.Type === 'Subtitle' && (Boolean(codec) || stream.IsExternal === true)
+    && (codec.includes('microdvd') || (!['pgs', 'dvdsub', 'vobsub', 'dvbsub'].some(value => codec.includes(value)) && !['sup', 'sub'].includes(codec)));
+}
+
 export function projectStream(row: MediaStreamRow, options: StreamProjectionOptions = {}): MediaStreamProjection {
   const { StreamType } = row;
   const Type = typeof StreamType === 'number' || /^(?:0|[1-9]\d*)$/u.test(StreamType) ? types[Number(StreamType)] ?? StreamType : StreamType;
@@ -195,7 +201,7 @@ export function projectStream(row: MediaStreamRow, options: StreamProjectionOpti
   stream.ReferenceFrameRate = stream.AverageFrameRate != null && stream.AverageFrameRate < 1000 ? stream.AverageFrameRate : stream.RealFrameRate;
   const codec = (stream.Codec ?? '').toLowerCase();
   const isExternal = stream.IsExternal === true;
-  stream.IsTextSubtitleStream = stream.Type === 'Subtitle' && (Boolean(codec) || isExternal) && (codec.includes('microdvd') || (!['pgs', 'dvdsub', 'vobsub', 'dvbsub'].some(value => codec.includes(value)) && !['sup', 'sub'].includes(codec)));
+  stream.IsTextSubtitleStream = isTextSubtitleStream(stream);
   stream.SupportsExternalStream = isExternal || stream.IsTextSubtitleStream || (stream.Type === 'Subtitle' && (['pgs', 'dvdsub', 'vobsub'].some(value => codec.includes(value)) || codec === 'sup'));
   stream.DisplayTitle = mediaStreamDisplayTitle(stream);
   return withNativeFloats(stream, ['AverageFrameRate', 'RealFrameRate', 'ReferenceFrameRate']);

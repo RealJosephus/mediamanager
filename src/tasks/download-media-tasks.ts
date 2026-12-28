@@ -3,11 +3,10 @@ import { quoteIdentifier as q } from '../database/model.js';
 import { decodeNativeTextBytes, nativeTextBytes } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
 import { itemLibraryOptions } from '../library/options.js';
-import { normalizeLanguage } from '../library/media-streams.js';
+import { downloadMissingSubtitles, hasMissingSubtitles, type AutomaticSubtitleOptions, type AutomaticSubtitleStream } from '../playback/automatic-subtitles.js';
 import { idKey, sameId } from '../library/records.js';
 import { movieNativeType } from '../library/video-file-resolver.js';
-import { searchRemoteSubtitles } from '../playback/remote-subtitles.js';
-import { downloadSubtitle, subtitleDestinations } from '../playback/subtitle-storage.js';
+import type { downloadSubtitle } from '../playback/subtitle-storage.js';
 import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
 import { probeCompleteMedia } from '../storage/probe-lifecycle.js';
 import { nativeGuid } from '../users/native.js';
@@ -35,30 +34,13 @@ type DownloadTaskItem = NativeItemEntity & Parameters<typeof downloadSubtitle>[2
 type DownloadTaskDatabase = Pick<PostgresDatabase, 'client' | 'rows' | 'schemaName'>;
 type ReportError = NonNullable<ScheduledTaskWorkerOptions['onError']>;
 type DownloadRefreshOptions = Partial<ReturnType<typeof lyricRefreshOptions>> & { signal: AbortSignal };
-type DownloadLibraryOptions = Parameters<typeof searchRemoteSubtitles>[3] & {
-  DisabledLyricFetchers?: readonly (string | null)[] | null;
-  SubtitleDownloadLanguages?: readonly (string | null)[] | null;
-  SkipSubtitlesIfAudioTrackMatches?: boolean;
-  SkipSubtitlesIfEmbeddedSubtitlesPresent?: boolean;
-  RequirePerfectSubtitleMatch?: boolean | null;
-};
-interface DownloadMediaStream {
-  Type?: string | number | null;
-  Language?: string | null;
-  IsDefault?: boolean | null;
-  IsExternal?: boolean | null;
-  IsTextSubtitleStream?: boolean;
-}
-interface DownloadMediaSource { Id?: string | null; MediaStreams?: readonly (DownloadMediaStream | null)[] | null }
+type DownloadLibraryOptions = AutomaticSubtitleOptions & { DisabledLyricFetchers?: readonly (string | null)[] | null };
+interface DownloadMediaSource { Id?: string | null; MediaStreams?: readonly (AutomaticSubtitleStream | null)[] | null }
 type DownloadMediaLibrary = SubtitleDestinationOptions['library'] & {
   getPhysicalScanRoots(options: { signal: AbortSignal }): readonly DownloadTaskItem[] | PromiseLike<readonly DownloadTaskItem[]>;
   getMediaSources(itemId: string, options: { signal: AbortSignal }): readonly DownloadMediaSource[] | PromiseLike<readonly DownloadMediaSource[]>;
   withItemRecord<Result>(itemId: string, options: { signal: AbortSignal }, visit: (item: DownloadTaskItem) => Result): Result | PromiseLike<Result>;
 };
-function readDownloadMediaStream(stream: DownloadMediaStream | null, property: 'Language' | 'Type') {
-  if (stream == null) throw new TypeError(`Cannot read properties of ${stream} (reading '${property}')`);
-  return stream;
-}
 interface DownloadMediaServices extends SubtitleDestinationOptions {
   store: Pick<PostgresStore<DownloadTaskDatabase>, 'run'>;
   library: DownloadMediaLibrary;
@@ -98,42 +80,8 @@ async function downloadSubtitles(services: DownloadMediaServices, item: Download
   signal.throwIfAborted();
   const streams = sources.find(source => sameId(source.Id, item.Id))?.MediaStreams ?? [];
   const all = sources.flatMap(source => source.MediaStreams ?? []);
-  const matches = (codes: readonly string[], stream: DownloadMediaStream | null) =>
-    codes.some(code => ordinalIgnoreCaseEquals(code, readDownloadMediaStream(stream, 'Language').Language ?? ''));
-  // Repository eligibility also inspects alternate versions. Once selected, the
-  // native downloader considers every configured language on this video itself.
-  if (!languages.some(language => {
-    const codes = normalizeLanguage(language);
-    return !all.some(value => {
-      const hasLanguage = matches(codes, value) || codes.includes('und') && !readDownloadMediaStream(value, 'Language').Language;
-      if (!hasLanguage) return false;
-      const stream = readDownloadMediaStream(value, 'Type');
-      return stream.Type === 'Audio' && options.SkipSubtitlesIfAudioTrackMatches
-        || stream.Type === 'Subtitle' && (stream.IsExternal || options.SkipSubtitlesIfEmbeddedSubtitlesPresent);
-    });
-  })) return;
-  const audio = streams.filter((stream): stream is DownloadMediaStream => readDownloadMediaStream(stream, 'Type').Type === 'Audio');
-  const defaults = audio.some(stream => stream.IsDefault) ? audio.filter(stream => stream.IsDefault) : audio.slice(0, 1);
-  let downloaded = false;
-  for (const language of languages) {
-    signal.throwIfAborted();
-    const codes = normalizeLanguage(language);
-    if (streams.some(value => {
-      const stream = readDownloadMediaStream(value, 'Type');
-      return stream.Type === 'Subtitle' && matches(codes, stream)
-        && (stream.IsTextSubtitleStream || options.SkipSubtitlesIfEmbeddedSubtitlesPresent && !stream.IsExternal);
-    })) continue;
-    if (options.SkipSubtitlesIfAudioTrackMatches && defaults.some(stream => matches(codes, stream))) continue;
-    try {
-      const [result] = await searchRemoteSubtitles(providers, item, {
-        language, isAutomated: true, isPerfectMatch: options.RequirePerfectSubtitleMatch ?? undefined,
-      }, options, { signal, onError });
-      if (result) {
-        await downloadSubtitle(subtitleDestinations(services), providers, item, result.Id, signal);
-        downloaded = true;
-      }
-    } catch (error) { signal.throwIfAborted(); onError(error); }
-  }
+  if (!hasMissingSubtitles(options, all)) return;
+  const downloaded = await downloadMissingSubtitles(services, providers, item, options, streams, signal, onError);
   if (downloaded) await refreshDownloadedMedia(services, item, { MetadataRefreshMode: 'Default', ImageRefreshMode: 'Default', IsAutomated: true, signal });
 }
 
