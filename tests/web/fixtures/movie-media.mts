@@ -23,7 +23,9 @@ function sameTime(expected: RationalTime, actual: RationalTime, resolution: Rati
 }
 
 /** Repeat existing compressed packets into a longer, independently identified MP4. */
-export async function prepareMovieMedia({ root, filename, preparation, signal }: { root: string; filename: string; preparation: { mediaPreparation?: unknown }; signal?: AbortSignal }) {
+export async function prepareMovieMedia({ root, filename, preparation, signal, alternateAudio = false }: {
+  root: string; filename: string; preparation: { mediaPreparation?: unknown }; signal?: AbortSignal; alternateAudio?: boolean;
+}) {
   const originalReport = {}, commands: import('../../helpers/media-tool.ts').MediaToolRun[] = [];
   const evidence = preparation.mediaPreparation = { original: originalReport, commands,
     encodingExecuted: false, productionRemuxExecuted: false };
@@ -37,7 +39,7 @@ export async function prepareMovieMedia({ root, filename, preparation, signal }:
     assert.equal(path.basename(filename), 'Web feature (2026).mp4');
     const probe = async (target: string) => JSON.parse((await runMediaTool('ffprobe', ['-v', 'error', '-show_streams', '-show_format',
       '-show_packets', '-show_data_hash', 'sha256', '-show_entries',
-      'stream=index,codec_name,codec_type,profile,level,width,height,pix_fmt,channels,sample_rate,time_base,duration:format=format_name,duration,size:packet=stream_index,pts,dts,duration,size,flags,data_hash',
+      'stream=index,codec_name,codec_type,profile,level,width,height,pix_fmt,channels,sample_rate,time_base,duration:stream_tags=language:stream_disposition=default:format=format_name,duration,size:packet=stream_index,pts,dts,duration,size,flags,data_hash',
       '-of', 'json', target], commands, signal)).toString('utf8'));
     const source = await probe(original.filename), duration = Number(source.format.duration);
     assert.ok(Number.isFinite(duration) && duration > 12);
@@ -49,11 +51,20 @@ export async function prepareMovieMedia({ root, filename, preparation, signal }:
     await writeFile(list, body, { flag: 'wx' });
     (evidence as typeof evidence & { concat: unknown }).concat = { repetitions, duration: declaredDuration, bytes: Buffer.byteLength(body), sha256: sha256(Buffer.from(body)) };
     await runMediaTool('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error', '-n', '-f', 'concat',
-      '-auto_convert', '0', '-i', list, '-map', '0:v:0', '-map', '0:a:0', '-c:v', 'copy', '-c:a', 'copy',
-      '-sn', '-dn', '-map_metadata', '-1', '-movflags', '+faststart', filename], commands, signal);
+      '-auto_convert', '0', '-i', list, '-map', '0:v:0', '-map', '0:a:0',
+      // Exercise competing track metadata without re-encoding or replacing the audio packets.
+      ...alternateAudio ? ['-map', '0:a:0'] : [], '-c:v', 'copy', '-c:a', 'copy', '-sn', '-dn', '-map_metadata', '-1',
+      ...alternateAudio ? ['-metadata:s:a:0', 'language=spa', '-metadata:s:a:1', 'language=por',
+        '-disposition:a:0', 'default', '-disposition:a:1', '0'] : [],
+      '-movflags', '+faststart', filename], commands, signal);
     const output = await probe(filename), bytes = await readFile(filename);
     (evidence as typeof evidence & { probes: unknown }).probes = { source, output };
-    assert.equal(output.streams.length, 2);
+    assert.equal(output.streams.length, alternateAudio ? 3 : 2);
+    if (alternateAudio) {
+      const [, first, second] = output.streams;
+      assert.deepEqual([first.codec_type, first.tags.language, first.disposition.default], ['audio', 'spa', 1]);
+      assert.deepEqual([second.codec_type, second.tags.language, second.disposition.default], ['audio', 'por', 0]);
+    }
     assert.ok(bytes.length > 0 && bytes.length < 16 * 1024 * 1024);
     assert.ok(Number(output.format.duration) >= 90, 'The real movie must support the unchanged resume policy and UI playback window.');
     const videoBefore = source.streams.find((stream: { codec_type: string }) => stream.codec_type === 'video'), videoAfter = output.streams.find((stream: { codec_type: string }) => stream.codec_type === 'video');
@@ -73,8 +84,11 @@ export async function prepareMovieMedia({ root, filename, preparation, signal }:
         expectedElapsed: expected.n + '/' + expected.d, actualElapsed: actual.n + '/' + actual.d });
     }
     const packetEvidence: Array<{ type: string; sourcePackets: unknown; outputPackets: unknown; payloadManifestSha256: string; source: unknown; output: unknown }> = [];
-    for (const type of ['video', 'audio']) {
-      const before = source.streams.find((stream: { codec_type: string }) => stream.codec_type === type), after = output.streams.find((stream: { codec_type: string }) => stream.codec_type === type);
+    assert.equal(output.streams.filter((stream: { codec_type: string }) => stream.codec_type === 'video').length, 1);
+    for (const after of output.streams) {
+      const type = after.codec_type;
+      assert.ok(type === 'audio' || type === 'video');
+      const before = source.streams.find((stream: { codec_type: string }) => stream.codec_type === type);
       for (const key of ['codec_name', 'profile', ...(type === 'video' ? ['level', 'width', 'height', 'pix_fmt'] : ['channels', 'sample_rate'])]) {
         assert.deepEqual(after[key], before[key], type + ':' + key);
       }
