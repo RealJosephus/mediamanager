@@ -23,6 +23,7 @@ interface QuickConnectAuthorization {
 
 export interface QuickConnectReview {
   administration: boolean;
+  includeSubtitlePermissions?: boolean;
   check(account: unknown): void;
 }
 
@@ -161,7 +162,7 @@ export class QuickConnectService<Auth> {
       this.#authorizing.add(code);
       const operation = Promise.resolve().then(() => this.authentication.authenticateDirect(userId, {
         DeviceId: request.DeviceId, Device: request.DeviceName, Client: request.AppName, Version: request.AppVersion
-      }, review && { administration: review.administration, check: account => {
+      }, review && { ...review, check: account => {
         this.#assertActive();
         if (expiredRequest(request, this.now().getTime() - timeout)) throw domainError(404, 'Unable to find request');
         review.check(account);

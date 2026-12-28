@@ -132,7 +132,8 @@ test('postgres: a reviewed Quick Connect approval checks the chosen account befo
     assert.ok(result.tag);
     return result.tag;
   };
-  const approve = (tag: string) => state.request('/QuickConnect/Authorize?code=' + Code + '&userId=' + id, {
+  const approve = (tag: string, extended = false) => state.request('/QuickConnect/Authorize?code=' + Code + '&userId=' + id +
+    (extended ? '&includeSubtitlePermissions=true' : ''), {
     method: 'POST', token, headers: { 'If-Match': tag },
   });
   const before = await read(id);
@@ -151,13 +152,26 @@ test('postgres: a reviewed Quick Connect approval checks the chosen account befo
     method: 'POST', token: previous.AccessToken, headers: { 'If-Match': await read(other) },
   });
   assert.equal(viewer.status, 403);
-  const accepted = await approve(await read(id));
+  const projection = id + '?includeSubtitlePermissions=true';
+  const stale = await read(projection);
+  const latest = requireFixture(await state.runtime.users.getUser(id), 'reviewed user');
+  await state.runtime.users.updatePolicy(id, latest.Policy, { storedSubtitlePermissions: { download: true, remove: false } });
+  const renewed = await read(projection);
+  assert.notEqual(renewed, stale);
+  assert.equal((await approve(stale, true)).status, 412);
+  assert.equal((await approve(renewed)).status, 412);
+  assert.equal((await approve(await read(id), true)).status, 412);
+  const stillPending = await state.request('/QuickConnect/Connect?secret=' + Secret);
+  assert.equal(stillPending.body.Authenticated, false);
+  assert.equal(stillPending.body.DateAdded, issue.body.DateAdded);
+  const accepted = await approve(renewed, true);
   assert.equal(accepted.status, 200);
   assert.equal(accepted.body, true);
   const result = await state.request('/Users/AuthenticateWithQuickConnect', { method: 'POST', body: { Secret } });
   assert.equal(result.status, 200);
   assert.equal(result.body.User.Id, id);
   assert.equal(result.body.User.Policy.IsAdministrator, false);
+  assert.equal(Object.hasOwn(result.body.User.Policy, 'EnableEmbySubtitleDownloading'), false);
   assert.equal((await state.request('/Users/Me', { token: previous.AccessToken })).status, 401);
 });
 

@@ -1,4 +1,4 @@
-import { HttpResult, BindingError, guidValue, queryValue } from './binding.js';
+import { HttpResult, BindingError, booleanValue, guidValue, queryValue } from './binding.js';
 import { BinaryResult } from './binary-result.js';
 import { configurationCheck } from './configuration-revision.js';
 import { bindJsonModel, validateJsonModel, type JsonModelObjectRule, type JsonModelSchema } from './json-model-binding.js';
@@ -70,7 +70,11 @@ export function registerQuickConnectRoutes(add: RouteRegistrar, { quickConnect }
     const target = userId && !/^0{32}$/u.test(userId) ? userId : principal;
     if (target !== principal && !context.auth.IsAdministrator) throw Object.assign(new Error('Forbidden'), { status: 403 });
     const check = context.embyClient ? undefined : configurationCheck(context.request, 'user', value => value);
-    try { return await quickConnect.authorize(target, code, check && { administration: !!context.auth.IsAdministrator, check }); }
+    const extended = check && !!context.auth.IsAdministrator &&
+      booleanValue(queryValue(context.query, 'includeSubtitlePermissions'), 'includeSubtitlePermissions', false);
+    try { return await quickConnect.authorize(target, code, check && {
+      administration: !!context.auth.IsAdministrator, includeSubtitlePermissions: extended, check,
+    }); }
     catch (error) { return disabled(error); }
   }, { bindQuery: bindAuthorize });
   add('POST', '/Users/AuthenticateWithQuickConnect', context => {

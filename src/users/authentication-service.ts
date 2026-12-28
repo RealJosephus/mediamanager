@@ -63,7 +63,7 @@ interface AuthenticationUsers<Database extends DeviceDatabase, User extends Auth
   ): Promise<User | null | undefined>;
   authenticationValid?(authenticated: NoInfer<User>, current: NoInfer<User>): boolean;
   getUser(userId: string): Promise<User | null | undefined>;
-  getUserDto(user: NoInfer<User>, administration?: boolean): Dto;
+  getUserDto(user: NoInfer<User>, administration?: boolean, includeSubtitlePermissions?: boolean): Dto;
 }
 
 interface AuthenticationOptions<Database extends DeviceDatabase, User extends AuthenticatedUser, Dto> {
@@ -356,7 +356,7 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
       if (!user) throw domainError(400, 'Invalid username');
       // Check inside the same per-user login queue that rotates a previous
       // device token. A stale approval must leave that session untouched.
-      if (review) review.check(this.users.getUserDto(user, review.administration));
+      if (review) review.check(this.users.getUserDto(user, review.administration, review.includeSubtitlePermissions));
       return this.#createSession(user, client, {});
     });
   }
