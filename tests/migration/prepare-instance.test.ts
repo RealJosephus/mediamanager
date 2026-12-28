@@ -169,6 +169,9 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   skip: !postgresTestConnectionString, timeout: 120000,
 }, async t => {
   const fixture = await exchangeFixture(t);
+  // The real server creates library roots on first start. Returning these
+  // new items needs the same per-item key table as a native Emby catalog.
+  fixture.emby.exec('CREATE TABLE UserDataKeys2(Id INTEGER PRIMARY KEY, UserDataKey TEXT UNIQUE)');
   const users = fixture.emby.prepare('INSERT INTO accounts.LocalUsersv2 VALUES(?,?,?)');
   users.run(1, toBlob(exchangeId(1)), JSON.stringify({ Name: 'Viewer', Password: 'never print credentials' }));
   users.run(2, toBlob(exchangeId(2)), JSON.stringify({ Name: 'Alice' }));

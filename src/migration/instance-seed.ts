@@ -5,8 +5,9 @@ import { canonicalNativeSqliteSchema } from '../database/sqlite-schema.js';
 import { pinnedNativeSqliteMigrationHistory } from '../database/native-envelope.js';
 
 /** Only for newly created instances. Never rewrite a stopped template. */
-export async function writeInitialSettings(root: string, port: number, hasAdministrator: boolean) {
-  for (const name of ['data/metadata', 'cache', 'log']) {
+export async function writeInitialSettings(root: string, port: number, hasAdministrator: boolean,
+  { createMetadata = true } = {}) {
+  for (const name of [...createMetadata ? ['data/metadata'] : [], 'cache', 'log']) {
     await mkdir(path.join(root, name), { recursive: true, mode: 0o700 });
   }
   const file = (name: string, xml: string) => writeFile(path.join(root, 'config', name),

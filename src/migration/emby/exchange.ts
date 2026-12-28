@@ -541,7 +541,12 @@ export async function exchange({
           // setup over the newly provisioned administrator. A catalog with
           // no accounts still needs the ordinary first-run workflow.
           if (sourceView.users.size && !createdAdminId) throw new Error('The imported administrator was not created.');
-          await writeInitialSettings(target, 8096, !!createdAdminId);
+          // An empty directory created by the seed would look like an
+          // independent edit to the target root's mode and timestamps.
+          // Let mergeAssets create it from the stopped source when present.
+          await writeInitialSettings(target, 8096, !!createdAdminId, {
+            createMetadata: !await exists(inputAssets.directory),
+          });
         }
         phase.publish('target-committed');
         stats.sourceRecords = sourceView.rows.size;
