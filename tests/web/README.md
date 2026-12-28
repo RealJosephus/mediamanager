@@ -10,6 +10,7 @@ gh workflow run ci.yml --ref main -f platform=all -f native_reference=true -f na
 
 | Client scenario | Evidence to check |
 | --- | --- |
+| External subtitle providers | [Emby Web](emby-subtitles.test.ts) filters and previews a provider result, writes the selected SDH file and deletes its reported stream index. [Jellyfin Web](jellyfin-metadata.test.ts) also uploads a file and reopens the editor after disabling a provider. |
 | Ordered languages and accessible captions | [Emby Web](emby-track-preferences.test.ts) saves skip-back captions and the hearing-impaired mode. Reopen the form and compare the selected Portuguese dialogue and SDH tracks with the detail response. [Jellyfin Web](jellyfin-track-preferences.test.ts) exercises the five native subtitle modes and the default audio override. |
 | Playback restrictions | Jellyfin Web can browse and favorite a movie while playback is disabled. The original viewer sees a dashboard grant on the next authenticated read. A second device decodes the film and reports the same item on start and stop. |
 | Account administration | Create a viewer in Jellyfin Web, select a single library, rename the viewer and change download, transcoding, bitrate and session limits. Compare both profile requests with a fresh server read. Sign in from a new browser context and open a scanned film as the viewer. [User test](jellyfin-users.test.ts) |
