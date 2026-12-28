@@ -252,8 +252,11 @@ function activeMetadata(instance: string, original: string, type: ExchangeEndpoi
   return local === null ? settings.identity : path.join(instance, local);
 }
 
+export async function exchangeMetadataRoot(source: string, type: ExchangeEndpoint, override?: string) {
+  return activeMetadata(source, source, type, await readSetting(source, type), override);
+}
 export async function cloneInstance(source: string, target: string, type: ExchangeEndpoint, override?: string) {
-  const metadataRoot = activeMetadata(source, source, type, await readSetting(source, type), override);
+  const metadataRoot = await exchangeMetadataRoot(source, type, override);
   return cloneDirectory(source, target, { skipState: true, metadataRoot });
 }
 

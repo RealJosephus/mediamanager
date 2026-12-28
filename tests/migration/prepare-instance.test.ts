@@ -11,6 +11,7 @@ import { toBlob } from '../../src/migration/emby/format.js';
 import { exists, fileHash } from '../../src/migration/emby/files.js';
 import { createInstanceSeed, writeInitialSettings } from '../../src/migration/instance-seed.js';
 import { reserveStoppedSqlite } from '../../tools/database/cli-common.ts';
+import { startAssistant } from '../../tools/database/assistant.ts';
 import { migrateInstance } from '../../tools/database/migrate-instance.ts';
 import { runEmby } from '../../tools/database/emby.ts';
 import { exportJellyfinSqlite } from '../../tools/database/export-jellyfin.ts';
@@ -19,6 +20,57 @@ import { dropPostgresTestDatabase, postgresTestConnectionString } from '../datab
 import { exchangeFixture, exchangeId, stoppedEmby } from './emby-exchange-fixture.ts';
 
 export const requiredValidationServices = ['postgres'];
+
+test('paired assistant binds the client origin and refuses replay or drift after review', async t => {
+  const workspace = await realpath(await mkdtemp(path.join(tmpdir(), 'mm-pair-')));
+  const root = path.join(workspace, 'native'), origin = 'http://localhost:5173';
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  await createInstanceSeed(root, randomUUID().replaceAll('-', ''));
+  await writeInitialSettings(root, 8096, false);
+  const environment = { MEDIAMANAGER_POSTGRES: 'postgresql://unused.invalid/unused' };
+  await assert.rejects(startAssistant(['--client-origin', 'http://example.org'], environment, 0), /HTTPS/);
+  const { server, code } = await startAssistant(['--workspace', workspace, '--jellyfin', root,
+    '--client-origin', origin], environment, 0);
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  assert.equal(address.address, '127.0.0.1');
+  const [key, proof] = code.split('.');
+  const request = async (input: object, client = origin, token = key) => fetch(
+    'http://127.0.0.1:' + address.port + '/v1/migration', {
+      method: 'POST', headers: { Origin: client, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify(input), signal: t.signal,
+    });
+  const status = { action: 'status' };
+  assert.equal((await request(status, 'http://other.invalid')).status, 403);
+  assert.equal((await request(status, origin, 'invalid')).status, 403);
+  const paired = await (await request(status)).json();
+  assert.equal(paired.proof, proof);
+  assert.ok(!JSON.stringify(paired).includes(environment.MEDIAMANAGER_POSTGRES));
+  assert.equal((await request(status, 'tauri://localhost')).status, 403);
+  const review = { action: 'review', direction: 'from-jellyfin', schema: 'setup', name: 'reviewed', compact: true };
+  assert.equal((await request(review)).status, 400);
+  assert.equal((await request({ ...review, stopped: true, name: '../escape' })).status, 400);
+  const { id, plan } = await (await request({ ...review, stopped: true })).json();
+  assert.ok(id);
+  assert.equal(plan.source, path.join(root, 'data'));
+  assert.equal(plan.command, undefined);
+  const submit = { action: 'execute', id, stopped: true };
+  assert.equal((await request(submit)).status, 400);
+  const file = path.join(root, 'config/system.xml');
+  await writeFile(file, (await readFile(file, 'utf8')).replace('MediaManager', 'Changed'));
+  assert.equal((await request({ ...submit, confirm: true })).status, 202);
+  assert.equal((await request({ ...submit, confirm: true })).status, 409);
+  let state;
+  for (let count = 0; count < 100; count++) {
+    state = await (await request(status)).json();
+    if (state.state !== 'running') break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(state.state, 'failed');
+  assert.equal(state.problem, 'changed');
+  assert.equal(await exists(plan.output), false);
+});
 
 test('a stopped Emby import starts with its selected owner and refuses anonymous setup', {
   skip: !postgresTestConnectionString, timeout: 120000,

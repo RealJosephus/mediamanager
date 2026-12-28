@@ -1,0 +1,178 @@
+import { randomUUID } from 'node:crypto';
+import { lstat, mkdtemp, rm, statfs, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import path from 'node:path';
+import { readServerIdentity } from '../../src/core/server-identity.js';
+import { exchangeMetadataRoot } from '../../src/migration/emby/assets.js';
+import { directory, exists, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
+import { readExplicitPostgresSchema, readExplicitPostgresUrl } from './cli-common.ts';
+import { runEmby } from './emby.ts';
+import { migrateInstance } from './migrate-instance.ts';
+import { planStorage } from './plan-storage.ts';
+import { prepareInstance } from './prepare-instance.ts';
+
+export type AssistantOptions = Record<string, string | undefined>;
+export type Input = Record<string, unknown>;
+export type Job = { state: 'running' | 'done' | 'failed'; receipt?: object; problem?: string };
+
+const record = (input: unknown): input is Input => !!input && typeof input === 'object' && !Array.isArray(input);
+export class ReviewError extends Error {}
+function reject(reason: string): never { throw new ReviewError(reason); }
+const field = (value: unknown) => typeof value === 'string' && !/[\u0000-\u001f\u007f]/u.test(value) ? value : '';
+const pgVariable = 'MEDIAMANAGER_POSTGRES';
+async function embyDefault(environment: NodeJS.ProcessEnv) {
+  const options = process.platform === 'win32' ?
+    [environment.APPDATA && path.join(environment.APPDATA, 'Emby-Server/programdata'),
+      environment.ProgramData && path.join(environment.ProgramData, 'Emby-Server/programdata')] :
+    ['/var/lib/emby', '/config', path.join(homedir(), '.config/emby-server')];
+  const found: string[] = [];
+  for (const root of options) if (root && await exists(path.join(root, 'data/library.db'))) found.push(root);
+  return found.length === 1 ? found[0] : reject('source');
+}
+
+function generation(plan: object) {
+  return JSON.stringify(plan, (name, value) => name === 'availableBytes' ? undefined : value);
+}
+async function identity(filename: string) {
+  const state = await lstat(filename, { bigint: true });
+  if (!state.isFile()) reject('source');
+  return [state.dev, state.ino, state.mtimeNs, state.ctimeNs, state.size].join('/');
+}
+type Accounts = { id: string; name: string }[];
+
+export async function planAssistant(args: AssistantOptions, input: Input, env: NodeJS.ProcessEnv) {
+  const direction = field(input.direction);
+  if (!['create', 'from-jellyfin', 'to-jellyfin', 'from-emby', 'to-emby'].includes(direction)) reject('request');
+  const inbound = direction.startsWith('from-'), emby = direction.endsWith('emby'), fresh = direction === 'create';
+  if (!fresh && input.stopped !== true) reject('stopped');
+  const workspace = await directory(args['--workspace'] ?? homedir());
+  const name = field(input.name);
+  if (!/^[\p{Letter}\p{Number}][\p{Letter}\p{Number} _-]{0,62}[\p{Letter}\p{Number}_-]$/u.test(name)
+    || /^(?:nul|aux|con|prn|com\d|lpt\d)$/iu.test(name)) reject('name');
+  const output = path.join(workspace, name);
+  if (await exists(output)) reject('exists');
+  const schema = readExplicitPostgresSchema({ '--schema': field(input.schema) });
+  readExplicitPostgresUrl({ '--postgres-url-env': pgVariable }, env);
+  if (!inbound && !fresh && env.MEDIAMANAGER_POSTGRES_SCHEMA && schema !== env.MEDIAMANAGER_POSTGRES_SCHEMA)
+    reject('schema');
+  const pg = ['--schema', schema, '--postgres-url-env', pgVariable];
+  const flags = (keys: string[]) => keys.flatMap(k => args[k] ? [k, args[k]] : []);
+  const fs = await statfs(workspace, { bigint: true });
+  const base = { direction, output, schema, availableBytes: String(fs.bavail * fs.bsize) };
+  const manifest: { embyAccounts: Accounts; managerAccounts: Accounts } = { embyAccounts: [], managerAccounts: [] };
+  if (fresh) {
+    const port = field(input.port) || '8096';
+    if (!/^[1-9]\d{0,4}$/u.test(port) || Number(port) > 65535) reject('port');
+    return { ...base, ...manifest, port, source: '', serverId: '', storage: undefined, template: undefined,
+      metadata: undefined, metadataMode: '', databaseMode: '', files: [], command: ['--new', output, '--port', port, ...pg] };
+  }
+  const override = field(input.source);
+  let source = inbound ? args[emby ? '--emby' : '--jellyfin'] : args['--instance'] ?? env.MEDIAMANAGER_INSTANCE;
+  if (override) {
+    const candidate = path.resolve(workspace, override);
+    if (!inside(workspace, candidate) || candidate === workspace) reject('source');
+    source = await directory(candidate);
+  }
+  if (!source && inbound) source = emby ? await embyDefault(env) : 'auto';
+  if (!source) reject('source');
+  if (source !== 'auto') {
+    source = await directory(source);
+    if (inside(source, output) || inside(output, source)) reject('overlap');
+  }
+  const storageFlags = flags(['--paths', '--rclone-mounts']);
+  if (!emby) {
+    const metadata = input.reuse === true ? 'reuse' : 'copy';
+    const command = [...(inbound ? ['--jellyfin', source, '--mode', input.compact === true ? 'compact' : 'copy',
+      ...flags(['--config', '--cache', '--log', '--metadata-root', '--mount-contract'])] : ['--return', source]),
+      ...pg, '--metadata', metadata, ...storageFlags, '--output', output];
+    const review = await migrateInstance(command, env);
+    const files = [await identity(path.join(review.paths.config, 'system.xml')),
+      await identity(path.join(review.paths.config, 'network.xml'))];
+    if (inbound) files.push(await identity(path.join(review.paths.data, 'data/jellyfin.db')));
+    return { ...review, ...base, ...manifest, source: inbound ? review.paths.data : source, template: undefined, files,
+      metadata: review.paths.metadata, command: [...command, '--expect-server-id', review.serverId, '--stopped', 'confirmed'] };
+  }
+  const template = !inbound && !(await readEmbyImportManifest(source)) ? args['--template'] : undefined;
+  if (!inbound && !template && !(await readEmbyImportManifest(source))) reject('template');
+  const embyRoot = inbound ? source : template;
+  const details = embyRoot ? await runEmby('inspect', ['--source', embyRoot, '--accounts', 'list',
+    ...template ? ['--compare-instance', source, ...pg] : []], env) : undefined;
+  if (details) {
+    manifest.embyAccounts = details.embyAccounts ?? [];
+    manifest.managerAccounts = details.managerAccounts ?? [];
+    if (manifest.managerAccounts.length > manifest.embyAccounts.length) reject('accounts');
+  }
+  const metadata = await exchangeMetadataRoot(source, inbound ? 'emby' : 'jellyfin', args['--metadata-root']);
+  if (inside(metadata, output) || inside(output, metadata)) reject('overlap');
+  const storage = await planStorage([...(inbound ? ['--emby', source] : ['--instance', source, ...pg]), ...storageFlags], env);
+  const files = embyRoot ? await Promise.all(['library.db', 'users.db'].map(f => identity(path.join(embyRoot, 'data', f)))) : [];
+  const serverId = inbound ? String(details!.identity) : await readServerIdentity(path.join(source, 'data/data'));
+  const command = ['--source', source, '--output', output, ...pg, ...flags(['--metadata-root', '--asset-roots']),
+    ...inbound ? flags(['--mount-contract']) : [], ...template ? ['--template', template, ...flags(['--template-metadata-root'])] : []];
+  return { ...base, ...manifest, source, serverId, template, files, storage, metadata, metadataMode: 'convert',
+    databaseMode: 'exchange', counts: details?.counts, command };
+}
+
+type Plan = Awaited<ReturnType<typeof planAssistant>>;
+export function describePlan({ command: _command, files: _files, ...publicPlan }: Plan) {
+  return publicPlan;
+}
+
+export async function executeAssistant(args: AssistantOptions, original: Input, saved: Plan, input: Input, env: NodeJS.ProcessEnv) {
+  if (input.confirm !== true || input.stopped !== true || saved.metadataMode === 'reuse' && input.exclusive !== true)
+    reject('confirm');
+  const plan = await planAssistant(args, original, env);
+  if (generation(saved) !== generation(plan)) reject('changed');
+  const { direction, command, embyAccounts, managerAccounts } = plan;
+  if (direction === 'create') {
+    const result = await prepareInstance(command, env);
+    return { output: result.instancePath, serverId: result.serverId, schema: result.schema, verified: result.verified };
+  }
+  let receipt;
+  if (direction.endsWith('jellyfin')) {
+    const result = await migrateInstance(command, env);
+    if (result.reviewOnly || !result.verified) reject('verify');
+    receipt = { output: result.instancePath, serverId: result.serverId, schema: result.schema,
+      tables: result.tables.length, verified: result.verified, arguments: result.jellyfinArguments };
+  } else {
+    const variables = { ...env };
+    let scratch: string | undefined;
+    try {
+      if (direction === 'from-emby' && embyAccounts.length) {
+        const owner = embyAccounts.find(a => a.id === input.owner);
+        const secret = field(input.password);
+        if (!owner || !secret || secret !== input.repeat) reject('owner');
+        variables.MM_ASSISTANT_PASSWORD = secret;
+        command.push('--admin-user', owner.name, '--admin-password-env', 'MM_ASSISTANT_PASSWORD');
+      }
+      if (plan.template) {
+        const users: Record<string, string> = {};
+        for (const account of managerAccounts) {
+          const selected = record(input.users) && input.users[account.id];
+          if (typeof selected !== 'string' || Object.values(users).includes(selected)
+            || !embyAccounts.some(a => a.id === selected)) reject('accounts');
+          users[account.id] = selected;
+        }
+        scratch = await mkdtemp(path.join(tmpdir(), 'mm-map-'));
+        const mapping = path.join(scratch, randomUUID() + '.json');
+        await writeFile(mapping, JSON.stringify({ users }), { flag: 'wx', mode: 0o600 });
+        command.push('--identity-map', mapping);
+      }
+      const result = await runEmby(direction === 'from-emby' ? 'import' : 'export', command, variables);
+      receipt = { output: result.output, report: result.report, issues: result.issues, conflicts: result.conflicts,
+        verified: !result.conflicts && !result.issues, schema: plan.schema };
+    } finally {
+      delete variables.MM_ASSISTANT_PASSWORD;
+      if (scratch) await rm(scratch, { recursive: true, force: true });
+    }
+  }
+  if (direction.startsWith('from-') && plan.storage?.folders.length) {
+    try {
+      const storage = await planStorage(['--instance', receipt.output, '--schema', plan.schema, '--postgres-url-env', pgVariable,
+        ...['--paths', '--rclone-mounts'].flatMap(k => args[k] ? [k, args[k]] : []),
+        '--output', plan.output + '.storage.json'], env);
+      return { ...receipt, storage: storage.output, ready: storage.ready && !!storage.output };
+    } catch { return { ...receipt, ready: false }; }
+  }
+  return { ...receipt, ready: plan.storage?.ready === true };
+}
