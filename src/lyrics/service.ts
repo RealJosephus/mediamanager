@@ -6,7 +6,7 @@ import { nativeGuid } from '../users/native.js';
 import { decodeNativeText, decodeNativeTextEncoding } from '../core/native-text.js';
 import { failureProperty } from '../core/operation-failure.js';
 import { identityPathStyle } from '../storage/uri.js';
-import { nativeFileName } from '../library/native-path.js';
+import { nativeFileName, sameNativePath } from '../library/native-path.js';
 import { libraryError, nonemptyId } from '../library/records.js';
 import { StorageFileSystem } from '../storage/files.js';
 import { maximumLyricBytes, parseLyrics } from './parser.js';
@@ -132,6 +132,11 @@ export class LyricService {
 
   save(item: LyricItem, format: string, bytes: Uint8Array, options?: LyricWriteOptions) { return saveLyricBytes(this, item, format, bytes, options); }
   delete(item: LyricItem, options?: LyricWriteOptions) { return deleteLyricFiles(this, item, options); }
+  deleteSidecar(item: LyricItem, streamIndex: number, options?: LyricWriteOptions) {
+    // Resolve the exact stream inside the reviewed write, never fall back
+    // to the native whole-song operation for a missing selection.
+    return deleteLyricFiles(this, item, options, () => this.#sidecar(item, streamIndex, options?.signal));
+  }
   queueRefresh(item: LyricItem) { return queueLyricRefresh(this, item); }
   search(item: LyricItem, options?: LyricSearchOptions) { return searchRemoteLyrics(this, item, options); }
   readRemote(id: string, options?: LyricSignalOptions) { return readRemoteLyrics(this, id, options); }
@@ -196,7 +201,39 @@ export class LyricService {
     }
   }
 
-  async #readFile(identity: string | null, signal?: AbortSignal) {
+  async #sidecar(item: LyricItem, index: number, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const rows = await this.#getStore().run(database => database.rows('MediaStreamInfos', {
+      where: { ItemId: item.Id, StreamType: 5, StreamIndex: index }, columns: ['Path'], limit: 2,
+    }), { signal });
+    const stored = rows.length === 1 && rows[0]!.Path;
+    if (typeof stored !== 'string' || !stored) throw libraryError(404, 'Lyrics not found.');
+    const path = this.#getLibrary('options').options.expandPath?.(stored) ?? stored;
+    // Native lyric discovery records Type 5 and a path, even when the
+    // optional IsExternal flag was never set by the probe.
+    if (!/\.(?:e?lrc|txt)$/iu.test(path) || sameNativePath(path, item.Path)) throw libraryError(404, 'Lyrics not found.');
+    return path;
+  }
+
+  async readSidecar(itemId: string, index: number, format: string, { user, signal }: LyricProof & LyricSignalOptions) {
+    return this.withAudio(itemId, { user }, async item => {
+      const path = await this.#sidecar(item, index, signal);
+      const filename = nativeFileName(path);
+      if (!filename.toLowerCase().endsWith('.' + format.toLowerCase())) return null;
+      const { bytes } = await this.#readBytes(path, signal);
+      return { bytes, filename };
+    });
+  }
+
+  async #readFile(identity: string, signal?: AbortSignal) {
+    const { bytes, contentType } = await this.#readBytes(identity, signal);
+    // Native reads file paths through its HTTP proxy, which also defines
+    // the default character set when a Local handle has no Content-Type.
+    return parseLyrics(nativeFileName(identity, { windows: identityPathStyle(identity) === 'windows' }),
+      decodeHttpLyrics(bytes, contentType));
+  }
+
+  async #readBytes(identity: string, signal?: AbortSignal) {
     if (identity === '') throw libraryError(400, "The value cannot be an empty string. (Parameter 'path')");
     const style = identityPathStyle(identity);
     if (!this.identityMap) throw new TypeError("Cannot read properties of undefined (reading 'resolve')");
@@ -214,10 +251,7 @@ export class LyricService {
         if (total > maximumLyricBytes) throw libraryError(413, 'The lyric file exceeds the maximum supported size.');
         chunks.push(buffer);
       }
-      // Native reads file paths through its HTTP proxy, which also defines
-      // the default character set when a Local handle has no Content-Type.
-      const content = decodeHttpLyrics(Buffer.concat(chunks, total), handle.contentType);
-      return parseLyrics(nativeFileName(identity, { windows: style === 'windows' }), content);
+      return { bytes: Buffer.concat(chunks, total), contentType: handle.contentType };
     } catch (error) { readFailed = true; readFailure = error; throw error; }
     finally {
       try { await handle.close(); }

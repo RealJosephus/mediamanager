@@ -61,6 +61,43 @@ test('Emby audio subtitle events read the selected lyric file without changing J
   const original = (await read(details)).body;
   assert.deepEqual(original.MediaSources[0].MediaStreams.map((row: { Type: string }) => row.Type), ['Audio', 'Lyric', 'Lyric']);
   assert.equal((await read('/Audio/' + id + '/Lyrics')).body.Lyrics[0].Text, 'Opening');
+
+  const raw = '/Videos/' + id + '/' + source.Id + '/Subtitles/6/Stream.txt';
+  const plain = path.join(path.dirname(audio), 'concert.txt'), synced = path.join(path.dirname(audio), 'concert.lrc');
+  const songBytes = await readFile(audio), lrcBytes = await readFile(synced), plainBytes = await readFile(plain);
+  assert.equal((await request('/emby' + raw, { token: null })).status, 401);
+  assert.equal((await read(raw)).status, 404);
+  assert.equal((await read('/emby' + raw.replace('Stream.txt', 'Stream.lrc'))).status, 404);
+  assert.equal((await read('/emby' + raw.replace('/6/', '/0/'))).status, 404);
+  const preview = await read('/emby' + raw);
+  assert.equal(preview.status, 200);
+  assert.equal(preview.contentType, 'text/plain');
+  assert.equal(preview.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(preview.headers.get('content-disposition'), null);
+  assert.deepEqual(preview.bytes, plainBytes);
+  const download = await request('/emby' + raw + '?SetFilename=true');
+  assert.match(download.headers.get('content-disposition') ?? '', /^attachment; filename=concert\.txt;/u);
+  assert.deepEqual(download.bytes, plainBytes);
+
+  const remove = '/Videos/' + id + '/Subtitles/6/Delete', target = remove + '?MediaSourceId=' + source.Id;
+  assert.equal((await request(target, { method: 'POST' })).status, 404);
+  assert.equal((await request('/emby' + remove, { method: 'POST' })).status, 404);
+  assert.equal((await request('/emby' + remove + '?MediaSourceId=' + idKey(metadataMovieId), { method: 'POST' })).status, 404);
+  const account = (await read('/emby/Users/Me')).body, user = '/Users/' + account.Id;
+  assert.equal((await request('/emby' + user + '/Policy', { method: 'POST', body: { ...account.Policy,
+    EnableContentDownloading: false, EnableSubtitleDownloading: false, EnableSubtitleManagement: true } })).status, 204);
+  assert.equal((await read('/emby' + raw + '?SetFilename=true')).status, 403);
+  assert.equal((await request('/emby' + target, { method: 'POST', token: reader })).status, 403);
+  assert.deepEqual(await readFile(plain), plainBytes);
+  const policy = (await request(user)).body.Policy;
+  assert.equal((await request(user + '/Policy', { method: 'POST', body: { ...policy, EnableLyricManagement: true } })).status, 204);
+  assert.equal((await request('/emby' + target, { method: 'POST', token: reader })).status, 204);
+  await assert.rejects(readFile(plain), { code: 'ENOENT' });
+  assert.deepEqual(await readFile(synced), lrcBytes);
+  assert.deepEqual(await readFile(audio), songBytes);
+  assert.equal((await read('/emby' + raw)).status, 404);
+  assert.equal((await request('/emby' + target, { method: 'POST' })).status, 404);
+  assert.equal((await read('/Audio/' + id + '/Lyrics')).body.Lyrics[0].Text, 'Opening');
 });
 
 test('a stream-only change invalidates reviewed subtitle operations without changing the item DTO', async t => {

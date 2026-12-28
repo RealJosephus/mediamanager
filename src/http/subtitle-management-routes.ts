@@ -21,6 +21,8 @@ import type { SubtitleExtension } from '../playback/remote-subtitles.js';
 import type { QueryValues } from './binding.js';
 import type { RouteAuthentication, RouteContext, RouteParameters, RoutePolicyContext, RouteRegistrar } from './route-contracts.js';
 import { subtitlePermissions } from '../users/subtitle-permissions.js';
+import { permissionNames } from '../users/native.js';
+import type { LyricService } from '../lyrics/service.js';
 
 const dto = 'Jellyfin.Api.Models.SubtitleDtos.UploadSubtitleDto';
 const strings = ['Language', 'Format', 'Data'];
@@ -83,13 +85,18 @@ function editionGroup(item: SubtitleItem) {
 // Emby identifies the card and the selected media source separately. Both
 // must be visible to the caller and belong to the same set of versions.
 function withSubtitleSource(library: SubtitleLibrary, context: RouteContext, id: string | undefined,
-  operation: (item: SubtitleItem) => unknown, explicitSource = context.embyClient) {
+  operation: (item: SubtitleItem) => unknown, explicitSource = context.embyClient,
+  lyricOperation?: (item: SubtitleItem) => unknown) {
   return withVisibleItem(library, id, context.auth, item => {
     const source = explicitSource && guidValue(queryValue(context.query, 'mediaSourceId'), 'mediaSourceId');
+    if (!VIDEO_TYPES.has(item.Type)) {
+      return context.embyClient && lyricOperation && source && source === id && (item.Type === 'Audio' || item.Type === 'AudioBook')
+        ? lyricOperation(item) : notFound();
+    }
     if (!source || source === id) return operation(item);
     return withVisibleItem(library, source, context.auth, version =>
       editionGroup(item) === editionGroup(version) ? operation(version) : notFound(), { video: true });
-  }, { video: true });
+  }, { video: !(context.embyClient && lyricOperation) });
 }
 
 function requiredRouteValue(value: string | undefined, name: string) {
@@ -99,6 +106,7 @@ function requiredRouteValue(value: string | undefined, name: string) {
 
 type SubtitleStore = Pick<PostgresStore<PostgresDatabase>, 'run'>;
 interface SubtitleRouteServices {
+  lyrics?: Pick<LyricService, 'deleteSidecar'>;
   store?: SubtitleStore;
   library?: SubtitleLibrary;
   metadata?: SubtitleMetadata;
@@ -177,7 +185,17 @@ export function registerSubtitleManagementRoutes(add: RouteRegistrar, services: 
       await (review ? review.commit(remove) : remove());
       await metadata.refreshLiveItem(item, refreshOptions);
       return noContent();
-    }, context.embyClient || method === 'POST'), { policy: removal, bindQuery: bindDeleteIndex });
+    }, context.embyClient || method === 'POST', async item => {
+      // The hosted editor routes an external lyric through the media stream
+      // menu. A subtitle-only delegate cannot remove a song's lyric file.
+      if (!context.auth.IsAdministrator && !context.auth.User?.Permissions.some(permission =>
+        permission.Kind === permissionNames.indexOf('EnableLyricManagement') && permission.Value)) throw httpError(403, 'Forbidden');
+      const index = context.queryInput.index;
+      if (index == null || index < 0 || !services.lyrics) return notFound();
+      const review = reviewedMediaWrite(services.metadataEditor, context, idKey(item.Id));
+      await services.lyrics.deleteSidecar(item, index, { signal: context.signal, commit: review?.commit });
+      return noContent();
+    }), { policy: removal, bindQuery: bindDeleteIndex });
   }
 
   const remote = '/Items/{itemId}/RemoteSearch/Subtitles';

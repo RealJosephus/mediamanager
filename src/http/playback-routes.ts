@@ -174,7 +174,7 @@ type PlaybackRouteService = Pick<PlaybackService, 'info' | 'universalAudio' | 'o
   | 'file' | 'download' | 'remuxStream' | 'stopHls' | 'hlsStream' | 'externalAudio' | 'subtitleHlsPlaylist' | 'subtitle'>;
 
 export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, lyrics }: {
-  playback?: PlaybackRouteService; users: Pick<UserService, 'getUser'>; lyrics?: Pick<LyricService, 'read'>;
+  playback?: PlaybackRouteService; users: Pick<UserService, 'getUser'>; lyrics?: Pick<LyricService, 'read' | 'readSidecar'>;
 }) {
   if (!playback) return;
   const query = (context: { query: QueryValues }, name: string) => queryValue(context.query, name);
@@ -312,6 +312,13 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
       query(context, 'format') ?? context.params.format, { user: context.auth.User,
         readLyrics: context.embyClient && lyrics ? (id, streamIndex) =>
           lyrics.read(id, { user: context.auth.User, streamIndex, signal: context.signal }) : undefined,
+        readLyricFile: context.embyClient && lyrics ? async (id, index, format) => {
+          const attach = booleanValue(query(context, 'setFilename'), 'setFilename', false);
+          if (attach && !context.auth.IsAdministrator
+            && !context.auth.User?.Policy.EnableContentDownloading) throw httpError(403, 'Forbidden');
+          const file = await lyrics.readSidecar(id, index, format, { user: context.auth.User, signal: context.signal });
+          return file && { ...file, attach };
+        } : undefined,
         startPositionTicks: longValue(query(context, 'startPositionTicks') ?? context.params.startPositionTicks, 'startPositionTicks', 0n),
         endPositionTicks: longValue(query(context, 'endPositionTicks'), 'endPositionTicks', 0n),
         copyTimestamps: booleanValue(query(context, 'copyTimestamps'), 'copyTimestamps', false),

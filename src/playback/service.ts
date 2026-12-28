@@ -11,7 +11,7 @@ import { normalizeSamiDocument, normalizeSubtitleBytes } from './subtitle-charse
 import { isExternalSubtitleFallback, isPgsFormat, isSamiSidecar, isVobSubFormat, isVobSubIndex, subtitleInputFormat } from './subtitle-source.js';
 import { identityPathStyle } from '../storage/uri.js';
 import { HttpResult, httpError, notFound } from '../http/binding.js';
-import { vfsStreamResult, BinaryResult } from '../http/binary-result.js';
+import { vfsStreamResult, BinaryResult, contentDisposition } from '../http/binary-result.js';
 import { remoteStaticRequestHeaders, remoteStaticStreamResult } from './remote-static.js';
 import { negotiateStreamDelivery, type StreamDeliverySelection } from './stream-delivery.js';
 import type { ProxyCredentials } from './stream-proxy.js';
@@ -170,6 +170,7 @@ export interface PlaybackStreamingOptions extends HlsOptions, PlaybackAccess {
 type HlsRequestKind = 'event' | 'master' | 'main' | 'segment';
 export interface SubtitleRequestOptions extends PlaybackAccess {
   readLyrics?(id: string, index: number): Promise<ParsedLyrics | null>;
+  readLyricFile?(id: string, index: number, format: string): Promise<{ bytes: Uint8Array; filename: string; attach: boolean } | null>;
   startPositionTicks?: bigint;
   endPositionTicks?: bigint;
   copyTimestamps?: boolean;
@@ -882,8 +883,18 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     if (index != null) applySubtitleIndexDefaults(source.MediaStreams);
     const streams = mediaStreams(source, 'find');
     if (options.readLyrics && index != null && (item.Type === 'Audio' || item.Type === 'AudioBook') &&
-        /^(?:js|json)$/iu.test(requestedFormat ?? '') && sourceKey(source) === idKey(item.Id) &&
+        sourceKey(source) === idKey(item.Id) &&
         streams.some(entry => hasStreamType(entry, 'Lyric') && entry.Index === index)) {
+      if (options.readLyricFile && requestedFormat && /^(?:e?lrc|txt)$/iu.test(requestedFormat)
+        && !options.startPositionTicks && !options.endPositionTicks) {
+        const file = await options.readLyricFile(item.Id, index, requestedFormat);
+        if (!file) throw httpError(404, 'Lyrics not found.');
+        return BinaryResult.bytes(file.bytes, 'text/plain', { headers: {
+          'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store',
+          ...(file.attach && { 'Content-Disposition': contentDisposition(file.filename) }),
+        } });
+      }
+      if (!/^(?:js|json)$/iu.test(requestedFormat ?? '')) throw httpError(404, 'Lyrics not found.');
       const document = await options.readLyrics(item.Id, index);
       if (!document) throw httpError(404, 'Lyrics not found.');
       const events = embyLyricEvents(document, item.RunTimeTicks, options);

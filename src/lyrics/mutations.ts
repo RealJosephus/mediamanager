@@ -144,17 +144,19 @@ export function queueLyricRefresh(service: LyricRefreshService, item: Pick<Lyric
 
 /** File.Delete ignores absent files, rejects directories, and stops the stream
  * sequence at the first actual error; completed deletions are not rolled back. */
-export async function deleteLyricFiles(service: LyricRemovalService, item: LyricItem, { signal, commit }: LyricWriteOptions = {}) {
-  const remove = () => removeLyricFiles(service, item, signal);
+export async function deleteLyricFiles(service: LyricRemovalService, item: LyricItem, { signal, commit }: LyricWriteOptions = {},
+  select?: () => Promise<string>) {
+  const remove = () => removeLyricFiles(service, item, signal, select);
   await (commit ? commit(remove) : remove());
   if (!service.metadata) throw libraryError(501, 'Metadata refresh requires configured storage.');
   await service.metadata.refreshLiveItem(item, lyricRefreshOptions());
 }
 
-async function removeLyricFiles(service: LyricRemovalService, item: LyricItem, signal?: AbortSignal) {
+async function removeLyricFiles(service: LyricRemovalService, item: LyricItem, signal?: AbortSignal, select?: () => Promise<string>) {
   signal?.throwIfAborted();
   const identities: string[] = [];
-  await service.streamPaths(item.Id, async pages => {
+  if (select) identities.push(await select());
+  else await service.streamPaths(item.Id, async pages => {
     for await (const paths of pages) for (const identity of paths) {
       signal?.throwIfAborted();
       if (typeof identity === 'string' && identity) identities.push(identity);

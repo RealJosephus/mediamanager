@@ -29,7 +29,7 @@ export function embyCreationTemplate(input: ParsedRequestBody) {
 }
 
 // Emby Web reads the selected audio lyric from the source's subtitle index.
-// Keep native type 5 in storage and out of subtitle negotiation and deletion.
+// Keep native type 5 in storage and out of video subtitle negotiation.
 function audioTracks(value: Record<string, unknown>, selected?: unknown) {
   if (!Array.isArray(value.MediaStreams)) return value;
   const lyrics = value.MediaStreams.filter(isObject).filter(track => track.Type === 'Lyric' &&
@@ -44,7 +44,9 @@ function audioTracks(value: Record<string, unknown>, selected?: unknown) {
     track.IsExternal = true;
     track.IsTextSubtitleStream = true;
     track.SupportsExternalStream = true;
-    if (!track.Codec && typeof track.Path === 'string') track.Codec = /\.txt$/iu.test(track.Path) ? 'txt' : 'lrc';
+    const format = typeof track.Path === 'string' && /\.(e?lrc|txt)$/iu.exec(track.Path);
+    if (format) track.Codec = format[1]!.toLowerCase();
+    else if (!track.Codec) track.Codec = 'lrc';
   }
   const preferred = selected ?? value.DefaultSubtitleStreamIndex;
   projected.DefaultSubtitleStreamIndex = selected === -1 ? -1
