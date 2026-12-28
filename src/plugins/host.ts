@@ -867,7 +867,7 @@ export class PluginHost {
   #sinks=new Map<PluginExtensionKind, ExtensionSink>();
   #pages=new PluginPageRegistry();
   #segmentProviders: SegmentProviderRegistry;
-  #timedTextKeys = new Set<string>();
+  #timedTextKeys = new Map<string, { owner: PluginScope; name: string; orders: Set<number> }>();
   #listeners=new Set<(description: PluginDescription) => unknown>();
   #images=new Map<StoredPluginPackageDescriptor, Buffer>();
   #imageBytes=0;
@@ -1141,12 +1141,20 @@ export class PluginHost {
         const segment = isExtensionKind(entry, 'mediaSegment') ? scope.segmentProviders.reserve(entry.value) : undefined;
         let releaseProvider: (() => void) | undefined;
         if (isExtensionKind(entry, 'subtitle') || isExtensionKind(entry, 'lyric')) {
-          // Reserve before awaiting the sink, including concurrent registrations
-          // in the same activation. The two routes have independent namespaces.
-          const key = entry.kind + ':' + md5Guid(lowerInvariant(entry.value.name));
-          if (this.#timedTextKeys.has(key)) throw new TypeError('Duplicate ' + entry.kind + ' provider name.');
-          this.#timedTextKeys.add(key);
-          releaseProvider = () => { this.#timedTextKeys.delete(key); };
+          // Native lyric search enumerates an ordered chain, then resolves
+          // downloads against its first member. The entire chain must belong
+          // to one activation, including while its sink is still pending.
+          const { name, order = 0 } = entry.value;
+          const key = entry.kind + ':' + md5Guid(lowerInvariant(name));
+          const claim = this.#timedTextKeys.get(key) ?? { owner: scope, name, orders: new Set<number>() };
+          if (claim.owner !== scope || claim.name !== name || claim.orders.has(order)
+            || (entry.kind === 'subtitle' && claim.orders.size)) throw new TypeError('Duplicate ' + entry.kind + ' provider name.');
+          claim.orders.add(order);
+          this.#timedTextKeys.set(key, claim);
+          releaseProvider = () => {
+            claim.orders.delete(order);
+            if (!claim.orders.size && this.#timedTextKeys.get(key) === claim) this.#timedTextKeys.delete(key);
+          };
         }
         try {
           const install=this.#sinks.get(kind);

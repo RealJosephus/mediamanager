@@ -52,6 +52,24 @@ test('independent packages retain the native timed text identity until their own
   assert.equal(await read(), 'next-text/release_2');
 });
 
+test('one package can own an ordered native lyric chain and releases every member on disable', async t => {
+  const { root, host } = await pluginFixture(t);
+  const directory = await fixturePackage(root, { id: 'song-chain' });
+  await writeFile(path.join(directory, 'index.js'), `export async function activate(context) {
+    await Promise.all([7, -1].map(order => context.register('lyric', {
+      name: 'Song', order, search() { return []; }, getLyrics() { return null; }
+    })));
+  }`);
+  await host.install(directory);
+  assert.deepEqual(host.entries('lyric').map(entry => entry.order).sort(), [-1, 7]);
+  const replacement = await provider(root, 'other-song', 'Song', ['lyric']);
+  await assert.rejects(host.install(replacement), /duplicate lyric provider name/i);
+  await host.setEnabled('song-chain', false);
+  await assert.rejects(host.install(await provider(root, 'tied-song', 'Song', ['lyric', 'lyric'])), /duplicate lyric provider name/i);
+  await host.install(replacement);
+  assert.deepEqual(host.entries('lyric').map(entry => entry.order), [2]);
+});
+
 test('parallel registration rolls back a duplicate reservation and bad results stay in the offending package', async t => {
   const { root, host } = await pluginFixture(t);
   await assert.rejects(host.install(await provider(root, 'twice', 'Studio', ['subtitle', 'subtitle'])), /duplicate subtitle provider name/i);

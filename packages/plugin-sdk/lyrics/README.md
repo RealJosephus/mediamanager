@@ -1,5 +1,7 @@
 Register a `lyric` extension with `context.register('lyric', provider)`.
-The host captures the name and order at registration. Active lyric providers must have distinct names after invariant lowercasing so native download IDs identify a single provider. Subtitle providers have a separate namespace. Give every search result a non-empty ID unique within its response.
+The host captures the name and order at registration. Different active packages must have distinct lyric provider names after invariant lowercasing. Subtitle providers have a separate namespace. Give every search result a non-empty ID unique within its response.
+
+One package can register several lyric providers with the exact same name and distinct orders. Jellyfin searches each member and routes downloads for that name to the member with the lowest order. That member must handle all IDs the group publishes. Use separate names for independent download handlers.
 The provider has a nonempty `name`, optional Int32 `order` (default 0), and:
 
 - `search(request, { signal })` returns an array of
