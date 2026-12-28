@@ -395,17 +395,24 @@ test('Emby user copy preserves SQL histories, replaces settings and sends each c
     const policyInput = native('update-source-policy')!.requestBody;
     await runtime!.users.updatePolicy(source.Id, { ...requireFixture(await runtime!.users.getUser(source.Id), 'persisted test user').Policy,
       EnableContentDownloading: policyInput!.EnableContentDownloading, EnableLiveTvAccess: policyInput!.EnableLiveTvAccess,
-      RemoteClientBitrateLimit: policyInput!.RemoteClientBitrateLimit });
+      RemoteClientBitrateLimit: policyInput!.RemoteClientBitrateLimit },
+      { storedSubtitlePermissions: { download: true, remove: true } });
     assert.equal((await post({ ToUserIds: [target.Id], CopyOptions: ['userpolicy'] })).status, native('copy-user-policy')!.status);
     const policy = requireFixture(await runtime!.users.getUser(target.Id), 'persisted test user').Policy;
     assert.deepEqual(policy, requireFixture(await runtime!.users.getUser(source.Id), 'persisted test user').Policy);
     assert.equal(policy.RemoteClientBitrateLimit, observationVariants(native('target-policy-after-copy')!.bodyJson)!.Policy!.RemoteClientBitrateLimit);
     const wirePolicy = await request(`/Users/${target.Id}`);
     assert.equal(wirePolicy.status, 200);
+    assert.equal(wirePolicy.body.Policy.EnableSubtitleDownloading, true);
+    assert.equal(wirePolicy.body.Policy.EnableSubtitleManagement, true);
     const policyMessage = (await waitMessage(emby, 'UserPolicyUpdated'))!.Data!;
     assert.deepEqual(policyMessage.Policy, wirePolicy.body.Policy);
     assert.deepEqual(policyMessage.Configuration, wirePolicy.body.Configuration);
-    assert.deepEqual((await waitMessage(jellyfin, 'UserUpdated', (message) => requireFixture(message.Data, "Data").Policy.RemoteClientBitrateLimit === policy.RemoteClientBitrateLimit))!.Data!.Policy, wirePolicy.body.Policy);
+    const nativePolicy = await request(`/Users/${target.Id}`, { emby: false, token: jellyfin.token });
+    assert.equal(nativePolicy.status, 200);
+    assert.equal(Object.hasOwn(nativePolicy.body.Policy, 'EnableSubtitleDownloading'), false);
+    assert.equal(nativePolicy.body.Policy.EnableSubtitleManagement, false);
+    assert.deepEqual((await waitMessage(jellyfin, 'UserUpdated', (message) => requireFixture(message.Data, "Data").Policy.RemoteClientBitrateLimit === policy.RemoteClientBitrateLimit))!.Data!.Policy, nativePolicy.body.Policy);
     assert.equal(jellyfin.messages.some(message => message.MessageType === 'UserPolicyUpdated'), false);
     assert.equal((await post({ ToUserIds: [target.Id], CopyOptions: [] })).status, native('copy-with-empty-options')!.status);
     assert.equal((await post({ ToUserIds: [target.Id], CopyOptions: ['unknown-option'] })).status, native('copy-with-unknown-option')!.status);
@@ -423,6 +430,9 @@ test('Emby user copy preserves SQL histories, replaces settings and sends each c
     assert.deepEqual(await runtime!.users.embyPreferences(target.Id), { IntroSkipMode: 'ShowButton', ResumeRewindSeconds: 15 });
     assert.deepEqual(await runtime!.displayPreferences.getUserSettings(target.Id), settings);
     assert.deepEqual(requireFixture(await runtime!.users.getUser(target.Id), 'persisted test user').Policy, policy);
+    const restored = await request(`/Users/${target.Id}`);
+    assert.equal(restored.status, 200);
+    assert.deepEqual(restored.body.Policy, wirePolicy.body.Policy);
     assert.deepEqual(await database.rows('UserData', { where: { UserId: targetId } }), targetRows);
   } catch (error) {
     let message = failureProperty(error, 'message');
