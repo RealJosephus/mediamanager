@@ -211,7 +211,8 @@ export async function createApplication(services?: ApplicationServices) {
     StartupWizardCompleted: Boolean(services.configuration.IsStartupWizardCompleted) });
   add('GET', '/System/Info/Public', publicSystemInfo, { public: true });
   registerClientNetworkRoutes(add, services);
-  registerClientDiscoveryRoutes(add, { webClientUrl: services.webClientUrl, publicSystemInfo });
+  registerClientDiscoveryRoutes(add, { webClientUrl: services.webClientUrl, publicSystemInfo,
+    language: () => localization.context.uiCulture, isReady: () => Boolean(services.configuration.IsStartupWizardCompleted) });
   registerClientConfigurationPages(add, services);
   // SystemController.GetSystemInfo permits session validation outside parental
   // schedules. Its SystemManager DTO reports the current application's state.
@@ -472,6 +473,9 @@ export async function createApplication(services?: ApplicationServices) {
         }
         if (/^\/(?:System\/Info(?:\/Public)?|web)\/?$/iu.test(path)) {
           response.appendHeader('Vary', 'Authorization, X-Emby-Authorization, X-Emby-Client, X-Emby-Token, X-MediaBrowser-Token');
+        }
+        if (/^\/web(?:\/index\.html)?\/?$/iu.test(path)) {
+          response.appendHeader('Vary', 'Accept, Accept-Language, Sec-Fetch-Mode, Sec-Fetch-Dest');
         }
         const matching = routes.filter(route => {
           if (route.isAdmitted?.() === false) return false;
