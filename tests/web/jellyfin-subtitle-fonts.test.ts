@@ -43,7 +43,10 @@ test('Jellyfin Web combines an MKV typeface and a configured font in the origina
   assert.equal(source.MediaAttachments.length, 1);
   const font = source.MediaAttachments[0];
   assert.equal(font.FileName, 'Harbour.ttf');
-  const delivery = '/Videos/' + movie + '/' + source.Id + '/Attachments/' + font.Index;
+  // The card has a compact id. Native attachment routes use a dashed video
+  // GUID and the media source's own identifier, even on a single edition.
+  const video = movie.replace(/^(\w{8})(\w{4})(\w{4})(\w{4})(\w{12})$/u, '$1-$2-$3-$4-$5');
+  const delivery = '/Videos/' + video + '/' + source.Id + '/Attachments/' + font.Index;
   const activity: string[] = [];
   page.context().on('response', response => {
     const { pathname } = new URL(response.url());

@@ -87,6 +87,8 @@ test('real embedded extraction, attachment MVC errors and controller disconnect 
     const token = (await login.json()).AccessToken;
     const headers = { Authorization: `MediaBrowser Token="${token}"` };
     const before = fixture.requests.length;
+    const linkedFont = origin + '/emby' + attachmentPath + '/Stream';
+    assert.equal((await fetch(linkedFont)).status, 401);
     assert.equal((await fetch(origin + subtitlePath)).status, 401);
     assert.equal(fixture.requests.length, before, 'Unauthorized subtitle access must not open VFS.');
     for (const expected of errors) {
@@ -114,8 +116,14 @@ test('real embedded extraction, attachment MVC errors and controller disconnect 
     assert.equal(attachment.status, 200);
     assert.equal(Buffer.from(await attachment.arrayBuffer()).toString('base64'), reference.attachment);
     assert.equal(attachment.headers.get('content-type'), source.MediaAttachments[0].MimeType);
+    const linked = await fetch(linkedFont + '?api_key=' + encodeURIComponent(token));
+    assert.equal(linked.status, 200);
+    assert.equal(Buffer.from(await linked.arrayBuffer()).toString('base64'), reference.attachment);
+    await runtime.users.updatePolicy(user.Id, { ...libraryFixture.user.Policy, EnableMediaPlayback: false });
+    assert.equal((await fetch(linkedFont, { headers })).status, 403);
     await runtime.users.updatePolicy(user.Id, { ...libraryFixture.user.Policy, AllowedTags: ['not-present-in-fixture'] });
     const visibleReads = fixture.requests.length;
+    assert.equal((await fetch(linkedFont, { headers })).status, 404);
     assert.equal((await fetch(origin + attachmentPath, { headers })).status, 404);
     assert.equal((await fetch(origin + subtitlePath, { headers })).status, 404);
     assert.equal(fixture.requests.length, visibleReads, 'Authenticated visibility checks must happen before cache and VFS access.');

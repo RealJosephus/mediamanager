@@ -106,7 +106,7 @@ function attachmentStreams(source: Record<string, unknown>, access?: AttachmentA
     if (!name || name.length > 512 || /[\x00-\x1f\x7f]/u.test(name)) continue;
     const codec = typeof Codec === 'string' && Codec ? Codec.toLowerCase() : /\.(tt[fc]|ot[fc])$/iu.exec(name)?.[1]?.toLowerCase();
     if (!codec || !/^(?:tt[fc]|ot[fc])$/u.test(codec)) continue;
-    const path = `/Videos/${access.item}/${source.Id}/Attachments/${Index}`;
+    const path = `/Videos/${access.item}/${source.Id}/Attachments/${Index}/Stream`;
     fonts.push({ Type: 'Attachment', Index, Codec: codec.startsWith('ot') ? 'otf' : 'ttf', DisplayTitle: name, MimeType,
       IsExternal: false, DeliveryUrl: path + '?api_key=' + encodeURIComponent(access.token) });
   }

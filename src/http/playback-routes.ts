@@ -219,6 +219,12 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
     bindLiveStreamFileContainer(context.params.container)), { public: true });
   add('GET', '/Videos/{videoId}/{mediaSourceId}/Attachments/{index}', context => playback.attachment(guidValue(context.params.videoId,'videoId'),
     context.params.mediaSourceId, integerValue(context.params.index,'index'), { user: context.auth.User }), { public:true });
+  add('GET', '/Videos/{videoId}/{mediaSourceId}/Attachments/{index}/Stream', context => {
+    const user = context.auth.User;
+    if (context.auth.IsApiKey || !user?.Policy.EnableMediaPlayback) throw httpError(403, 'Forbidden');
+    return playback.attachment(guidValue(context.params.videoId, 'videoId'), context.params.mediaSourceId,
+      integerValue(context.params.index, 'index'), { user });
+  });
   const fileResponseHeaders = ['Content-Range', 'Accept-Ranges', 'Content-Length', 'ETag'];
   const streamHeaders = [...fileResponseHeaders, ...deliveryResponseHeaders];
   const delivery = (context: Pick<RouteContext, 'query' | 'request'>) =>

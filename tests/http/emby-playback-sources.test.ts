@@ -21,8 +21,8 @@ test('only the authorized playback projection offers edition-bound attachment fo
   const streams = projected.MediaSources[0]!.MediaStreams;
   assert.deepEqual(streams.slice(0, 2), source.MediaStreams);
   assert.deepEqual(streams.slice(2).map(row => [row.Type, row.Index, row.Codec, row.DisplayTitle, row.DeliveryUrl]), [
-    ['Attachment', 2, 'ttf', 'Serif.ttf', '/Videos/' + item + '/' + edition + '/Attachments/2?api_key=viewer%20%2B%20%2F'],
-    ['Attachment', 3, 'otf', 'CJK.OTC', '/Videos/' + item + '/' + edition + '/Attachments/3?api_key=viewer%20%2B%20%2F'],
+    ['Attachment', 2, 'ttf', 'Serif.ttf', '/Videos/' + item + '/' + edition + '/Attachments/2/Stream?api_key=viewer%20%2B%20%2F'],
+    ['Attachment', 3, 'otf', 'CJK.OTC', '/Videos/' + item + '/' + edition + '/Attachments/3/Stream?api_key=viewer%20%2B%20%2F'],
   ]);
   assert.equal(source.MediaStreams.length, 2);
   assert.equal(projected.MediaSources[1], info.MediaSources[1]);

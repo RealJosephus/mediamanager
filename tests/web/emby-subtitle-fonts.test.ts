@@ -35,7 +35,7 @@ test('hosted Emby Web reads the selected edition font inside the ASS worker and 
   assert.ok(!selected?.IsExternal);
   const attachment = tracks.find(track => track.Type === 'Attachment' && track.DisplayTitle === 'Harbour.ttf');
   assert.equal(attachment?.Codec, 'ttf');
-  const path = '/emby/Videos/' + id + '/' + source.Id + '/Attachments/' + attachment!.Index;
+  const path = '/emby/Videos/' + id + '/' + source.Id + '/Attachments/' + attachment!.Index + '/Stream';
   progress.phase = 'decode original media and load attachment in the subtitle worker';
   const [font] = await Promise.all([workerRead(page, origin, path), page.locator('.btnMainPlay:visible').first().click(),
     page.waitForFunction(() => Array.from(document.querySelectorAll('video')).some(video =>
