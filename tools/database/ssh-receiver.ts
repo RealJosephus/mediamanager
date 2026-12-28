@@ -17,12 +17,13 @@ export function receiverName(name?: string) {
 
 // Only the service operator can select the SSH configuration, identity,
 // known hosts and fixed RemoteCommand. No shell or client-supplied arguments.
-export function connectReceiver(alias: string, serverId: string, delivery?: Delivery) {
-  if (!receiverName(alias)) throw new ReceiverError();
+export function connectReceiver(alias: string, serverId: string, config?: string, delivery?: Delivery) {
+  if (!receiverName(alias) || config !== undefined && (!path.isAbsolute(config) || /[\r\n\0]/.test(config) ||
+    path.resolve(config).startsWith('\\\\'))) throw new ReceiverError();
   const env: NodeJS.ProcessEnv = {};
   for (const name of ['PATH', 'SystemRoot', 'WINDIR', 'USERPROFILE', 'HOME', 'TEMP', 'TMP', 'LANG'])
     if (process.env[name]) env[name] = process.env[name];
-  const ssh = spawn('ssh', ['-a', '-x', '-T', '-o', 'BatchMode=yes', '-o', 'ClearAllForwardings=yes',
+  const ssh = spawn('ssh', [...config ? ['-F', config] : [], '-a', '-x', '-T', '-o', 'BatchMode=yes', '-o', 'ClearAllForwardings=yes',
     '-o', 'PermitLocalCommand=no', '-o', 'StrictHostKeyChecking=yes', '-o', 'ControlPath=none',
     '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', alias],
   { env, windowsHide: true, shell: false });

@@ -1,0 +1,51 @@
+# Moving a server
+
+Start MediaManager on a trusted network with the database connection supplied privately in `MEDIAMANAGER_POSTGRES`. Open the server address in your browser or enter it in MediaManager Client. The setup wizard offers an empty library or an import from Jellyfin or Emby. Administrators can also open **Manage server → Create or migrate a server**. Review the actual paths, storage, server identity, and expected downtime before approving the operation.
+
+Keep the old installation stopped and intact. Test the new instance in isolation. Check the owner, other accounts and permissions, libraries, artwork, playback, subtitles, favorites, watch history, and resume points. Keep any reused assets outside directories that the uninstaller removes. Only one server may write to reused data. A switch of the startup configuration cannot merge subsequent edits.
+
+## Choosing the transfer
+
+| Goal | Procedure |
+| --- | --- |
+| Move a whole Jellyfin installation | Stop it cleanly. Select a detected source or point `MEDIAMANAGER_MIGRATION_JELLYFIN` at its program data. Specify separate configuration, cache and log paths if necessary. Use the import review in Client or run `npm run instance:migrate -- --help`. |
+| Avoid another local copy of jellyfin.db | Choose the compact option on a local disk with reliable file locking. The stopped database is reserved until verification finishes. PostgreSQL still needs space. Keep the whole recovery set if SQLite journal files are present. Let the original server recover and shut down cleanly. |
+| Return to Jellyfin | Use the full export to a new location. Restore the original media identities, independent configuration and any external mounts. Use the reported launch arguments. The seed database does not reflect later changes. |
+| Move to or from Emby | Use the conversion and account review in Client. For a first export to a different Emby installation, prepare a stopped template with its own users and map each user once. Read the exchange report before switching. Keep the original program data and lineage for return. |
+| Move a database that will only fit at the destination | Use a receiver below. Both methods transfer the Jellyfin main database only. Move the matching configuration, metadata, sidecars and plugin databases separately while the source remains stopped. |
+| Review with an administrator login only | Review the inventory in the client. A full migration also requires access to the stopped files. An API account alone cannot establish that the database and external assets are consistent. |
+
+For a container on either side, use the paths visible inside that container and persistent volumes. The bind source lives on the Docker daemon host. Stop all writers on the old volume and give the new instance its own volume. Verify that media and rclone mounts are visible to the destination service account before starting a scan. Run `npm run instance:storage -- --help` to check mappings.
+
+## An SSH receiver managed from Client
+
+1. Install the MediaManager tools and their runtime dependencies at the destination. A running MediaManager server and database login are unnecessary there. Use a dedicated account, a private output directory and a new filename on a local filesystem capable of hard links. Allow space for SQLite and its transaction journal.
+2. On the sending service account, independently verify the SSH host key. Configure a dedicated OpenSSH alias and key. Restrict the remote key to the receiver command and disable forwarding. Replace `SERVER_ID` with the exact source identity. The receiver checks this value before accepting the transfer. Keep command output free of shell banners.
+
+```sshconfig
+Host library-receiver
+    HostName receiver.example
+    User migration
+    IdentityFile /private/keys/transfer
+    IdentitiesOnly yes
+    UserKnownHostsFile /private/keys/known_hosts
+    RemoteCommand /usr/bin/node /opt/mediamanager/tools/database/stream-jellyfin.ts receiver --expect-server-id SERVER_ID --output /private/incoming/returned.db
+```
+
+3. Set `MEDIAMANAGER_MIGRATION_SSH_RECEIVER=library-receiver` on the sending MediaManager server. Optionally set `MEDIAMANAGER_MIGRATION_SSH_CONFIG` to the absolute path of a dedicated, operator-owned SSH config file. Keep the config, private key and known hosts outside media roots, migration workspaces and directories writable by web users. Make sure the service account can run OpenSSH noninteractively.
+4. Sign in as administrator and choose **Export to Jellyfin → Review on this server → Between computers**. Enable **Build the database on the SSH receiver**. Review the alias, absolute remote path, ID and free space. A review opens the connection and closes it without sending database contents. Approving delivery also requires confirming the private transfer and the service interruption.
+5. Check the verified receipt and stream digest. If the connection breaks after publication, keep the target intact. Check it independently or retry to a new filename. The receiver refuses existing targets and SQLite recovery files.
+
+## Manual pipe
+
+On a trusted receiving computer with a binary-safe shell, use a verified SSH connection. The source server must be stopped and PostgreSQL must remain available. Provide the database connection privately to the remote command. Run the following in the destination MediaManager installation after replacing the example values.
+
+```sh
+ssh -a -T -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes operator@media-host \
+  'cd /opt/mediamanager && npm --silent run db:send -- --schema media --postgres-url-env MEDIAMANAGER_POSTGRES --expect-server-id SERVER_ID' \
+  | npm --silent run db:receive -- --output /private/incoming/returned.db --expect-server-id SERVER_ID
+```
+
+Keep standard error separate. Never log the pipe. It carries private user and server data. Each record must fit within 256 MiB after encoding. The receiver builds the database with its own trusted schema, checks table digests, sequence positions, migration history and foreign keys, and reads back the result before and after publication. The stream checksum verifies integrity. SSH authenticates the peer.
+
+If the receiver already has a private PostgreSQL connection, it can instead run `npm run db:export -- --schema media --postgres-url-env MEDIAMANAGER_POSTGRES --expect-server-id SERVER_ID --output /private/incoming/returned.db` locally.

@@ -68,7 +68,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
     const source = await directory(instance);
     const serverId = await readServerIdentity(path.join(source, 'data/data'));
     const storage = await planStorage(['--instance', source, '--schema', schema, '--postgres-url-env', pgVariable], env);
-    const receiver = await connectReceiver(alias, serverId);
+    const receiver = await connectReceiver(alias, serverId, env.MEDIAMANAGER_MIGRATION_SSH_CONFIG);
     return { direction, source, schema, serverId, output: receiver.output, availableBytes: receiver.availableBytes,
       receiver: alias, storage, metadata: undefined, template: undefined, metadataMode: '', databaseMode: 'stream',
       embyAccounts: [] as Accounts, managerAccounts: [] as Accounts, command: [] as string[],
@@ -181,7 +181,8 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
     const connectionString = readExplicitPostgresUrl({ '--postgres-url-env': pgVariable }, env);
     const database = await PostgresDatabase.open({ connectionString, schema: plan.schema, deferRuntimeSchemaInitialization: true });
     try {
-      const sent = await connectReceiver(plan.receiver, plan.serverId, { output: plan.output, database });
+      const sent = await connectReceiver(plan.receiver, plan.serverId, env.MEDIAMANAGER_MIGRATION_SSH_CONFIG,
+        { output: plan.output, database });
       return { serverId: plan.serverId, receiver: plan.receiver, output: sent.output, streamSha256: sent.streamSha256,
         verified: true, databaseOnly: true };
     } finally { await database.close(); }
