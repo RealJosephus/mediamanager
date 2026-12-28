@@ -276,6 +276,29 @@ test('new accounts carry explicit Emby subtitle grants without acquiring native 
   assert.ok(xml.includes(remove) && xml.includes('<EnableSubtitleDownloading>false</EnableSubtitleDownloading>'));
 });
 
+test('a fresh import keeps the source name and locales without importing network access or setup state', async t => {
+  const fixture = await exchangeFixture(t), source = await stoppedEmby(fixture);
+  const output = path.join(fixture.directory, 'localized');
+  await mkdir(path.join(source, 'config'));
+  const file = path.join(source, 'config/system.xml');
+  const original = '<ServerConfiguration><ServerName>家 &amp; 电影 &lt;1&gt;</ServerName><UICulture>zh-CN</UICulture>' +
+    '<MetadataCountryCode>JP</MetadataCountryCode><PreferredMetadataLanguage>ja</PreferredMetadataLanguage>' +
+    '<EnableRemoteAccess>true</EnableRemoteAccess><IsStartupWizardCompleted>true</IsStartupWizardCompleted>' +
+    '<HttpServerPortNumber>1234</HttpServerPortNumber><PrivateSetting>private</PrivateSetting></ServerConfiguration>';
+  await writeFile(file, original);
+  await exchange({ direction: 'import', source, output });
+  const system = await readFile(path.join(output, 'config/system.xml'), 'utf8');
+  const network = await readFile(path.join(output, 'config/network.xml'), 'utf8');
+  assert.ok(system.includes('<ServerName>家 &amp; 电影 &lt;1&gt;</ServerName>'));
+  assert.ok(system.includes('<UICulture>zh-CN</UICulture>'));
+  assert.ok(system.includes('<MetadataCountryCode>JP</MetadataCountryCode>'));
+  assert.ok(system.includes('<PreferredMetadataLanguage>ja</PreferredMetadataLanguage>'));
+  assert.ok(system.includes('<IsStartupWizardCompleted>false</IsStartupWizardCompleted>'));
+  assert.ok(network.includes('<EnableRemoteAccess>false</EnableRemoteAccess>'));
+  assert.doesNotMatch(system + network, /PrivateSetting|1234/);
+  assert.equal(await readFile(file, 'utf8'), original);
+});
+
 test('an empty Emby server still needs an owner and a stopped template retains its startup settings', async t => {
   const fixture = await exchangeFixture(t), source = await stoppedEmby(fixture);
   const template = path.join(fixture.directory, 'template'), output = path.join(fixture.directory, 'copy');

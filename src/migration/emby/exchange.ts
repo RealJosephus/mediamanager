@@ -3,7 +3,9 @@ import { channel } from 'node:diagnostics_channel';
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
-import { createInstanceSeed, writeInitialSettings } from '../instance-seed.js';
+import { createInstanceSeed, writeInitialSettings, type StartupPreferences } from '../instance-seed.js';
+import { decodeConfigurationXml } from '../../core/configuration-xml.js';
+import { readXml } from '../../core/xml.js';
 import { nativeGuid } from '../../users/native.js';
 import { parsePasswordHash, verifyPasswordHash } from '../../core/password.js';
 import { failureProperty } from '../../core/operation-failure.js';
@@ -196,6 +198,23 @@ function nativeCount(db: DatabaseSync, sql: string): number {
   if (typeof count !== 'number') throw new TypeError('Expected a native SQLite count');
   return count;
 }
+// A new target can inherit user-facing preferences without adopting the
+// source's listeners, authentication providers, paths or setup state.
+async function startupPreferences(captured: string) {
+  const file = path.join(captured, 'config', 'system.xml');
+  const preferences: StartupPreferences = {};
+  if (!await exists(file)) return preferences;
+  const xml = readXml(decodeConfigurationXml(await readFile(file)));
+  if (xml.name !== 'ServerConfiguration') return preferences;
+  for (const key of ['ServerName', 'UICulture', 'MetadataCountryCode', 'PreferredMetadataLanguage'] as const) {
+    const fields = xml.children.filter(child => child.name === key);
+    if (fields.length !== 1 || fields[0].children.length) continue;
+    const text = fields[0].text.trim();
+    if (text) preferences[key] = text;
+  }
+  return preferences;
+}
+
 export async function inspectEmby(root: string, includeAccounts = false) {
   root = await directory(root);
   await assertInput(root, 'emby');
@@ -573,6 +592,7 @@ export async function exchange({
           // Let mergeAssets create it from the stopped source when present.
           await writeInitialSettings(target, 8096, !!createdAdminId, {
             createMetadata: !await exists(inputAssets.directory),
+            preferences: await startupPreferences(captured),
           });
         }
         phase.publish('target-committed');

@@ -3,18 +3,24 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { canonicalNativeSqliteSchema } from '../database/sqlite-schema.js';
 import { pinnedNativeSqliteMigrationHistory } from '../database/native-envelope.js';
+import { escapeXml } from '../core/xml.js';
+
+export type StartupPreferences = Partial<Record<'ServerName' | 'UICulture' | 'MetadataCountryCode' | 'PreferredMetadataLanguage', string>>;
 
 /** Only for newly created instances. Never rewrite a stopped template. */
 export async function writeInitialSettings(root: string, port: number, hasAdministrator: boolean,
-  { createMetadata = true } = {}) {
+  { createMetadata = true, preferences = {} }: { createMetadata?: boolean; preferences?: StartupPreferences } = {}) {
   for (const name of [...createMetadata ? ['data/metadata'] : [], 'cache', 'log']) {
     await mkdir(path.join(root, name), { recursive: true, mode: 0o700 });
   }
   const file = (name: string, xml: string) => writeFile(path.join(root, 'config', name),
     '<?xml version="1.0" encoding="utf-8"?>\n' + xml + '\n', { flag: 'wx', mode: 0o600 });
   await file('system.xml', '<ServerConfiguration><IsStartupWizardCompleted>' + hasAdministrator + '</IsStartupWizardCompleted>'
-    + '<ServerName>MediaManager</ServerName><UICulture>en-US</UICulture><MetadataCountryCode>US</MetadataCountryCode>'
-    + '<PreferredMetadataLanguage>en</PreferredMetadataLanguage><ContentTypes/></ServerConfiguration>');
+    + '<ServerName>' + escapeXml(preferences.ServerName || 'MediaManager') + '</ServerName>'
+    + '<UICulture>' + escapeXml(preferences.UICulture || 'en-US') + '</UICulture>'
+    + '<MetadataCountryCode>' + escapeXml(preferences.MetadataCountryCode || 'US') + '</MetadataCountryCode>'
+    + '<PreferredMetadataLanguage>' + escapeXml(preferences.PreferredMetadataLanguage || 'en') + '</PreferredMetadataLanguage>'
+    + '<ContentTypes/></ServerConfiguration>');
   await file('network.xml', '<NetworkConfiguration><EnableRemoteAccess>false</EnableRemoteAccess>'
     + '<InternalHttpPort>' + port + '</InternalHttpPort><PublicPort>' + port + '</PublicPort></NetworkConfiguration>');
 }
