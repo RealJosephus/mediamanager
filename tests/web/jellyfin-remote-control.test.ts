@@ -38,7 +38,7 @@ function playstateFrame(value: unknown): value is PlaystateFrame {
   return true;
 }
 
-test('two designated Jellyfin Web sessions control subtitles, sound and transport on decoded video with persisted progress', {
+test('two designated Jellyfin Web sessions mirror details and control subtitles, sound and transport on decoded video with persisted progress', {
   skip: !enabled, timeout: 360000,
 }, async t => {
   const output = path.join(validationOutputRoot(), 'jellyfin-remote-control-' + randomUUID());
@@ -203,6 +203,7 @@ test('two designated Jellyfin Web sessions control subtitles, sound and transpor
     assert.equal(target.PlayState.CanSeek, true);
     assert.ok(target.SupportedCommands.includes('Mute') && target.SupportedCommands.includes('SetVolume'));
     assert.ok(target.SupportedCommands.includes('SetSubtitleStreamIndex'));
+    assert.ok(target.SupportedCommands.includes('DisplayContent'));
     assert.ok(target.SupportedCommands.includes('SetRepeatMode') && target.SupportedCommands.includes('SetShuffleQueue'));
     const captions = target.NowPlayingItem.MediaStreams.filter(stream => stream.Type === 'Subtitle' && stream.IsExternal);
     assert.deepEqual(captions.map(stream => stream.Language).sort(), ['por', 'spa']);
@@ -386,11 +387,46 @@ test('two designated Jellyfin Web sessions control subtitles, sound and transpor
     assert.ok(general.every(command => guid(command.ControllingUserId) === guid(fixture!.userId)));
     report.steps.push('stop-ui-http-ws-player-and-postgres', 'ordered-authorized-remote-commands');
 
-    // Keep the cast target, then start a new playback entirely from the
-    // controller. Repeat one movie to distinguish occurrences from item IDs.
+    // On the designated Web build display mirroring defaults to enabled.
+    // Leave the receiver on the library grid so a stale detail view cannot
+    // satisfy the assertion when the controller opens the movie.
+    const mirrored = receiver.locator('#itemDetailPage:visible .nameContainer').filter({ hasText: fixture.media.name });
+    await mirrored.waitFor();
+    await receiver.goBack();
+    await card.waitFor();
+    const starts = () => report.requests.filter(entry => entry.actor === 'receiver' && entry.method === 'POST'
+      && /\/(?:PlaybackInfo|Sessions\/Playing)$/iu.test(entry.path)).length;
+    const startsBeforeMirror = starts();
     await controller.goBack();
     await controller.locator(`#indexPage a[aria-label="${fixture.media.libraryName}"]`).click();
-    await controller.locator(`.page:not(.hide) .card[data-id="${movieId}"] .cardText a[title="${fixture.media.name}"]`).first().click();
+    const [mirror] = await Promise.all([
+      api(controller, commandRoute, 'POST', response => {
+        const command = response.request().postDataJSON();
+        return command.Name === 'DisplayContent' && command.Arguments?.ItemId === movieId;
+      }),
+      mirrored.waitFor(),
+      controller.locator(`.page:not(.hide) .card[data-id="${movieId}"] .cardText a[title="${fixture.media.name}"]`).first().click(),
+    ]);
+    await body(mirror, 204);
+    const args = { ItemId: movieId, ItemName: fixture.media.name, ItemType: 'Movie' };
+    assert.deepEqual(mirror.request().postDataJSON().Arguments, args);
+    const displays = report.sockets.filter(socket => socket.actor === 'receiver').flatMap(socket => socket.messages).flatMap(frame => {
+      if (!frame || typeof frame !== 'object' || !('MessageType' in frame) || frame.MessageType !== 'GeneralCommand') return [];
+      assert.ok('Data' in frame && frame.Data && typeof frame.Data === 'object');
+      const data = frame.Data as { Name: string; Arguments?: { ItemId?: string }; ControllingUserId: string };
+      return data.Name === 'DisplayContent' && data.Arguments?.ItemId === movieId ? [data] : [];
+    });
+    assert.equal(displays.length, 1);
+    assert.deepEqual(displays[0]!.Arguments, args);
+    assert.equal(guid(displays[0]!.ControllingUserId), guid(fixture.userId));
+    assert.equal(starts(), startsBeforeMirror);
+    const afterMirror = await fixture.savedUserData(movieId);
+    assert.equal(afterMirror.length, report.stoppedUserData.length);
+    assert.ok(afterMirror.every(row => row.PlayCount === 1 && row.PlaybackPositionTicks === BigInt(report.stopped!.PositionTicks)));
+    report.steps.push('mirror-controller-browsing-to-idle-receiver-without-playback');
+
+    // Start playback entirely from the controller. Repeat one movie to
+    // distinguish occurrences from item IDs.
     const details = controller.locator('#itemDetailPage:visible');
     const playRoute = new RegExp(`/Sessions/${targetId}/Playing$`, 'iu');
     report.queue = [];
