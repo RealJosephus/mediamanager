@@ -69,7 +69,7 @@ const extraFields: Record<string, Record<string, string>> = {
   MediaSourceInfo: { DirectStreamUrl: 'string?' },
   ChapterInfo: { MarkerType: 'string' },
   SystemInfo: { HttpServerPortNumber: 'int', HttpsPortNumber: 'int' },
-  UserConfiguration: { IntroSkipMode: 'IntroSkipMode', ResumeRewindSeconds: 'int' },
+  UserConfiguration: { IntroSkipMode: 'IntroSkipMode', ResumeRewindSeconds: 'int', ShowSubtitlesOnSkipBack: 'bool' },
   UserPolicy: { IsTagBlockingModeInclusive: 'bool', AllowTagOrRating: 'bool' },
   LibraryOptions: { MinResumePct: 'int?', MaxResumePct: 'int?', MinResumeDurationSeconds: 'int?', ExcludeFromSearch: 'bool' },
 };

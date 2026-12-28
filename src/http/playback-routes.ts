@@ -179,13 +179,13 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
   if (!playback) return;
   const query = (context: { query: QueryValues }, name: string) => queryValue(context.query, name);
   const itemId = (context: Pick<RouteContext, 'params'>) => guidValue(context.params.itemId, 'itemId');
-  async function user(context: Pick<RouteContext, 'query' | 'auth'>, requested?: unknown) {
+  async function user(context: Pick<RouteContext, 'query' | 'auth' | 'embyClient'>, requested?: unknown) {
     if (requested != null && typeof requested !== 'string') throw new TypeError('Expected a bound playback user identifier.');
     let id: string | null | undefined = requested ?? guidValue(query(context, 'userId'), 'userId', context.auth.UserId);
     if (/^0{32}$/.test(id ?? '')) id = context.auth.UserId;
     if (/^0{32}$/.test(id ?? '')) id = null;
     if (id && id !== context.auth.UserId && !context.auth.IsAdministrator) throw httpError(403, 'Forbidden');
-    return id ? users.getUser(id) : null;
+    return id ? users.getUser(id, { embyPlayback: context.embyClient }) : null;
   }
   for (const method of ['GET', 'POST']) add(method, '/Items/{itemId}/PlaybackInfo', async context => {
     const options = method === 'POST' || context.embyClient ? bindPlayback(context) : {};

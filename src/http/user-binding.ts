@@ -54,6 +54,16 @@ const schemas = {
   login: { Username: string, Pw: string }, create: { Name: string, Password: string }, configuration, policy,
   password: { CurrentPassword: string, CurrentPw: string, NewPw: string, ResetPassword: bool }, update: user
 } satisfies Readonly<Record<string, UserObjectRule['fields']>>;
+const embyConfiguration = {
+  ...configuration,
+  SubtitleMode: enumeration([...subtitleModes, 'HearingImpaired'], 'SubtitlePlaybackMode'),
+};
+const embySchemas = {
+  ...schemas,
+  configuration: embyConfiguration,
+  update: { ...user, Configuration: { ...user.Configuration, fields: embyConfiguration } },
+  policy: { ...policy, IsTagBlockingModeInclusive: bool, AllowTagOrRating: bool },
+} satisfies Readonly<Record<keyof typeof schemas, UserObjectRule['fields']>>;
 export type UserRequestKind = keyof typeof schemas;
 const clrTypes: Readonly<Partial<Record<UserRule['type'], string>>> = {
   boolean: 'System.Boolean', integer: 'System.Int32', number: 'System.Double', guid: 'System.Guid',
@@ -231,8 +241,7 @@ function modelObject(value: UserBodyValue | undefined): UserBodyObject | undefin
 }
 
 export function validateUserBody(kind: UserRequestKind, body: ParsedRequestBody, emby = false) {
-  const fields = emby && kind === 'policy'
-    ? { ...policy, IsTagBlockingModeInclusive: bool, AllowTagOrRating: bool } : schemas[kind];
+  const fields = (emby ? embySchemas : schemas)[kind];
   if (!fields) throw new TypeError(`Unsupported user request: ${kind}`);
   const raw: RawTokens = new WeakMap();
   const source = body[jsonSource];

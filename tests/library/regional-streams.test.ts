@@ -6,6 +6,34 @@ import type { DtoItem } from '../../src/library/dto-contracts.js';
 import { newNativeItemEntity, cloneNativeItemEntity, withItemLocalization } from '../../src/library/native-item-entity.js';
 import { idKey, mapRecord } from '../../src/library/records.js';
 
+test('ordered language fallbacks rank SDH within the chosen language and respect saved tracks', () => {
+  const tracks = [
+    { Type: 'Audio', Index: 1, Language: 'spa', IsDefault: true },
+    { Type: 'Audio', Index: 2, Language: 'por' },
+    { Type: 'Subtitle', Index: 3, Language: 'spa', IsExternal: true, IsHearingImpaired: true },
+    { Type: 'Subtitle', Index: 4, Language: 'por', IsExternal: true },
+    { Type: 'Subtitle', Index: 5, Language: 'por', IsHearingImpaired: true },
+    { Type: 'Subtitle', Index: 6, Language: 'por', IsForced: true, IsHearingImpaired: true },
+  ];
+  const order = ['fr', 'pt-br', 'es'];
+  const select = (subtitles: string[], hearingImpaired: boolean, saved = {}, preferDefault = false) => {
+    const source = { MediaStreams: structuredClone(tracks), DefaultAudioStreamIndex: -1, DefaultSubtitleStreamIndex: -1 };
+    selectDefaultTracks(source, { MediaType: 'Video' }, {
+      PlayDefaultAudioTrack: preferDefault, RememberAudioSelections: true, RememberSubtitleSelections: true,
+      AudioLanguagePreference: 'fr', SubtitleLanguagePreference: subtitles[0], SubtitleMode: 'Always',
+      playbackPreferences: { audioLanguages: order, subtitleLanguages: subtitles, hearingImpaired },
+    }, saved);
+    return [source.DefaultAudioStreamIndex, source.DefaultSubtitleStreamIndex];
+  };
+  assert.deepEqual(select(order, true), [2, 5]);
+  assert.deepEqual(select(order, false), [2, 4]);
+  assert.deepEqual(select(['fr', 'es', 'pt-br'], true, {}, true), [1, 3]);
+  assert.deepEqual(select(order, true, { AudioStreamIndex: 1, SubtitleStreamIndex: 4 }), [1, 4]);
+  assert.deepEqual(select(order, true, { SubtitleStreamIndex: -1 }), [2, -1]);
+  tracks[4].IsHearingImpaired = false;
+  assert.deepEqual(select(order, true), [2, 4]);
+});
+
 test('stream projection translates bibliographic codes and retains regional and legacy tags', () => {
   for (const [source, expected] of [['Chi', 'zho'], ['fre', 'fra'], ['zh-hans', 'zh-hans'], ['pob', 'pob'],
     ['und', 'und'], ['xx-private', 'xx-private'], [null, null]]) {

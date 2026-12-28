@@ -2,6 +2,7 @@ import type { NativeRowChanges, PostgresStore, PostgresTableReader, PostgresTran
 import type { PostgresClient, PostgresRuntimeTables } from '../database/postgres-contracts.js';
 import type { DeviceTables } from './device-contracts.js';
 import type { UserAccessSchedule, UserConfiguration, UserPolicy } from './native.js';
+import type { PlaybackPreferences } from './emby-preferences.js';
 
 export interface UserRow {
   Id: string;
@@ -126,6 +127,7 @@ export interface UserRelations {
 export interface UserSnapshot extends UserRow, UserRelations {
   Policy: UserPolicy;
   Configuration: UserConfiguration;
+  playbackPreferences?: PlaybackPreferences;
 }
 
 interface UserRepositoryTables extends DeviceTables, DisplayPreferenceTables {

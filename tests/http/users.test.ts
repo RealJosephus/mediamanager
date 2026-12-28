@@ -525,6 +525,72 @@ test('HTTP user creation, public listing, configuration and rename use persisted
   assert.equal((await request('/Users/not-a-guid', { token })).status, 400);
 });
 
+test('Emby language order and accessible subtitles survive partial edits without extending the Jellyfin enum', async t => {
+  const { request, runtime, adminToken } = await setup(t);
+  const user = await runtime.users.createUser({ Name: 'Accessibility', Password: 'first + secret' });
+  const credentials = { Username: 'Accessibility', Pw: 'first + secret' };
+  const token = (await request('/Users/AuthenticateByName', { method: 'POST', body: credentials })).data.AccessToken;
+  const path = '/emby/Users/' + user.Id;
+  const partial = path + '/Configuration/Partial';
+  const native = '/Users/' + user.Id + '/Configuration';
+  const post = (route: string, body: Record<string, unknown>) => request(route, { method: 'POST', token, body });
+  const get = async (target: string) => {
+    const response = await request<{ Configuration: Record<string, unknown> }>(target, { token });
+    assert.equal(response.status, 200);
+    return response.data.Configuration;
+  };
+  const config = {
+    AudioLanguagePreference: 'fr,pt-br,es', SubtitleLanguagePreference: 'zh-cn,pt,es',
+    SubtitleMode: 'HearingImpaired', ShowSubtitlesOnSkipBack: true, PlayDefaultAudioTrack: false,
+  };
+  const check = async () => {
+    for (const route of [path, '/emby/Users/Me']) {
+      const current = await get(route);
+      for (const [key, value] of Object.entries(config)) assert.equal(current[key], value, key);
+    }
+    const common = await get('/Users/Me');
+    assert.equal(common.AudioLanguagePreference, 'fr');
+    assert.equal(common.SubtitleLanguagePreference, 'zh-cn');
+    assert.equal(common.SubtitleMode, 'Always');
+    assert.ok(!Object.hasOwn(common, 'ShowSubtitlesOnSkipBack'));
+    assert.equal((await runtime.users.getUser(user.Id))?.playbackPreferences, undefined);
+    assert.deepEqual((await runtime.users.getUser(user.Id, { embyPlayback: true }))?.playbackPreferences, {
+      audioLanguages: ['fr', 'pt-br', 'es'], subtitleLanguages: ['zh-cn', 'pt', 'es'], hearingImpaired: true,
+    });
+  };
+  assert.equal((await post(native, config)).status, 400);
+  assert.equal((await post(partial, config)).status, 204);
+  await check();
+  for (const invalid of [{ ShowSubtitlesOnSkipBack: 'true' }, { SubtitleMode: 'Invalid' }]) {
+    assert.equal((await post(partial, { AudioLanguagePreference: 'es', ...invalid })).status, 400);
+    await check();
+  }
+  assert.equal((await post(partial, { ResumeRewindSeconds: 30 })).status, 204);
+  assert.equal((await post(native, { ...await get('/Users/Me'), EnableNextEpisodeAutoPlay: true })).status, 204);
+  await check();
+  const fromAdmin = await request<{ Configuration: Record<string, unknown> }[]>('/emby/Users', { token: adminToken });
+  assert.equal(fromAdmin.status, 200);
+  const rows = fromAdmin.data.map(row => row.Configuration);
+  assert.equal(rows.filter(row => row.ShowSubtitlesOnSkipBack === true).length, 1);
+  assert.equal(rows.filter(row => row.SubtitleMode === 'HearingImpaired').length, 1);
+  assert.equal((await post(native, { AudioLanguagePreference: 'it', SubtitleLanguagePreference: 'de', SubtitleMode: 'None' })).status, 204);
+  assert.equal((await post(native, { AudioLanguagePreference: 'fr', SubtitleLanguagePreference: 'zh-cn', SubtitleMode: 'Always' })).status, 204);
+  const reset = await get(path);
+  assert.equal(reset.SubtitleMode, 'Always');
+  assert.equal(reset.AudioLanguagePreference, 'fr');
+  assert.equal(reset.SubtitleLanguagePreference, 'zh-cn');
+  assert.equal(reset.ShowSubtitlesOnSkipBack, true);
+  assert.equal((await post(path + '/Configuration', config)).status, 204);
+  await check();
+  assert.equal((await post(partial, { ShowSubtitlesOnSkipBack: false, SubtitleMode: 'Always',
+    SubtitleLanguagePreference: 'zh-cn', AudioLanguagePreference: 'fr' })).status, 204);
+  const cleared = await get(path);
+  assert.equal(cleared.ShowSubtitlesOnSkipBack, false);
+  assert.equal(cleared.SubtitleMode, 'Always');
+  assert.equal(cleared.SubtitleLanguagePreference, 'zh-cn');
+  assert.equal(cleared.AudioLanguagePreference, 'fr');
+});
+
 test('Emby user patches preserve omitted fields and password forms keep the original authority checks', async t => {
   const { request, runtime, admin } = await setup(t);
   const user = await runtime.users.createUser({ Name: 'Preferences', Password: 'first + secret' });

@@ -3,6 +3,7 @@ import { applySubtitleIndexDefaults, hasStreamType } from '../media-execution/in
 import { findLanguage, streamLanguage } from '../core/languages.js';
 import phrasesResource from './resources/stream-phrases.json' with { type: 'json' };
 import type { PostgresDatabase } from '../database/postgres.js';
+import type { PlaybackPreferences } from '../users/emby-preferences.js';
 
 type NullableText = string | null | undefined;
 const columns = ['Codec', 'Language', 'ChannelLayout', 'Profile', 'AspectRatio', 'Path', 'BitRate', 'Channels', 'SampleRate', 'Height', 'Width',
@@ -225,7 +226,7 @@ export async function loadStreams(db: Pick<PostgresDatabase, 'rows'>, item: { Id
 }
 
 type PlaybackTrack = Partial<Pick<MediaStreamProjection, 'Language' | 'IsForced' | 'IsDefault' | 'IsOriginal' | 'SupportsExternalStream'
-  | 'IsTextSubtitleStream' | 'IsExternal' | 'Score'>> & { Type?: string | number | null; Index?: number | null };
+  | 'IsTextSubtitleStream' | 'IsExternal' | 'IsHearingImpaired' | 'Score'>> & { Type?: string | number | null; Index?: number | null };
 type NullableTrack = PlaybackTrack | null;
 const isAudioTrack = (stream: NullableTrack) => hasStreamType(stream, 'Audio');
 const isSubtitleTrack = (stream: NullableTrack) => hasStreamType(stream, 'Subtitle');
@@ -243,7 +244,7 @@ type TrackPreferences = {
   RememberSubtitleSelections?: boolean;
   PlayDefaultAudioTrack?: boolean;
 };
-type TrackUser = TrackPreferences & { Configuration?: TrackPreferences | null };
+type TrackUser = TrackPreferences & { Configuration?: TrackPreferences | null; playbackPreferences?: PlaybackPreferences };
 type TrackItem = { MediaType?: string | null; OriginalLanguage?: string | null; EnableRememberingTrackSelections?: boolean };
 type TrackHistory = { AudioStreamIndex?: number | null; SubtitleStreamIndex?: number | null };
 const matches = (language: NullableText, preferences: readonly string[]) => preferences.length === 0 || preferences.some(value => equal(value, language));
@@ -258,8 +259,24 @@ const forcedStreams = (streams: readonly PlaybackTrack[], preferred: readonly st
   .filter(stream => stream.IsForced && (matches(stream.Language, preferred) || undefinedLanguage(stream.Language)))
   .sort((a, b) => Number(matches(b.Language, preferred)) - Number(matches(a.Language, preferred))
     || Number(undefinedLanguage(b.Language)) - Number(undefinedLanguage(a.Language)));
-const defaultAudio = (streams: readonly NullableTrack[], preferred: readonly string[], preferDefault?: boolean) => {
-  const audio = streams.filter(isAudioTrack).sort((a, b) => streamScore(b, preferred) - streamScore(a, preferred));
+function preferenceOrder(languages: readonly string[]) {
+  const rank = new Map<string, number>();
+  const codes: string[] = [];
+  for (const [i, language] of languages.entries()) {
+    for (const code of normalizeLanguage(language)) {
+      if (rank.has(code.toLowerCase())) continue;
+      rank.set(code.toLowerCase(), i);
+      codes.push(code);
+    }
+  }
+  return { codes, compare: (a: PlaybackTrack, b: PlaybackTrack) =>
+    (rank.get(a.Language?.toLowerCase() ?? '') ?? languages.length)
+    - (rank.get(b.Language?.toLowerCase() ?? '') ?? languages.length) };
+}
+const defaultAudio = (streams: readonly NullableTrack[], preferred: readonly string[], preferDefault?: boolean,
+  order?: ReturnType<typeof preferenceOrder>) => {
+  const audio = streams.filter(isAudioTrack).sort((a, b) => order?.compare(a, b)
+    || streamScore(b, preferred) - streamScore(a, preferred));
   return (preferDefault ? audio.find(stream => stream.IsDefault) ?? audio[0] : audio[0])?.Index;
 };
 
@@ -276,8 +293,11 @@ export function selectDefaultTracks(source: TrackSource, item: TrackItem, user: 
   if (item.MediaType !== 'Video') return;
   const config = { ...user.Configuration, ...user };
   const allowRemembering = item.EnableRememberingTrackSelections !== false;
+  const overrides = user.playbackPreferences;
   const original = equal(config.AudioLanguagePreference, 'OriginalLanguage');
-  const audioPreferred = normalizeLanguage(original && originalLanguage?.trim() ? originalLanguage : config.AudioLanguagePreference);
+  const audioOrder = overrides?.audioLanguages && preferenceOrder(overrides.audioLanguages.map(language =>
+    equal(language, 'OriginalLanguage') && originalLanguage?.trim() ? originalLanguage : language));
+  const audioPreferred = audioOrder?.codes ?? normalizeLanguage(original && originalLanguage?.trim() ? originalLanguage : config.AudioLanguagePreference);
   if (allowRemembering && config.RememberAudioSelections && data.AudioStreamIndex != null && linqStreams().some(stream => isAudioTrack(stream) && stream.Index === data.AudioStreamIndex)) {
     source.DefaultAudioStreamIndex = data.AudioStreamIndex;
     source.DefaultAudioIndexSource = 4;
@@ -297,7 +317,7 @@ export function selectDefaultTracks(source: TrackSource, item: TrackItem, user: 
       source.DefaultAudioStreamIndex = originalIndex;
     }
     else {
-      source.DefaultAudioStreamIndex = defaultAudio(linqStreams(), audioPreferred, config.PlayDefaultAudioTrack);
+      source.DefaultAudioStreamIndex = defaultAudio(linqStreams(), audioPreferred, config.PlayDefaultAudioTrack, audioOrder);
       if (config.PlayDefaultAudioTrack) source.DefaultAudioIndexSource = (source.DefaultAudioIndexSource ?? 0) | 1;
       if (audioPreferred.length) source.DefaultAudioIndexSource = (source.DefaultAudioIndexSource ?? 0) | 2;
     }
@@ -311,7 +331,8 @@ export function selectDefaultTracks(source: TrackSource, item: TrackItem, user: 
     source.DefaultSubtitleStreamIndex = undefined;
     return;
   }
-  const preferred = normalizeLanguage(config.SubtitleLanguagePreference);
+  const subtitleOrder = overrides?.subtitleLanguages && preferenceOrder(overrides.subtitleLanguages);
+  const preferred = subtitleOrder?.codes ?? normalizeLanguage(config.SubtitleLanguagePreference);
   const audioLanguage = availableStreams.find(stream => isAudioTrack(stream) && stream.Index === source.DefaultAudioStreamIndex)?.Language;
   const subtitles = availableStreams.filter(isSubtitleTrack);
   // Match MediaStreamSelector's stable ordering. An exact regional match wins
@@ -330,6 +351,12 @@ export function selectDefaultTracks(source: TrackSource, item: TrackItem, user: 
   const audioMatches = preferred.some(value => equal(value, audioLanguage));
   const filtered = (values: readonly PlaybackTrack[]) => mode === 'Default' ? values.filter(stream => stream.IsExternal || stream.IsDefault || stream.IsForced) : mode === 'Smart' && !audioMatches ? values.filter(stream => matches(stream.Language, preferred)) : mode === 'Always' ? values.filter(stream => !stream.IsForced && matches(stream.Language, preferred)) : forcedStreams(values, preferred);
   const candidates = filtered(sorted);
+  // Only rank within languages requested by this account. An SDH track
+  // in a fallback language must not displace a preferred-language track.
+  if (subtitleOrder || overrides?.hearingImpaired) {
+    candidates.sort((a, b) => subtitleOrder?.compare(a, b) || (overrides?.hearingImpaired
+      ? Number(!!b.IsHearingImpaired) - Number(!!a.IsHearingImpaired) : 0));
+  }
   source.DefaultSubtitleStreamIndex = (candidates[0] ?? (mode === 'Always' ? forcedStreams(sorted, preferred)[0] : undefined))?.Index;
   for (const stream of filtered(subtitles)) stream.Score = streamScore(stream, preferred);
 }

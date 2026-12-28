@@ -170,7 +170,7 @@ export async function embyUserResponse(value: unknown, users: Pick<UserService, 
   return user === value ? dto : { ...value, User: dto };
 }
 
-export function embyPreferencePatch(input: ParsedRequestBody, common: object, partial: boolean) {
+export function embyPreferencePatch(input: object, common: object, partial: boolean) {
   const fields = new Set(Object.keys(common).map(key => key.toLowerCase()));
   const patch: Partial<EmbyPreferences> = {};
   for (const [key, value] of Object.entries(input)) {
@@ -179,6 +179,9 @@ export function embyPreferencePatch(input: ParsedRequestBody, common: object, pa
       const mode = value == null ? 'None' : skipModes.find(item => item === value);
       if (!mode) throw new BindingError(key, 'Invalid intro skip mode.');
       patch.IntroSkipMode = mode;
+    } else if (name === 'showsubtitlesonskipback') {
+      if (value != null && typeof value !== 'boolean') throw new BindingError(key, 'Expected a boolean.');
+      patch.ShowSubtitlesOnSkipBack = value ?? false;
     } else if (name === 'resumerewindseconds') {
       const seconds = value == null ? 0 : typeof value === 'string' && /^\d+$/u.test(value) ? Number(value) : value;
       if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < 0 || seconds > 2147483647) {
@@ -188,4 +191,9 @@ export function embyPreferencePatch(input: ParsedRequestBody, common: object, pa
     } else if (partial && !fields.has(name)) throw new BindingError(key, 'Unsupported configuration field.');
   }
   return patch;
+}
+
+export function embyAccountPreferences(input: ParsedRequestBody) {
+  const config = member(input, 'Configuration');
+  return isObject(config) ? embyPreferencePatch(config, {}, false) : undefined;
 }

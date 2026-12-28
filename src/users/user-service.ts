@@ -16,7 +16,8 @@ import { AUTHENTICATION_PROVIDER, PASSWORD_RESET_PROVIDER, permissionNames, pref
   domainError, upperInvariant, nativeGuid, wireGuid, nativeDate, wireDate, enumValue, enumName, equalsIgnoreCase,
   defaultPermissions, defaultConfiguration, defaultPolicy, normalizeMembers, validateUsername, matchesUsernamePattern, scheduleAllowed } from './native.js';
 import { isDefaultLocalNetwork } from './network.js';
-import { embyUserFields, readEmbyPreferenceList, readEmbyPreferences, writeEmbyPreferences, type EmbyPreferences } from './emby-preferences.js';
+import { embyUserFields, playbackPreferences, readEmbyPreferenceList, readEmbyPreferences, splitTrackPreferences,
+  writeEmbyPreferences, type EmbyPreferences } from './emby-preferences.js';
 import { copyPlaybackData } from './user-data-copy.js';
 import { copyHomeSections } from './emby-home-sections.js';
 import { clrTrim } from '../metadata/whitespace.js';
@@ -348,7 +349,15 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     return user;
   }
 
-  getUser(id: unknown) { return this.store.run(database => this.#loadEditableUser(database, id)); }
+  getUser(id: unknown, { embyPlayback = false } = {}) {
+    return this.store.run(async database => {
+      const user: UserSnapshot | null = await this.#loadEditableUser(database, id);
+      if (user && embyPlayback) {
+        user.playbackPreferences = playbackPreferences(user.Configuration, await readEmbyPreferences(database, user.Id));
+      }
+      return user;
+    });
+  }
 
   async setProfileImage(id: unknown, image: UserImage | null | undefined) {
     await this.store.transaction(async database => {
@@ -672,7 +681,8 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     });
   }
 
-  async #applyConfiguration(database: UserDatabase, user: UserSnapshot | null, request: unknown, partial = false) {
+  async #applyConfiguration(database: UserDatabase, user: UserSnapshot | null, request: unknown, partial = false,
+    emby?: Partial<EmbyPreferences>) {
     const configuration = normalizeMembers(request, defaultConfiguration());
     const supplied = partial ? new Set(Object.keys(Object(request)).map(key => key.toLowerCase())) : null;
     const includes = (name: string) => !supplied || supplied.has(name.toLowerCase());
@@ -680,7 +690,9 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
     if (includes('SubtitleMode')) values.SubtitleMode = enumValue(configuration.SubtitleMode, subtitleModes);
     if (includes('CastReceiverId') && configuration.CastReceiverId && this.castReceiverApplications.some(app => castReceiverId(app) === configuration.CastReceiverId)) values.CastReceiverId = configuration.CastReceiverId;
     if (!user) throw domainError(404, 'User not found');
+    const preferences = splitTrackPreferences(values, user, emby);
     if (Object.keys(values).length) await database.update('Users', { Id: user.Id }, values, { rowVersion: user.RowVersion });
+    await writeEmbyPreferences(database, user.Id, preferences);
     for (const [name, preference] of Object.entries(configurationPreferences)) {
       if (includes(name)) await this.setPreference(database, user, preference, configuration[name]);
     }
@@ -697,13 +709,12 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
       const user = await this.loadUser(database, id);
       if (!user) throw domainError(404, 'User not found');
       check?.(user);
-      await this.#applyConfiguration(database, user, request, partial);
-      if (emby) await writeEmbyPreferences(database, user.Id, emby);
+      await this.#applyConfiguration(database, user, request, partial, emby);
       return this.loadUser(database, id);
     });
   }
 
-  async updateUser(id: unknown, request: unknown, check?: AccountCheck) {
+  async updateUser(id: unknown, request: unknown, check?: AccountCheck, emby?: Partial<EmbyPreferences>) {
     const dto = normalizeMembers(request, { Name: null, Configuration: defaultConfiguration() });
     const name = dto.Name;
     validateUsername(name);
@@ -725,7 +736,7 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
       // Jellyfin publishes the rename before replacing the configuration.
       // Capture that snapshot here and deliver it only after the commit.
       const rename = renamed ? user : null;
-      await this.#applyConfiguration(database, user, dto.Configuration);
+      await this.#applyConfiguration(database, user, dto.Configuration, false, emby);
       return { rename, updated: await this.loadUser(database, id) };
     }));
     this.emit('UserUpdated', change.updated);

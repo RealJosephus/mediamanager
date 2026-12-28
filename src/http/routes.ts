@@ -6,7 +6,7 @@ import { HttpResult, BindingError, noContent, notFound, badRequest, httpError, m
 import { validateUserBody } from './user-binding.js';
 import { embyListOptions } from './emby-list.js';
 import { embyChannelFilters, embyGuideWindow, embyTvPage } from './emby-live-tv.js';
-import { embyCreationTemplate, embyItemDetail, embyLibraryItem, embyLibraryPage, embyNamedPage, embyPreferencePatch, embyThemeMedia, embyUserResponse } from './emby-dto.js';
+import { embyAccountPreferences, embyCreationTemplate, embyItemDetail, embyLibraryItem, embyLibraryPage, embyNamedPage, embyPreferencePatch, embyThemeMedia, embyUserResponse } from './emby-dto.js';
 import type { SegmentReader } from './media-segment-routes.js';
 import { parsePlayedDate } from './date-binding.js';
 import { parseInvariantDate } from '../core/invariant-date-parse.js';
@@ -217,7 +217,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     if (currentEmbyUser && context.embyClient && !context.auth.IsAdministrator) id = context.auth.UserId;
     if (/^0{32}$/.test(id ?? '')) id = context.auth.UserId;
     if (id && id !== context.auth.UserId && !context.auth.IsAdministrator) throw httpError(403, 'Forbidden');
-    const user = id && !/^0{32}$/.test(id) ? await users.getUser(id) : null;
+    const user = id && !/^0{32}$/.test(id) ? await users.getUser(id, { embyPlayback: context.embyClient }) : null;
     if (!user && (required || id && !/^0{32}$/.test(id))) throw new HttpResult(404);
     return user;
   }
@@ -228,7 +228,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   }
   async function optionalRequestUser(context: UserContext, requestedId?: string) {
     const id = optionalRequestUserId(context, requestedId);
-    return id && !/^0{32}$/.test(id) ? await users.getUser(id) : null;
+    return id && !/^0{32}$/.test(id) ? await users.getUser(id, { embyPlayback: context.embyClient }) : null;
   }
   // Emby Web sends OuterIds when restoring a label. On the advertised
   // 4.9 line and again on 4.11, Ids constrains the media linking that label.
@@ -374,7 +374,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     return noContent();
   }, { policy: 'RequiresElevation', body: true });
   add('POST', ['/Users/Configuration', '/Users/{userId}/Configuration'], async context => {
-    const body = validateUserBody('configuration', context.body);
+    const body = validateUserBody('configuration', context.body, context.embyClient);
     const updated = await users.updateConfiguration((await updateTarget(context, 'User configuration update not allowed')).Id, body, {
       check: accountRevisionCheck(context, users),
       emby: context.embyClient ? embyPreferencePatch(context.body, body, false) : undefined,
@@ -384,7 +384,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   }, { body: true });
   add('POST', '/Users/{userId}/Configuration/Partial', async context => {
     const user = await updateTarget(context, 'User configuration update not allowed');
-    const body = validateUserBody('configuration', context.body);
+    const body = validateUserBody('configuration', context.body, true);
     const updated = await users.updateConfiguration(user.Id, body, { partial: true, emby: embyPreferencePatch(context.body, body, true) });
     await accountNotice(updated, 'configuration');
     return noContent();
@@ -444,8 +444,9 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     return noContent();
   }, { body: true, allowForm: 'emby' });
   add('POST', ['/Users', '/Users/{userId}'], async context => {
-    const body = validateUserBody('update', context.body);
-    const { updated, rename } = await users.updateUser((await updateTarget(context, 'User update not allowed.')).Id, body, accountRevisionCheck(context, users));
+    const body = validateUserBody('update', context.body, context.embyClient);
+    const { updated, rename } = await users.updateUser((await updateTarget(context, 'User update not allowed.')).Id, body,
+      accountRevisionCheck(context, users), context.embyClient ? embyAccountPreferences(context.body) : undefined);
     await accountNotice(updated, rename ? 'rename' : 'configuration', rename);
     return noContent();
   }, { body: true });
