@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { decodeConfigurationXml } from '../../core/configuration-xml.js';
 import { failureProperty } from '../../core/operation-failure.js';
 import { readXml } from '../../core/xml.js';
-import { transferablePassword } from '../../core/password.js';
+import { protectImportedPassword, transferablePassword } from '../../core/password.js';
 import { days, nativeGuid, permissionNames, preferenceNames, unratedItems, type UserPermission } from '../../users/native.js';
 import { subtitlePermissions, type SubtitlePermissions } from '../../users/subtitle-permissions.js';
 import { fromBlob, statement } from './format.js';
@@ -86,11 +86,13 @@ async function filePolicy(root: string, directory: string): Promise<Policy | und
   return policy;
 }
 
-function localPassword(account: unknown, policy: Policy) {
+async function localPassword(account: unknown, policy: Policy) {
   const provider = policy.AuthenticationProviderId || failureProperty(account, 'AuthenticationProviderId');
   if (provider && provider !== 'Emby.Server.Implementations.Library.DefaultAuthenticationProvider') return;
   const encoded = failureProperty(account, 'Password');
   if (transferablePassword(encoded)) return encoded;
+  if (typeof encoded === 'string' && !failureProperty(account, 'PasswordSalt') && !failureProperty(account, 'Salt'))
+    return protectImportedPassword(encoded);
 }
 
 interface AccountAccess {
@@ -171,7 +173,7 @@ export async function importedAccount(root: string | undefined, account: unknown
       MaxActiveSessions: getNumber('SimultaneousStreamLimit'), RemoteClientBitrateLimit: getNumber('RemoteClientBitrateLimit'),
     };
     if (policy.MaxParentalRating != null) access.settings.MaxParentalRatingScore = getNumber('MaxParentalRating');
-    access.password = localPassword(account, policy);
+    access.password = await localPassword(account, policy);
     if (!policy.IsDisabled && !policy.LockedOutDate) {
       if (access.password && policy.IsDisabled === false && policy.IsAdministrator === false) access.permissions.delete('IsDisabled');
       else report('requires-action', 'user', id, 'login', 'set a local password and review access before enabling this account');

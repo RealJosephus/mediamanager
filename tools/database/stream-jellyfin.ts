@@ -72,7 +72,8 @@ if (isCliEntry(import.meta)) {
           }
         }
         const receipt = await receiveJellyfinDatabase(bytes(), output, id);
-        return { serverId: id, output, verified: receipt.verified, streamSha256: receipt.streamSha256, tables: receipt.tables.length };
+        return { serverId: id, output, verified: receipt.verified, streamSha256: receipt.streamSha256,
+          pendingLogins: receipt.pendingLogins, tables: receipt.tables.length };
       }
       const receipt = await receiveJellyfinDatabase(process.stdin, output, id);
       return { serverId: id, output, ...receipt };

@@ -67,9 +67,11 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       schema !== env.MEDIAMANAGER_POSTGRES_SCHEMA) throw new ReceiverError();
     const source = await directory(instance);
     const serverId = await readServerIdentity(path.join(source, 'data/data'));
-    const storage = await planStorage(['--instance', source, '--schema', schema, '--postgres-url-env', pgVariable], env);
+    const storage = await planStorage(['--instance', source, '--schema', schema, '--postgres-url-env', pgVariable], env,
+      undefined, { returningToJellyfin: true });
     const receiver = await connectReceiver(alias, serverId, env.MEDIAMANAGER_MIGRATION_SSH_CONFIG);
     return { direction, source, schema, serverId, output: receiver.output, availableBytes: receiver.availableBytes,
+      pendingLogins: storage.pendingLogins,
       receiver: alias, storage, metadata: undefined, template: undefined, metadataMode: '', databaseMode: 'stream',
       embyAccounts: [] as Accounts, managerAccounts: [] as Accounts, command: [] as string[],
       files: [await identity(path.join(source, 'data/data/device.txt'))] };
@@ -187,7 +189,7 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
       const sent = await connectReceiver(plan.receiver, plan.serverId, env.MEDIAMANAGER_MIGRATION_SSH_CONFIG,
         { output: plan.output, database });
       return { serverId: plan.serverId, receiver: plan.receiver, output: sent.output, streamSha256: sent.streamSha256,
-        verified: true, databaseOnly: true };
+        pendingLogins: sent.pendingLogins, verified: true, databaseOnly: true };
     } finally { await database.close(); }
   }
   if (direction === 'create') {
@@ -199,7 +201,7 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
     const result = await migrateInstance(command, env, mappings(original));
     if (result.reviewOnly || !result.verified) reject('verify');
     receipt = { output: result.instancePath, serverId: result.serverId, schema: result.schema,
-      tables: result.tables.length, verified: result.verified, arguments: result.jellyfinArguments };
+      tables: result.tables.length, verified: result.verified, arguments: result.jellyfinArguments, pendingLogins: result.pendingLogins };
   } else {
     const variables = { ...env };
     let scratch: string | undefined;

@@ -95,7 +95,10 @@ export async function exchangeWithReceiver(child: ChildProcessWithoutNullStreams
     if (delivery ? result.verified !== true || result.serverId !== serverId ||
       result.output !== output || result.streamSha256 !== streamSha256 || result.tables !== nativeModel.tables.length
       : result.review !== true) throw new ReceiverError();
-    return { alias, serverId, output, availableBytes, streamSha256 };
+    const pendingLogins = result.pendingLogins;
+    if (delivery && (typeof pendingLogins !== 'number' || !Number.isSafeInteger(pendingLogins) || pendingLogins < 0))
+      throw new ReceiverError();
+    return { alias, serverId, output, availableBytes, streamSha256, pendingLogins };
   } finally {
     clearTimeout(deadline);
     if (!ended) fail();

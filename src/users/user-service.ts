@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { userInfo } from 'node:os';
 import { EventEmitter } from 'node:events';
 import { isDeepStrictEqual } from 'node:util';
-import { authenticatePassword, createPasswordHash, deriveUnavailablePassword } from '../core/password.js';
+import { authenticatePassword, createPasswordHash, deriveUnavailablePassword, pendingPasswordUpgrade } from '../core/password.js';
 import { isPluginAuthentication, type HostedAuthenticationProvider } from '../plugins/account-provider.js';
 import { nativeShadowViewIdentity, nativeUserViewIdentity } from '../library/identity.js';
 import { md5Guid } from '../core/identity.js';
@@ -975,8 +975,11 @@ export class UserService extends EventEmitter<Record<UserEvent, [user: UserSnaps
       if (success) {
         const values: Partial<UserRow> = { InvalidLoginAttemptCount: 0 };
         if (isUserSession) values.LastActivityDate = values.LastLoginDate = nativeDate(this.now());
-        // The pinned manager reloads its detached entity after provider authentication,
-        // discarding a legacy password upgrade. Only ChangePassword persists a new hash.
+        // Native Jellyfin legacy hashes keep their normal persistence semantics.
+        // Replace a migration verifier only after the account, original
+        // credential and access policy have been rechecked in this transaction.
+        if (!provider && isUserSession && pendingPasswordUpgrade(candidatePassword) &&
+          candidate.Password && candidate.Password !== candidatePassword) values.Password = candidate.Password;
         await database.update('Users', { Id: user.Id }, values);
         const authenticated = await this.loadUser(database, user.Id);
         if (!authenticated) throw new Error('Authenticated user is missing from its transaction.');

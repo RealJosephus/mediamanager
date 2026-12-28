@@ -57,7 +57,7 @@ export async function migrateInstance(argv: readonly string[], environment = pro
     throw new Error('The server identity changed. Review the installation again.');
   const storageArgs = ['--paths', '--rclone-mounts'].flatMap(k => args[k] ? [k, args[k]] : []);
   const storage = await planStorage([...(returning ? ['--instance', source, ...pg] : ['--jellyfin-data', paths.data]),
-    ...storageArgs], environment, reviewed);
+    ...storageArgs], environment, reviewed, { returningToJellyfin: returning });
   const bundle = args['--output'] && path.resolve(args['--output']);
   if (bundle) {
     if (!path.isAbsolute(args['--output']!) || process.platform === 'win32' && bundle.startsWith('\\\\'))
@@ -82,7 +82,7 @@ export async function migrateInstance(argv: readonly string[], environment = pro
     databaseMode: returning ? 'build-at-destination' : compact ? 'reserved-source' : 'independent-copy',
     databaseBytes: database?.size.toString(), availableBytes: available?.toString(),
     keepMetadataDirectory: metadataMode === 'reuse' ? paths.metadata : undefined,
-    output: bundle, storage,
+    output: bundle, storage, pendingLogins: returning ? storage.pendingLogins : undefined,
   };
   if (!write) return { ...receipt, reviewOnly: true, verified: false } as const;
   if (!bundle || !variable || !schema) throw new Error(usage);
@@ -160,6 +160,7 @@ export async function migrateInstance(argv: readonly string[], environment = pro
   if (await exists(target)) throw new Error('Unexpected directory in private output.');
   await rename(stage, target);
   return { ...receipt, reviewOnly: false, verified: true, instancePath: target, tables: result.tables,
+    pendingLogins: 'pendingLogins' in result ? result.pendingLogins : undefined,
     ...(returning ? { jellyfinArguments: ['--datadir', path.join(target, 'data'), '--configdir', path.join(target, 'config'),
       '--cachedir', path.join(target, 'cache'), '--logdir', path.join(target, 'log')] } : {}) } as const;
 }

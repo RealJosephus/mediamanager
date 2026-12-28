@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isServerIdentity } from '../core/server-identity.js';
+import { importedPasswordPrefix } from '../core/password.js';
 import { withCleanup } from '../core/operation-failure.js';
 import { nativeModel, quoteIdentifier } from '../database/model.js';
 import type { NativeTable } from '../database/model.js';
@@ -24,6 +25,16 @@ type Send = (data: Uint8Array) => Promise<void>;
 type Hash = ReturnType<typeof createHash>;
 
 function invalid(): never { throw new Error('Invalid or incomplete Jellyfin database stream.'); }
+
+const marker = Buffer.from(importedPasswordPrefix);
+
+/** Jellyfin can read the entire database before an imported local login
+ * has upgraded, but that user will need a password reset on Jellyfin. */
+export async function pendingJellyfinLogins(db: Pick<PostgresDatabase, 'client' | 'schemaName'>) {
+  const { rows } = await db.client.query<{ n: string }>('SELECT COUNT(*) AS n FROM ' + quoteIdentifier(db.schemaName) +
+    '."Users" WHERE substring("Password" from 1 for $1) = $2::bytea', [marker.length, marker]);
+  return Number(rows[0].n);
+}
 
 /** One PostgreSQL snapshot. Hold the writer barrier only until the snapshot
  * and live sequence positions have been captured. Await every downstream write. */
@@ -170,7 +181,7 @@ export async function receiveJellyfinDatabase(source: AsyncIterable<Uint8Array>,
       return { name: pair[0], seq: BigInt(pair[1]) };
     });
     const envelope = assertPinnedJellyfinEnvelope({ ...canonicalNativeSqliteSchema(header[2]), history: header[3], sqliteSequence });
-    let streamSha256 = '';
+    let streamSha256 = '', pendingLogins = 0;
     const result = await buildReceivedSqlite(filename, envelope, async target => {
       const tables: TableDigest[] = [];
       for (const table of nativeModel.tables) {
@@ -183,7 +194,10 @@ export async function receiveJellyfinDatabase(source: AsyncIterable<Uint8Array>,
             if (frame !== count) invalid();
             break;
           }
-          batch.push(decodeRow(table, frame));
+          const row = decodeRow(table, frame);
+          if (table.name === 'Users' && row.Password instanceof NativeTextCell &&
+            row.Password.bytes().subarray(0, marker.length).equals(marker)) pendingLogins++;
+          batch.push(row);
           count++;
           if (batch.length === 128) {
             target.insertBatch(table.name, batch);
@@ -197,6 +211,6 @@ export async function receiveJellyfinDatabase(source: AsyncIterable<Uint8Array>,
       if (await next(false) !== streamSha256 || !(await input.next()).done) invalid();
       return tables;
     });
-    return { ...result, streamSha256 };
+    return { ...result, streamSha256, pendingLogins };
   } finally { await input.return(undefined); }
 }

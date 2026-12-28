@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -17,7 +17,7 @@ import { exchangeWithReceiver, receiverName } from '../../tools/database/ssh-rec
 import { toBlob } from '../../src/migration/emby/format.js';
 import { exists, fileHash } from '../../src/migration/emby/files.js';
 import { createInstanceSeed, writeInitialSettings } from '../../src/migration/instance-seed.js';
-import { receiveJellyfinDatabase } from '../../src/migration/jellyfin-stream.js';
+import { pendingJellyfinLogins, receiveJellyfinDatabase } from '../../src/migration/jellyfin-stream.js';
 import { fileURLToPath } from 'node:url';
 import { reserveStoppedSqlite } from '../../tools/database/cli-common.ts';
 import { migrateInstance } from '../../tools/database/migrate-instance.ts';
@@ -194,6 +194,8 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
     Policy: { IsDisabled: true, EnableContentDeletion: true } }));
   users.run(4, toBlob(exchangeId(4)), JSON.stringify({ Name: 'Inactive', Password: readerVerifier,
     Policy: { IsDisabled: true, IsAdministrator: false, EnableMediaPlayback: true, EnableAllDevices: true } }));
+  users.run(5, toBlob(exchangeId(5)), JSON.stringify({ Name: 'Local', Password: createHash('sha1').update(readerPassword).digest('hex'),
+    Policy: { IsDisabled: false, IsAdministrator: false, EnableAllDevices: true, EnableAllFolders: false } }));
   const source = await stoppedEmby(fixture), instance = path.join(fixture.directory, 'Imported');
   const reader = path.join(source, 'config/users', exchangeId(3).replaceAll('-', ''));
   await mkdir(reader, { recursive: true });
@@ -222,7 +224,7 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   assert.ok(approval.restart);
   approval.restart.cancel();
   assert.equal(Object.hasOwn(await runEmby('inspect', inspect), 'embyAccounts'), false);
-  const accounts = ['Viewer', 'Alice', 'Reader', 'Inactive'].map((name, i) => ({ id: exchangeId(i + 1), name }));
+  const accounts = ['Viewer', 'Alice', 'Reader', 'Inactive', 'Local'].map((name, i) => ({ id: exchangeId(i + 1), name }));
   const inventory = await runEmby('inspect', [...inspect, '--accounts', 'list']);
   assert.deepEqual(inventory.embyAccounts, accounts);
   assert.doesNotMatch(JSON.stringify(inventory), /never print credentials/);
@@ -233,6 +235,12 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   assert.equal(imported.loginReviews, 1);
   assert.equal(imported.issueCounts['requires-action'], 1);
   assert.equal(imported.issues, 1);
+  const outstanding = async () => {
+    const db = await PostgresDatabase.open({ connectionString: postgresTestConnectionString, schema,
+      deferRuntimeSchemaInitialization: true });
+    try { return await pendingJellyfinLogins(db); } finally { await db.close(); }
+  };
+  assert.equal(await outstanding(), 1);
   assert.ok(!(await readFile(imported.report, 'utf8')).includes(readerVerifier));
   const root = await realpath(fixture.directory), selector = path.join(root, 'current.json');
   const previous = path.join(root, 'previous');
@@ -289,10 +297,14 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
     assert.deepEqual(Policy.BlockedTags, ['Restricted']);
     assert.equal(Policy.MaxActiveSessions, 2);
     assert.ok([401, 403].includes((await signIn('Inactive')).status));
+    const localLogin = await signIn('Local');
+    assert.equal(localLogin.status, 200);
+    assert.equal((await localLogin.json()).User.Policy.EnableAllFolders, false);
+    assert.equal(await outstanding(), 0);
   } finally { await runtime.close(); }
   const returned = path.join(fixture.directory, 'Returned');
   await runEmby('export', ['--source', instance, '--output', returned, ...args]);
-  assert.equal((await runEmby('inspect', ['--source', returned])).counts.users, 4);
+  assert.equal((await runEmby('inspect', ['--source', returned])).counts.users, 5);
 });
 
 test('preparation rejects ambiguous plans before creating a directory or opening PostgreSQL', async t => {

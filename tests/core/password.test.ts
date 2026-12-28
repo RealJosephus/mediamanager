@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import cases from '../fixtures/core/password-oracle.json' with { type: 'json' };
 import oracle from '../fixtures/core/password-review-oracle.json' with { type: 'json' };
-import { pbkdf2Sync } from 'node:crypto';
+import { createHash, pbkdf2Sync, randomUUID } from 'node:crypto';
+import { pendingPasswordUpgrade, protectImportedPassword, transferablePassword } from '../../src/core/password.js';
 import { parsePasswordHash,serializePasswordHash,verifyPasswordHash,authenticatePassword,createPasswordHash,DEFAULT_ITERATIONS } from '../../src/core/password.js';
 
 test('native C# password hashes authenticate in Node and reject a changed password',async()=>{
@@ -33,6 +34,27 @@ test('native empty-password and malformed-hash branches are retained',async()=>{
   await assert.rejects(authenticatePassword('tester','x',{Password:''}),/String can't be empty/);
   for (const value of ['','$','$a$$01','$a$00$','$a$00$01$02','$a$x=1,x=2$01','$a$z']) assert.throws(()=>parsePasswordHash(value));
   assert.equal(serializePasswordHash(parsePasswordHash('$a$iterations=1,')),'$a$iterations=1');
+});
+
+test('imported local logins are salted and upgraded only after a successful password check', async () => {
+  const password = '读者 · ' + randomUUID();
+  const legacy = createHash('sha1').update(password).digest('hex');
+  const one = await protectImportedPassword(legacy);
+  const two = await protectImportedPassword(legacy.toUpperCase().match(/../g)!.join('-'));
+  assert.ok(one && two && one !== two && !one.toLowerCase().includes(legacy));
+  assert.ok(pendingPasswordUpgrade(one));
+  assert.ok(!transferablePassword(one));
+  assert.equal(await protectImportedPassword(createHash('sha1').digest('hex')), undefined);
+  assert.equal(await protectImportedPassword('not a verifier'), undefined);
+  const account = { Password: one };
+  for (const other of [legacy, password + 'x', '']) {
+    await assert.rejects(authenticatePassword('Reader', other, account), /Invalid username or password/);
+    assert.ok(account.Password === one);
+  }
+  await authenticatePassword('Reader', password, account);
+  assert.ok(transferablePassword(account.Password) && !pendingPasswordUpgrade(account.Password));
+  assert.ok(await verifyPasswordHash(parsePasswordHash(account.Password), password));
+  assert.ok(await verifyPasswordHash(parsePasswordHash(two), password));
 });
 
 test('new CSPRNG salts retain the native PBKDF2 parameters and hex format',async()=>{

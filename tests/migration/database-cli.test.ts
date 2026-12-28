@@ -471,7 +471,9 @@ test('export CLI passes an explicit target contract to the atomic export API', a
       },
       async exportSqlite(actualSource, filename: string, options: import('../../src/migration/database-transfer.js').SqliteExportOptions) {
         assert.equal(actualSource, source); assert.equal(filename, path.resolve(input.output));
-        exportOptions = options; events.push('export');
+        const { readSourceSnapshot, ...selection } = options;
+        assert.equal(typeof readSourceSnapshot, 'function');
+        exportOptions = selection; events.push('export');
         return { ...migrationResult, pathProjection: { auditedPaths: 9, rewrittenPaths: 8 },
           portableMountContract: targetContract };
       },
@@ -493,7 +495,9 @@ test('export CLI uses only the persisted source contract when no target contract
       async openPostgres() { return testDouble<PostgresDatabase>({ async close() {} }); },
       async verifyPostgres() {},
       async exportSqlite(_source, _output: string, options: import('../../src/migration/database-transfer.js').SqliteExportOptions) {
-        exportOptions = options;
+        const { readSourceSnapshot, ...selection } = options;
+        assert.equal(typeof readSourceSnapshot, 'function');
+        exportOptions = selection;
         return { ...migrationResult, pathProjection: { auditedPaths: 0, rewrittenPaths: 0 },
           portableMountContract: sourceContract };
       },

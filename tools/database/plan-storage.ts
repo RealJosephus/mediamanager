@@ -4,6 +4,7 @@ import { readServerIdentity } from '../../src/core/server-identity.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { directory } from '../../src/migration/emby/files.js';
 import { embyLibraryMounts } from '../../src/migration/emby/mounts.js';
+import { pendingJellyfinLogins } from '../../src/migration/jellyfin-stream.js';
 import { localFolders, planLocalMedia, rcloneMountPoints } from '../../src/migration/library-storage-plan.js';
 import { verifyProductionDatabaseContract } from '../../src/production-target.js';
 import { isCliEntry } from '../cli-entry.ts';
@@ -23,7 +24,8 @@ An empty directory or a whole drive requires an explicit path mapping.
 No server, remote, mount or existing file is changed.
 `;
 
-export async function planStorage(argv: readonly string[], environment = process.env, reviewed = new Map<string, string>()) {
+export async function planStorage(argv: readonly string[], environment = process.env, reviewed = new Map<string, string>(),
+  { returningToJellyfin = false } = {}) {
   const args = parseNamedOptions(argv, { optional: ['--instance', '--schema', '--postgres-url-env', '--jellyfin-data',
     '--emby', '--paths', '--rclone-mounts', '--output'] });
   const instance = args['--instance'], jellyfin = args['--jellyfin-data'], emby = args['--emby'];
@@ -32,12 +34,15 @@ export async function planStorage(argv: readonly string[], environment = process
   if (!instance && (args['--schema'] || args['--postgres-url-env'])) throw new Error('Database options require --instance');
   const root = await directory(source);
   const programData = instance ? path.join(root, 'data') : root;
-  let contract;
+  let contract, pendingLogins = 0;
   if (instance) {
     const id = await readServerIdentity(path.join(programData, 'data'));
     const db = await PostgresDatabase.open({ connectionString: readExplicitPostgresUrl(args, environment),
       schema: readExplicitPostgresSchema(args), deferRuntimeSchemaInitialization: true });
-    try { contract = await verifyProductionDatabaseContract(db, id); }
+    try {
+      contract = await verifyProductionDatabaseContract(db, id);
+      if (returningToJellyfin) pendingLogins = await pendingJellyfinLogins(db);
+    }
     finally { await db.close(); }
   } else contract = emby ? await embyLibraryMounts(root) : { mounts: [] };
   const paths = args['--paths'] && await readStableJsonFile(args['--paths'], 'media folders', localFolders);
@@ -48,9 +53,9 @@ export async function planStorage(argv: readonly string[], environment = process
   if (output && !path.isAbsolute(output)) throw new Error('Use an absolute storage configuration filename.');
   if (output && review.ready && review.folders.length) {
     await writeFile(output, JSON.stringify(definition, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
-    return { ...review, output };
+    return { ...review, output, ...pendingLogins && { pendingLogins } };
   }
-  return { ...review, output: null };
+  return { ...review, output: null, ...pendingLogins && { pendingLogins } };
 }
 
 if (isCliEntry(import.meta)) {

@@ -5,6 +5,7 @@ import { openSkipperPublication, stageSkipperData } from './intro-skipper-data.t
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { verifyPostgresTransferContract } from '../../src/database/postgres-transfer-contract.js';
 import { exportCurrentSqlite } from '../../src/migration/database-transfer.js';
+import { pendingJellyfinLogins } from '../../src/migration/jellyfin-stream.js';
 import { canonicalPortableMountContract } from '../../src/storage/portable-mount-contract.js';
 import {
   cliError,
@@ -76,21 +77,21 @@ export async function exportJellyfinSqlite(argv: readonly string[], {
   }
 
   let result, operationError, publication;
+  let pendingLogins = 0;
   let skipper: Awaited<ReturnType<typeof stageSkipperData>> | undefined;
   try {
     await verifyPostgres(source);
     const exportOptions: NonNullable<Parameters<typeof exportCurrentSqlite>[2]> = targetContract ? { targetPortableMountContract: targetContract } : {};
     const companion = options['--intro-skipper-output'] && path.resolve(options['--intro-skipper-output']);
     if (companion) publication = await openSkipperPublication(companion, output);
-    if (publication || expected) {
-      const stage = publication?.stage;
-      exportOptions.readSourceSnapshot = async session => {
-        if (session.dialect !== 'postgres') throw new Error('Export requires the PostgreSQL source snapshot.');
-        if (expected && (await session.readInstanceBinding())?.serverId !== expected)
-          throw new Error('PostgreSQL is bound to a different MediaManager instance.');
-        if (stage) skipper = await stageSkipperData(session, stage);
-      };
-    }
+    const stage = publication?.stage;
+    exportOptions.readSourceSnapshot = async session => {
+      if (session.dialect !== 'postgres') throw new Error('Export requires the PostgreSQL source snapshot.');
+      if (expected && (await session.readInstanceBinding())?.serverId !== expected)
+        throw new Error('PostgreSQL is bound to a different MediaManager instance.');
+      pendingLogins = await pendingJellyfinLogins(session);
+      if (stage) skipper = await stageSkipperData(session, stage);
+    };
     result = await exportSqlite(source, output, exportOptions);
     if (publication) {
       if (afterMainPublish) await afterMainPublish();
@@ -115,6 +116,7 @@ export async function exportJellyfinSqlite(argv: readonly string[], {
   return {
     ok: true,
     operation: 'postgres-to-sqlite',
+    ...pendingLogins && { pendingLogins },
     ...(expected && { serverId: expected }),
     schema,
     ...(skipper?.files.length ? {

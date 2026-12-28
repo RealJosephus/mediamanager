@@ -1,4 +1,4 @@
-import { pbkdf2, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, pbkdf2, randomBytes, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 
 const derive = promisify(pbkdf2);
@@ -78,10 +78,34 @@ function iterationsOf(hash: PasswordHash) {
   return iterations;
 }
 
+// A stopped Emby installation can provide a local verifier but never
+// the original password. Protect it with the current work factor until
+// the first successful login. The binary prefix cannot be encoded by a
+// UTF-8 password, including on a server that ignores the extra parameter.
+const legacyParameter = 'mmPrehash';
+const importedInput = (digest: Buffer) => Buffer.concat([Buffer.from([0xff]), digest]);
+export const importedPasswordPrefix = '$' + DEFAULT_HASH_METHOD + '$iterations=' + DEFAULT_ITERATIONS + ',' + legacyParameter + '=sha1$';
+export const pendingPasswordUpgrade = (value: unknown) =>
+  typeof value === 'string' && value.startsWith(importedPasswordPrefix);
+
+export async function protectImportedPassword(value: string) {
+  if (!/^(?:[a-f\d]{40}|(?:[a-f\d]{2}-){19}[a-f\d]{2})$/i.test(value)) return;
+  const digest = Buffer.from(value.replaceAll('-', ''), 'hex');
+  if (timingSafeEqual(digest, createHash('sha1').digest())) return;
+  const salt = randomBytes(16);
+  return serializePasswordHash({ id: DEFAULT_HASH_METHOD, salt,
+    parameters: new Map([['iterations', String(DEFAULT_ITERATIONS)], [legacyParameter, 'sha1']]),
+    hash: await derive(importedInput(digest), salt, DEFAULT_ITERATIONS, 64, 'sha512') });
+}
+
 export async function verifyPasswordHash(hash: PasswordHash, password: unknown) {
   if (![DEFAULT_HASH_METHOD,'PBKDF2'].includes(hash.id)) throw new TypeError(`Can't verify hash with id: ${hash.id}`);
   const iterations=iterationsOf(hash);
-  const actual=await derive(passwordText(password),hash.salt,iterations,hash.id==='PBKDF2'?32:64,hash.id==='PBKDF2'?'sha1':'sha512');
+  const text = passwordText(password), wrapped = hash.parameters.has(legacyParameter);
+  if (wrapped && (hash.id !== DEFAULT_HASH_METHOD || hash.parameters.size !== 2 ||
+    hash.parameters.get(legacyParameter) !== 'sha1' || iterations !== DEFAULT_ITERATIONS || hash.salt.length !== 16 || !text)) return false;
+  const input = wrapped ? importedInput(createHash('sha1').update(text).digest()) : text;
+  const actual=await derive(input,hash.salt,iterations,hash.id==='PBKDF2'?32:64,hash.id==='PBKDF2'?'sha1':'sha512');
   return hash.hash.length===actual.length && timingSafeEqual(hash.hash,actual);
 }
 
@@ -113,6 +137,7 @@ export async function authenticatePassword(username: string, password: unknown, 
   if (user.Password===null || user.Password===undefined) throw new Error('Invalid username or password');
   const hash=parsePasswordHash(user.Password);
   if (!await verifyPasswordHash(hash,password)) throw new Error('Invalid username or password');
-  if (hash.id!==DEFAULT_HASH_METHOD || iterationsOf(hash)!==DEFAULT_ITERATIONS) user.Password=await createPasswordHash(password);
+  if (hash.id!==DEFAULT_HASH_METHOD || iterationsOf(hash)!==DEFAULT_ITERATIONS || hash.parameters.has(legacyParameter))
+    user.Password=await createPasswordHash(password);
   return {Username:username};
 }
