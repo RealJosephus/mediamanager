@@ -138,10 +138,12 @@ async function assertSameRegularFile(filename: string, expected: BigIntStats, la
 /** Keep a clean, stopped local SQLite database reserved until all transfer
  * checks finish. Opening a hot rollback journal can recover the original, so
  * reject unfinished generations *before* opening SQLite. Never unlink sidecars. */
-export async function reserveStoppedSqlite(filename: string, { whileLocked }: { whileLocked?: () => unknown } = {}) {
+export async function reserveStoppedSqlite(filename: string,
+  { whileLocked, expected }: { whileLocked?: () => unknown; expected?: BigIntStats } = {}) {
   const source = await assertRegularInputFile(filename, 'Stopped SQLite database');
   const before = await lstat(source, { bigint: true });
-  if (before.nlink !== 1n || !before.size) throw new Error('Use an unlinked, nonempty local SQLite database.');
+  if (before.nlink !== 1n || !before.size) throw new Error('Use a nonempty local SQLite database with no hard links.');
+  if (expected && !sameGeneration(expected, before)) throw new Error('Stopped SQLite database changed before reservation.');
   for (const suffix of ['-journal', '-wal', '-shm']) {
     const sidecar = await lstat(source + suffix).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error;
@@ -168,7 +170,18 @@ export async function reserveStoppedSqlite(filename: string, { whileLocked }: { 
     await assertUnchanged();
     if (whileLocked) await whileLocked();
     await assertUnchanged();
-    return { filename: source, assertUnchanged, close };
+    // On POSIX, closing even an unrelated file descriptor for this inode
+    // releases the process's locks. All reads under the barrier use SQLite.
+    async function copyTo(destination: string) {
+      await assertUnchanged();
+      const empty = await open(destination, 'wx', 0o600);
+      await empty.close();
+      const reader = new DatabaseSync(source, { readOnly: true, allowExtension: false });
+      try { await backupSqlite(reader, destination); }
+      finally { reader.close(); }
+      await assertUnchanged();
+    }
+    return { filename: source, assertUnchanged, close, copyTo };
   } catch (error) {
     try { await close(); }
     catch (cleanup) { throw new AggregateError([error, cleanup], 'Unable to reserve and release the SQLite database.'); }

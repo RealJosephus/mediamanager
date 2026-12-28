@@ -94,21 +94,24 @@ export async function migrateInstance(argv: readonly string[], environment = pro
     const exclude = new Set(roots.filter(other => root && other !== root && inside(root, other))
       .map(other => path.relative(root!, other).split(path.sep).join('/')));
     if (name === 'data') {
-      for (const suffix of ['-wal', '-journal', '-shm', ...returning || compact ? [''] : []])
+      for (const suffix of ['', '-wal', '-journal', '-shm'])
         exclude.add('data/jellyfin.db' + suffix);
     }
     return { name, root, destination, exclude };
   });
+  // Hash before SQLite acquires its POSIX locks. Recheck the file generation
+  // through lstat from acquisition to close, without another ordinary open.
+  const sqliteDigest = database && await fileHash(sqlite);
   const generation = async () => {
     const records = [];
     for (const { name, root, exclude } of sections) {
       if (root) records.push([name, await inventory(root, { exclude })]);
     }
-    if (compact) records.push(['sqlite', await fileHash(sqlite)]);
+    if (sqliteDigest) records.push(['sqlite', sqliteDigest]);
     return hash(records);
   };
 
-  const reserved = !returning ? await reserveStoppedSqlite(sqlite) : undefined;
+  const reserved = !returning ? await reserveStoppedSqlite(sqlite, { expected: database }) : undefined;
   const result = await (async () => {
     try {
       const digest = await generation();
@@ -131,6 +134,7 @@ export async function migrateInstance(argv: readonly string[], environment = pro
       await check();
       const file = path.join(stage, 'data/data/jellyfin.db');
       if (!returning && reserved) {
+        if (!compact) await reserved.copyTo(file);
         const snapshot = compact ? async (_: string, { whileLocked }: { whileLocked(): Promise<void> }) => {
           await whileLocked();
           return { ...reserved, close: () => undefined };

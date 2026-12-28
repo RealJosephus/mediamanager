@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -161,6 +162,15 @@ test('native directory discovery and compact reservations reject unsafe source o
   await assert.rejects(plan(output, '--expect-server-id', randomUUID()), /identity changed/);
   const reserved = await reserveStoppedSqlite(db);
   try {
+    const snapshot = path.join(work, 'offline.db');
+    await reserved.copyTo(snapshot);
+    // A second connection in this process only exercises SQLite's local
+    // lock table. Another process must still see the OS lock after copying.
+    const result = execFileSync(process.execPath, ['-e',
+      "const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);" +
+      "try { db.exec('BEGIN IMMEDIATE'); } catch (e) { if (e.errcode !== 5) throw e; process.stdout.write('busy'); } finally { db.close(); }", db],
+    { encoding: 'utf8' });
+    assert.equal(result, 'busy');
     const writer = new DatabaseSync(db);
     try { assert.throws(() => writer.exec('BEGIN IMMEDIATE'), /locked|busy/i); }
     finally { writer.close(); }
