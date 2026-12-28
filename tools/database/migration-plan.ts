@@ -61,6 +61,11 @@ async function identity(filename: string) {
 }
 type Accounts = { id: string; name: string; administrator?: boolean; canKeepPassword?: true }[];
 
+function ownerChoices(accounts: Accounts) {
+  const active = accounts.filter(account => account.administrator);
+  return active.length ? active : accounts.filter(account => account.administrator === undefined);
+}
+
 // Never turn a remotely supplied network share into a login attempt.
 // The operator may explicitly approve such roots in a host-side paths file.
 function mappings(input: Input) {
@@ -165,6 +170,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
   const restoredServerId = inbound ? details?.restoredServerId : undefined;
   if (details) {
     manifest.embyAccounts = restoredServerId ? [] : details.embyAccounts ?? [];
+    if (inbound && manifest.embyAccounts.length && !ownerChoices(manifest.embyAccounts).length) reject('no-owner');
     manifest.managerAccounts = details.managerAccounts ?? [];
     if (manifest.managerAccounts.length > manifest.embyAccounts.length) reject('accounts');
   }
@@ -195,9 +201,8 @@ export function reviewAccounts(plan: Plan, input: Input, keepOwner: boolean) {
     (input.owner !== undefined || input.password !== undefined || input.repeat !== undefined || keepOwner || input.useEmbyLogin))
     reject('changed');
   if (direction === 'from-emby' && embyAccounts.length) {
-    const owner = embyAccounts.find(a => a.id === input.owner);
-    if (!owner || owner.administrator === false || !owner.administrator && embyAccounts.some(a => a.administrator)
-      || embyAccounts.some(a => a !== owner && equalsIgnoreCase(a.name, owner.name))) reject('owner');
+    const owner = ownerChoices(embyAccounts).find(a => a.id === input.owner);
+    if (!owner || embyAccounts.some(a => a !== owner && equalsIgnoreCase(a.name, owner.name))) reject('owner');
     if (keepOwner || input.useEmbyLogin === true) {
       if (!owner.administrator || input.password !== undefined || input.repeat !== undefined ||
         input.useEmbyLogin === true && (keepOwner || !owner.canKeepPassword)) reject('owner');
@@ -222,7 +227,8 @@ export function reviewAccounts(plan: Plan, input: Input, keepOwner: boolean) {
 
 export function describePlan({ command: _command, files: _files, ...publicPlan }: Plan) {
   const storage = publicPlan.storage;
-  return { ...publicPlan, storage: storage && { folders: storage.folders.map(({ directoryId: _private, ...folder }) => folder), ready: storage.ready,
+  return { ...publicPlan, ...plan.direction === 'from-emby' && { embyAccounts: ownerChoices(plan.embyAccounts) },
+    storage: storage && { folders: storage.folders.map(({ directoryId: _private, ...folder }) => folder), ready: storage.ready,
     unsupported: storage.unsupported } };
 }
 

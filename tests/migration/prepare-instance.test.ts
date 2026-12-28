@@ -259,8 +259,11 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
     const ordinary = (await control.request('session', review, { ...local, name })).body as { plan: { currentOwner?: string } };
     assert.equal(ordinary.plan.currentOwner, undefined);
   }
-  const viewed = (await control.request('session', review, local)).body as { id: string; plan: { currentOwner?: string } };
+  const viewed = (await control.request('session', review, local)).body as {
+    id: string; plan: { currentOwner?: string; embyAccounts: { name: string }[] };
+  };
   assert.equal(viewed.plan.currentOwner, exchangeId(2));
+  assert.deepEqual(viewed.plan.embyAccounts.map(a => a.name), ['Alice']);
   assert.ok(!JSON.stringify(viewed).includes(local.verifier));
   const approve = { action: 'execute', id: viewed.id, confirm: true, maintenance: true, keepOwner: true, owner: exchangeId(2) };
   for (const index of [1, 3, 4, 5]) {
