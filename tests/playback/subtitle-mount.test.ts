@@ -3,11 +3,55 @@ import { mkdir, readFile, unlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { SubtitleCache } from '../../src/playback/subtitle-cache.js';
+import { negotiateSource, subtitleProfile, type NegotiationStream } from '../../src/playback/profile.js';
 import { probeStreamRow } from '../../src/library/probe-service.js';
 import { idKey } from '../../src/library/records.js';
 import { createMetadataHttpFixture, metadataMovieId } from '../helpers/metadata-http-fixture.ts';
 
 export const requiredValidationServices = ['postgres'];
+
+const profile = (...formats: string[]) => ({ SubtitleProfiles: formats.map(Format => ({ Format, Method: 'External' })) });
+
+test('SAMI document delivery is scoped to real external files and explicitly supported formats', () => {
+  const source = { Container: 'mp4' };
+  const stream = { Type: 'Subtitle', Codec: 'sami', IsExternal: true, SupportsExternalStream: true, Index: 3 };
+  const formats = profile('vtt', 'sami', 'smi');
+  for (const Path of ['/movie.en.SMI', 'Z:\\Media\\caption.sami', 'https://storage.invalid/demo.SaMi?rev=2']) {
+    const sidecar = { ...stream, Path };
+    assert.deepEqual(subtitleProfile(source, sidecar, formats), { Method: 'External', Format: 'smi' });
+    assert.deepEqual(subtitleProfile(source, sidecar, profile('sami', 'vtt'), source.Container,
+      { CanExtractSubtitle: () => true }), { Method: 'External', Format: 'vtt' });
+    assert.equal(subtitleProfile(source, sidecar, profile('sami')).Method, 'Encode');
+  }
+  for (const invalid of [{ ...stream, IsExternal: false }, { ...stream, Path: '/other.mks' },
+    { ...stream, Path: '/caption.smi', Codec: 'subrip' }]) {
+    assert.equal(subtitleProfile(source, invalid, profile('smi')).Method, 'Encode');
+  }
+});
+
+test('SAMI profiles retain both language classes through the authenticated playback URL', async t => {
+  const { database, filename, request } = await createMetadataHttpFixture(t);
+  const id = idKey(metadataMovieId);
+  const body = '<SAMI><HEAD><STYLE>.ENCC {lang:en} .FRCC {lang:fr}</STYLE></HEAD><BODY>\r\n'
+    + '<SYNC Start=1000><P Class=ENCC>Opening<P Class=FRCC>Ouverture\r\n'
+    + '<SYNC Start=3000><P Class=ENCC>&nbsp;<P Class=FRCC>Encore\r\n</BODY></SAMI>';
+  for (const [index, extension] of ['smi', 'sami'].entries()) {
+    const Path = path.join(path.dirname(filename), 'movie.en.' + extension);
+    await writeFile(Path, body);
+    const stream = { Type: 'Subtitle', Index: index, Codec: 'sami', Language: 'eng', IsExternal: true,
+      IsTextSubtitleStream: true, SupportsExternalStream: true, Path };
+    await database.insert('MediaStreamInfos', probeStreamRow(metadataMovieId, stream));
+    const streams: NegotiationStream[] = [stream];
+    negotiateSource({ Id: id, Container: 'mpegts', MediaStreams: streams, MediaAttachments: [] },
+      { Id: id, MediaType: 'Video' }, profile('srt', 'sami', 'smi'));
+    const url = streams[0].DeliveryUrl;
+    assert.ok(url?.endsWith('/Subtitles/' + index + '/0/Stream.smi'));
+    const response = await request(url!);
+    assert.equal(response.status, 200);
+    assert.equal(response.bytes.toString(), body);
+    assert.equal((await request(url!, { token: null })).status, 401);
+  }
+});
 
 test('external SAMI subtitle text follows the selected Local volume', async t => {
   const { database, filename, programDataPath, request, runtime } = await createMetadataHttpFixture(t);

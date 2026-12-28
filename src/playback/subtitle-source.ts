@@ -59,6 +59,14 @@ export function subtitleExtensionHint(stream: SubtitleStream) {
   return ['.smi', '.sami', '.srt', '.subrip', '.ass', '.ssa', '.vtt', '.webvtt'].includes(extension) ? extension : undefined;
 }
 
+// FFmpeg reports the SAMI codec for both extensions. The document reader
+// uses "smi" and can preserve all the language classes in a single resource.
+export function isSamiSidecar(stream: SubtitleStream) {
+  if (!stream.IsExternal || !/^sa?mi$/iu.test(stream.Codec ?? '') || !stream.Path) return false;
+  const extension = subtitleExtensionHint(stream);
+  return extension === '.smi' || extension === '.sami';
+}
+
 export function isExternalSubtitleFallback(stream?: SubtitleStream | null) {
   const codec = stream?.Codec?.toLowerCase();
   if (stream?.Type !== 'Subtitle' || stream.IsExternal !== true || !codec || !textCodecs.has(codec)) return false;

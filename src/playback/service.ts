@@ -8,7 +8,7 @@ import { embyLyricEvents } from '../lyrics/emby-events.js';
 import type { ParsedLyrics } from '../lyrics/parser.js';
 import { stringifyNativeJson } from '../core/json.js';
 import { normalizeSubtitleBytes } from './subtitle-charset.js';
-import { isExternalSubtitleFallback, isPgsFormat, isVobSubFormat, subtitleInputFormat } from './subtitle-source.js';
+import { isExternalSubtitleFallback, isPgsFormat, isSamiSidecar, isVobSubFormat, subtitleInputFormat } from './subtitle-source.js';
 import { identityPathStyle } from '../storage/uri.js';
 import { HttpResult, httpError, notFound } from '../http/binding.js';
 import { vfsStreamResult, BinaryResult } from '../http/binary-result.js';
@@ -891,7 +891,8 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     }
     const stream = streams.find(entry => hasStreamType(entry, 'Subtitle') && entry.Index === index);
     if (!stream) throw httpError(404, 'Subtitle stream not found.');
-    const sourceFormat = subtitleInputFormat(stream);
+    const samiDocument = requestedFormat?.toLowerCase() === 'smi' && isSamiSidecar(stream);
+    const sourceFormat = samiDocument ? 'smi' : subtitleInputFormat(stream);
     const rawPgs = stream.IsExternal && isPgsFormat(stream.Codec) && isPgsFormat(sourceFormat) && isPgsFormat(requestedFormat);
     if (!requestedFormat || rawPgs) {
       if (!stream.Path) throw httpError(404, 'Subtitle stream file not found.');
@@ -903,7 +904,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
         : vfsStreamResult(this.#mediaStorage(), accessPath, { contentType, includeSourceDate: false });
     }
     const embedded = !stream.IsExternal || /\.mks$/i.test(stream.Path ?? '');
-    const textFallback = isExternalSubtitleFallback(stream);
+    const textFallback = !samiDocument && isExternalSubtitleFallback(stream);
     const extraction = this.extraction;
     if ((embedded || textFallback) && !extraction) throw httpError(503, 'Media extraction has not been configured.');
     const identityPath = embedded ? stream.Path || source.Path : stream.Path;

@@ -4,7 +4,7 @@ import { member } from '../http/binding.js';
 import { stringifyNativeJson, withNativeFloats } from '../core/json.js';
 import { videoColorRange } from '../library/media-streams.js';
 import { applySubtitleIndexDefaults, hasStreamType, mediaStreams, requireSourceValue } from '../media-execution/input.js';
-import { isExternalSubtitleFallback, isVobSubFormat, subtitleExtractionFormat, subtitleInputFormat } from './subtitle-source.js';
+import { isExternalSubtitleFallback, isSamiSidecar, isVobSubFormat, subtitleExtractionFormat, subtitleInputFormat } from './subtitle-source.js';
 import { supportsSubtitleTextConversion } from './subtitles.js';
 import type { PlaybackStream, RemuxPlaybackSource } from '../media-execution/streaming.js';
 import type { HlsOptions } from './hls.js';
@@ -383,6 +383,7 @@ export function subtitleProfile(source: NegotiationSource, stream: NegotiationSt
   // External bytes or a configured subtitle extractor must actually be available.
   const externalFile = stream.IsExternal && !/\.mks$/i.test(stream.Path ?? '');
   const textFallback = externalFile && isExternalSubtitleFallback(stream);
+  const sami = externalFile && textStream(stream) && isSamiSidecar(stream);
   const externalProfile = (allowConversion: boolean): SubtitleDelivery | undefined => {
     for (const entry of profiles) {
       const method = enumName(get(entry, 'Method', 'Encode'), subtitleMethods);
@@ -391,6 +392,12 @@ export function subtitleProfile(source: NegotiationSource, stream: NegotiationSt
       if (!stream.IsExternal && options.PlayMethod === 'Transcode' && options.EnableSubtitleExtraction === false
         && !/(?:pgs|dvdsub|vobsub)/iu.test(stream.Codec ?? '') && !/^sup$/iu.test(stream.Codec ?? '')) continue;
       if (method === 'External' && vobSubMksProfile(entry, stream)) return { Method: method, Format: get(entry, 'Format') };
+      // The codec name is not a writer format. Prefer the actual document
+      // when the client accepts it, including on hosts without an extractor.
+      if (sami && /^sa?mi$/iu.test(get(entry, 'Format') ?? '')) {
+        if (method === 'External' && equal(get(entry, 'Format'), 'smi')) return { Method: method, Format: 'smi' };
+        continue;
+      }
       if (vobSubMksDeliveryProfile(entry) || textStream(stream) !== isTextFormat(get(entry, 'Format'))
         || !(textFallback ? options.CanExtractSubtitle?.(stream) : externalFile || options.CanExtractSubtitle?.(stream, get(entry, 'Format')))) continue;
       if (exact(entry)) return { Method: method, Format: get(entry, 'Format') };
@@ -455,7 +462,8 @@ export function negotiateSource<Source extends NegotiationSource>(source: Source
     const best = Math.max(-1, ...scored.map(stream => stream.Score ?? -1));
     const top = scored.filter(stream => stream.Score === best);
     if (top.length > 1) subtitleIndex = top.find(stream => get(profile, 'SubtitleProfiles', []).some(entry => equal(enumName(get(entry, 'Method', 'Encode'), subtitleMethods), 'External')
-      && (vobSubMksProfile(entry, stream) || !vobSubMksDeliveryProfile(entry) && equal(get(entry, 'Format'), stream.Codec))))?.Index ?? subtitleIndex;
+      && (vobSubMksProfile(entry, stream) || !vobSubMksDeliveryProfile(entry)
+        && equal(get(entry, 'Format'), isSamiSidecar(stream) ? 'smi' : stream.Codec))))?.Index ?? subtitleIndex;
   }
   const subtitle = subtitles.find(stream => stream.Index === subtitleIndex);
   const maxBitrate = options.MaxStreamingBitrate ?? get(profile, 'MaxStreamingBitrate', 8000000);
