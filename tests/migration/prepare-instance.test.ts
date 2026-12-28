@@ -15,6 +15,8 @@ import { planActivation } from '../../tools/database/migration-switch.ts';
 import { toBlob } from '../../src/migration/emby/format.js';
 import { exists, fileHash } from '../../src/migration/emby/files.js';
 import { createInstanceSeed, writeInitialSettings } from '../../src/migration/instance-seed.js';
+import { receiveJellyfinDatabase } from '../../src/migration/jellyfin-stream.js';
+import { fileURLToPath } from 'node:url';
 import { reserveStoppedSqlite } from '../../tools/database/cli-common.ts';
 import { migrateInstance } from '../../tools/database/migrate-instance.ts';
 import { runEmby } from '../../tools/database/emby.ts';
@@ -379,7 +381,38 @@ test('a new production instance completes startup and keeps its identity and acc
     await copyFile(path.join(instance, file), path.join(copy, file));
   }
   const output = path.join(copy, 'data/data/jellyfin.db');
-  assert.equal((await exportJellyfinSqlite(['--output', output, ...pg(first)])).verified, true);
+  const reference = await exportJellyfinSqlite(['--output', path.join(work, 'reference.db'), ...pg(first)]);
+  assert.equal(reference.verified, true);
+  // Capture this small fixture to exercise corrupt, split and short pipes
+  // against the same committed snapshot, including the new administrator.
+  const cli = fileURLToPath(new URL('../../tools/database/stream-jellyfin.ts', import.meta.url));
+  const expected = ['--expect-server-id', prepared.serverId];
+  const pipe = execFileSync(process.execPath, [cli, 'send', ...pg(first), ...expected],
+    { maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.equal(pipe.includes('CREATE TABLE'), false);
+  const fragment = async function* (bytes: Buffer) {
+    for (let i = 0; i < bytes.length; i += 23) yield bytes.subarray(i, i + 23);
+  };
+  await assert.rejects(receiveJellyfinDatabase(fragment(pipe), output, randomUUID()), /identity/);
+  const damaged = Buffer.from(pipe);
+  damaged[damaged.length - 4] = damaged[damaged.length - 4] === 48 ? 49 : 48;
+  for (const broken of [pipe.subarray(0, -8), damaged, Buffer.concat([pipe, Buffer.from('null\n')])]) {
+    await assert.rejects(receiveJellyfinDatabase(fragment(broken), output, prepared.serverId), /database stream/);
+    assert.equal(await exists(output), false);
+  }
+  const protectedFile = path.join(work, 'protected.db');
+  await writeFile(protectedFile + '-wal', 'recover');
+  await assert.rejects(receiveJellyfinDatabase(fragment(pipe), protectedFile, prepared.serverId), /recovery/);
+  assert.equal(await readFile(protectedFile + '-wal', 'utf8'), 'recover');
+  assert.equal(await exists(protectedFile), false);
+  const received = JSON.parse(execFileSync(process.execPath, [cli, 'receive', '--output', output, ...expected],
+    { input: pipe, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }));
+  assert.equal(received.verified, true);
+  assert.equal(received.serverId, prepared.serverId);
+  assert.deepEqual(received.tables, reference.tables);
+  const accepted = await fileHash(output);
+  await assert.rejects(receiveJellyfinDatabase(fragment(pipe), output, prepared.serverId), /already exists/);
+  assert.equal(await fileHash(output), accepted);
   const imported = await prepareInstance(['--jellyfin', copy, '--paths', 'unchanged', ...pg(second)]);
   await release(second);
   assert.equal(imported.serverId, prepared.serverId);

@@ -22,6 +22,8 @@
     "test:startup": "node --test tests/core/main.test.ts",
     "db:import": "node tools/database/import-jellyfin.ts",
     "db:export": "node tools/database/export-jellyfin.ts",
+    "db:send": "node tools/database/stream-jellyfin.ts send",
+    "db:receive": "node tools/database/stream-jellyfin.ts receive",
     "emby:inspect": "node tools/database/emby.ts inspect",
     "emby:import": "node tools/database/emby.ts import",
     "emby:export": "node tools/database/emby.ts export",

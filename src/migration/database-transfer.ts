@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import type { BigIntStats, PathLike } from 'node:fs';
 import { link, lstat, open, realpath, stat, unlink } from 'node:fs/promises';
@@ -924,6 +924,53 @@ async function exportCurrentSqliteOwned(source: TransferDatabase, filename: stri
     try { return await verifyPublishedSqliteExport(source, filename, options, lease); }
     catch (error) { throw new Error('Migration target already exists and cannot be resumed', { cause: error }); }
   }
+  return publishSqlite(filename, staging, envelope, options, lease, async target => {
+    const transferred = await transferDatabase(source, target, transferOptionsForExport(options));
+    const pathProjection = await rewriteSqliteExportPaths(target, {
+      sourceContract, targetContract, instanceStatePaths: options.instanceStatePaths,
+      batchSize: options.batchSize, signal: options.signal
+    });
+    return { ...transferred, tables: await databaseDigest(target, {
+      batchSize: options.batchSize, signal: options.signal
+    }), pathProjection, portableMountContract: targetContract };
+  });
+}
+
+/** A receiver owns only the private staging file it created. Never adopt a
+ * prior transfer or touch an existing destination, including recovery files. */
+export async function buildReceivedSqlite(filename: string, input: NativeEnvelope,
+  receive: (target: Pick<SqliteDatabase, 'insertBatch'>) => Promise<TableDigest[]>) {
+  const envelope = assertPinnedJellyfinEnvelope(input);
+  if (!path.isAbsolute(filename)) throw new TypeError('An absolute SQLite destination is required.');
+  filename = path.resolve(filename);
+  const staging = path.join(path.dirname(filename), '.mediamanager-' + randomUUID() + '.db');
+  const lease = await acquireOperationLease(await prospectivePhysicalPath(filename), { label: 'SQLite export' });
+  return withCleanup(async () => {
+    await assertNewSqliteDestination(filename);
+    return publishSqlite(filename, staging, envelope, {}, lease, async target => {
+      target.database.exec('BEGIN IMMEDIATE; PRAGMA defer_foreign_keys = ON');
+      try {
+        const tables = await receive(target);
+        await writeEnvelope(target, envelope);
+        if (target.database.prepare('PRAGMA foreign_key_check').get()) throw new Error('Target foreign key violations');
+        target.database.exec('COMMIT');
+        return transferResult(tables, envelope);
+      } finally {
+        if (target.database.isTransaction) target.database.exec('ROLLBACK');
+      }
+    });
+  }, [() => lease.release()], 'SQLite receipt and lease release failed');
+}
+
+async function assertNewSqliteDestination(filename: string) {
+  for (const suffix of sqliteCompanionSuffixes) {
+    if (await optionalRegularFile(filename + suffix, 'Migration destination'))
+      throw new Error('Migration target already exists or has SQLite recovery files');
+  }
+}
+
+async function publishSqlite<T extends DatabaseTransferResult>(filename: string, staging: string, envelope: TransferEnvelope,
+  options: BatchOptions, lease: OperationLease, fill: (target: Awaited<ReturnType<typeof createSqliteTarget>>) => Promise<T>): Promise<T> {
   let target: Awaited<ReturnType<typeof createSqliteTarget>> | undefined;
   let published = false;
   let stagingCleanupAttempted = false;
@@ -932,14 +979,7 @@ async function exportCurrentSqliteOwned(source: TransferDatabase, filename: stri
     lease.assertHeld();
     target = await createSqliteTarget(staging, envelope);
     stagingIdentity = target.migrationFileIdentity;
-    const transferred = await transferDatabase(source, target, transferOptionsForExport(options));
-    const pathProjection = await rewriteSqliteExportPaths(target, {
-      sourceContract, targetContract, instanceStatePaths: options.instanceStatePaths,
-      batchSize: options.batchSize, signal: options.signal
-    });
-    const result = { ...transferred, tables: await databaseDigest(target, {
-      batchSize: options.batchSize, signal: options.signal
-    }), pathProjection, portableMountContract: targetContract };
+    const result = await fill(target);
     target.close();
     target = undefined;
     await assertNamedFileIdentity(staging, stagingIdentity, 'Completed migration staging file');
@@ -955,6 +995,7 @@ async function exportCurrentSqliteOwned(source: TransferDatabase, filename: stri
     lease.assertHeld();
     await assertNamedFileGeneration(staging, stagedRead.generation, 'Completed migration staging file');
     lease.assertHeld();
+    await assertNewSqliteDestination(filename);
     try { await link(staging, filename); }
     catch (error) {
       if (failureProperty(error, 'code') === 'EEXIST') throw new Error('Migration target already exists', { cause: error });
@@ -985,7 +1026,7 @@ async function exportCurrentSqliteOwned(source: TransferDatabase, filename: stri
         try { await removeOwnedFile(filename, stagingIdentity, 'Published migration target'); }
         catch (cleanupError) { cleanupErrors.push(cleanupError); }
       }
-      if (!stagingCleanupAttempted) {
+      if (stagingIdentity && !stagingCleanupAttempted) {
         try { await removePrivateSqliteStaging(staging, stagingIdentity); }
         catch (cleanupError) { cleanupErrors.push(cleanupError); }
       }
