@@ -62,6 +62,13 @@ test('UNC downloads resolve either separator on the same mount and suggest only 
     assert.equal(full.headers.get('access-control-allow-origin'), origin);
     const exposed = full.headers.get('access-control-expose-headers')?.split(', ');
     assert.deepEqual(exposed?.slice(0, 4), ['Content-Range', 'Accept-Ranges', 'Content-Length', 'ETag']);
+    for (const header of ['Date', 'Last-Modified', 'Content-Encoding', 'X-Stream-Stripped-Bytes', 'X-Stream-Raw-Bytes',
+      'X-Stream-Retained-Bytes', 'X-Stream-Stripped-Tracks', 'X-Stream-Window-Range', 'X-Stream-Keep-Tracks']) {
+      assert.ok(exposed?.includes(header), route + ' must expose ' + header);
+    }
+    assert.equal(new Set(exposed).size, exposed?.length);
+    assert.equal(full.headers.has('x-stream-window-range'), false);
+    assert.equal(full.headers.has('x-stream-keep-tracks'), false);
     assert.equal(full.headers.has('content-disposition'), route === 'Download');
     assert.equal((await full.arrayBuffer()).byteLength, 0);
     const etag = full.headers.get('etag');

@@ -225,8 +225,11 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
     return playback.attachment(guidValue(context.params.videoId, 'videoId'), context.params.mediaSourceId,
       integerValue(context.params.index, 'index'), { user });
   });
-  const fileResponseHeaders = ['Content-Range', 'Accept-Ranges', 'Content-Length', 'ETag'];
-  const streamHeaders = [...fileResponseHeaders, ...deliveryResponseHeaders];
+  // A cross-origin reader needs Date to assess a Last-Modified validator.
+  // Expose transformation markers even on routes that only serve originals.
+  const fileResponseHeaders = ['Content-Range', 'Accept-Ranges', 'Content-Length', 'ETag',
+    'Content-Encoding', 'Last-Modified', 'Date', ...deliveryResponseHeaders,
+    'X-Stream-Retained-Bytes', 'X-Stream-Stripped-Tracks'];
   const delivery = (context: Pick<RouteContext, 'query' | 'request'>) =>
     bindStreamDeliveryQuery(context.query, context.request.headers.range);
   for (const method of ['GET', 'HEAD']) {
@@ -235,9 +238,9 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
     add(method, ['/Videos/{itemId}/original', '/Videos/{itemId}/original.{container}'], async context =>
       playback.file(itemId(context), { user: await user(context), authenticated: context.auth.IsAuthenticated, playback: true,
         mediaSourceId: query(context, 'mediaSourceId'), streamOptions: { MediaType: 'Video', Container: context.params.container },
-        signal: context.signal, delivery: delivery(context) }), { corsExposeHeaders: streamHeaders, abortOnDisconnect: true });
+        signal: context.signal, delivery: delivery(context) }), { corsExposeHeaders: fileResponseHeaders, abortOnDisconnect: true });
     add(method, '/Items/{itemId}/File', context => playback.file(itemId(context), { user: context.auth.User,
-      signal: context.signal, delivery: delivery(context) }), { corsExposeHeaders: streamHeaders, abortOnDisconnect: true });
+      signal: context.signal, delivery: delivery(context) }), { corsExposeHeaders: fileResponseHeaders, abortOnDisconnect: true });
     add(method, '/Items/{itemId}/Download', context => playback.download(itemId(context), { user: context.auth.User,
       auth: context.auth, recordActivity: method === 'GET' }), { policy: 'Download', corsExposeHeaders: fileResponseHeaders });
   }
@@ -257,7 +260,7 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
     // playback credential to an anonymous request for the original file.
     }, { public: context => !context.hasToken && query(context, 'streamDelivery') === undefined
       && (kind === 'Audio' ? bindStreaming(context, kind).Static : booleanValue(query(context, 'static'), 'static', false)),
-    corsExposeHeaders: streamHeaders, abortOnDisconnect: true });
+    corsExposeHeaders: fileResponseHeaders, abortOnDisconnect: true });
   }
   const stopEncodings = async (context: RouteContext) => {
     const deviceId = query(context, 'deviceId'), playSessionId = query(context, 'playSessionId');
