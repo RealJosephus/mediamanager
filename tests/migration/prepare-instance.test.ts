@@ -209,7 +209,7 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   users.run(4, toBlob(exchangeId(4)), JSON.stringify({ Name: 'Inactive', Password: readerVerifier,
     Policy: { IsDisabled: true, IsAdministrator: true, EnableMediaPlayback: true, EnableAllDevices: true } }));
   users.run(5, toBlob(exchangeId(5)), JSON.stringify({ Name: 'Local', Password: createHash('sha1').update(readerPassword).digest('hex'),
-    Configuration: { EnableNextEpisodeAutoPlay: false, PlayDefaultAudioTrack: false, EnableLocalPassword: true },
+    Configuration: { EnableNextEpisodeAutoPlay: false, PlayDefaultAudioTrack: false, EnableLocalPassword: true, IntroSkipMode: 'FutureMode' },
     Policy: { IsDisabled: false, IsAdministrator: false, EnableAllDevices: true, EnableAllFolders: false } }));
   const source = await stoppedEmby(fixture), instance = path.join(fixture.directory, 'Imported');
   const reader = path.join(source, 'config/users', exchangeId(3).replaceAll('-', ''));
@@ -281,7 +281,9 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   assert.equal(imported.loginReviews, 1);
   assert.deepEqual(imported.loginAccountIds, [exchangeId(1)]);
   assert.equal(imported.issueCounts['requires-action'], 1);
-  assert.equal(imported.issues, 1);
+  assert.equal(imported.playbackNotes, 1);
+  assert.equal(imported.issueCounts['origin-only'], 1);
+  assert.equal(imported.issues, 2);
   const outstanding = async () => {
     const db = await PostgresDatabase.open({ connectionString: postgresTestConnectionString, schema,
       deferRuntimeSchemaInitialization: true });
@@ -297,7 +299,12 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
     storageConfigurationPath: null, postgresUrlEnvironment: 'MEDIAMANAGER_POSTGRES' }));
   const receipt = { ...imported, output: await realpath(instance), schema, verified: false, ready: true };
   assert.equal(await planActivation(selector, env, receipt, root), undefined);
-  assert.equal(await planActivation(selector, env, { ...receipt, issues: 2 }, root, exchangeId(2)), undefined);
+  assert.equal(await planActivation(selector, env, { ...receipt, issues: 3 }, root, exchangeId(2)), undefined);
+  assert.equal(await planActivation(selector, env, { ...receipt, playbackNotes: 0 }, root, exchangeId(2)), undefined);
+  assert.equal(await planActivation(selector, env, { ...receipt, ready: false }, root, exchangeId(2)), undefined);
+  assert.equal(await planActivation(selector, env, { ...receipt, playbackNotes: -1 }, root, exchangeId(2)), undefined);
+  const notesOnly = await planActivation(selector, env, { ...receipt, issues: 1, loginReviews: 0, loginAccountIds: [] }, root, exchangeId(2));
+  assert.equal(notesOnly?.summary.disabledAccounts, 0);
   assert.equal(await planActivation(selector, env, { ...receipt, conflicts: 1 }, root, exchangeId(2)), undefined);
   await assert.rejects(planActivation(selector, env, receipt, root, exchangeId(1)), /changed/);
   // The disabled source administrator must not stand in for the account

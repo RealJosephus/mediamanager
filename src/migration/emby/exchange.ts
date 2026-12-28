@@ -16,6 +16,7 @@ import { activeSystemRoots, alignIdentities, translatedKey, translatedRows } fro
 import type { IdentityMap } from './identity-map.js';
 import { writeJellyfin } from './write-jellyfin.js';
 import { administratorOptions, ambiguousPolicyDirectories, exportedSubtitlePolicy } from './account-policy.js';
+import { isPlaybackPreference } from './account-preferences.js';
 import { writeEmby } from './write-emby.js';
 import { openPublication } from './publication.js';
 import type { ExchangeDirection, PreparedPublication, PublicationInputHash } from './publication.js';
@@ -49,7 +50,7 @@ const emptyCounts = (): Record<ExchangeStatus, number> => ({
 });
 export type ExchangeResult = ExchangeStats & {
   output: string; issues: number; conflicts: number; report: string;
-  issueCounts: Record<ExchangeStatus, number>; loginReviews: number; loginAccountIds: string[];
+  issueCounts: Record<ExchangeStatus, number>; loginReviews: number; loginAccountIds: string[]; playbackNotes: number;
 };
 type ProviderIndex<Entry> = Map<string, Map<string, Entry>>;
 type InputAssets = CollectedAssets & { targetLibrary: string; libraryRoots: string[] };
@@ -270,7 +271,7 @@ function assertExchangeResult(value: unknown, output: string): asserts value is 
   const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
   if (!record(value) || value.output !== output || value.report !== path.join(output, stateDirectory, 'report.json')
     || !count(value.sourceRecords) || !count(value.targetRecords) || !count(value.changes)
-    || !count(value.issues) || !count(value.conflicts) || !count(value.loginReviews) || !record(value.issueCounts)
+    || !count(value.issues) || !count(value.conflicts) || !count(value.loginReviews) || !count(value.playbackNotes) || !record(value.issueCounts)
     || !Array.isArray(value.loginAccountIds) || value.loginAccountIds.length !== value.loginReviews
     || new Set(value.loginAccountIds).size !== value.loginReviews
     || !value.loginAccountIds.every(id => typeof id === 'string' && nativeGuid(id) === id)) {
@@ -279,7 +280,8 @@ function assertExchangeResult(value: unknown, output: string): asserts value is 
   const counts = value.issueCounts, statuses = Object.keys(emptyCounts());
   if (Object.keys(counts).length !== statuses.length || !statuses.every(key => count(counts[key]))
     || statuses.reduce((n, key) => n + Number(counts[key]), 0) !== value.issues
-    || counts.conflict !== value.conflicts || value.loginReviews > Number(counts['requires-action'])) {
+    || counts.conflict !== value.conflicts || value.loginReviews > Number(counts['requires-action'])
+    || value.playbackNotes > Number(counts['origin-only']) + Number(counts.inferred) + Number(counts.retained)) {
     throw new Error('Invalid prepared migration result');
   }
 }
@@ -364,10 +366,16 @@ export async function exchange({
     const issues = catalogList<ExchangeIssue>(store);
     const issueCounts = emptyCounts();
     const loginAccountIds: string[] = [];
+    let playbackNotes = 0;
     function addIssue(issue: ExchangeIssue) {
       issueCounts[issue.status]++;
       if (issue.status === 'requires-action' && issue.kind === 'user' && issue.field === 'login')
         loginAccountIds.push(nativeGuid(issue.id));
+      // Only known playback details are optional. An unmapped identity,
+      // missing file, or malformed policy must still block activation.
+      if (issue.status === 'origin-only' && issue.kind === 'user' && isPlaybackPreference(issue.field) ||
+        issue.kind === 'item' && ['origin-only', 'inferred', 'retained'].includes(issue.status) &&
+          (isMarkerField(issue.field) || ['Chapters3.MarkerType', 'Chapters3.MarkerMetadata'].includes(issue.field))) playbackNotes++;
       issues.push(issue);
     }
     for (const issue of preparationIssues ?? []) addIssue(issue);
@@ -680,7 +688,7 @@ export async function exchange({
     // Copying and hashing the origin precedes the PG commit. A rename failure
     // after that point leaves a complete, identifiable directory for recovery.
     const loginReviews = loginAccountIds.length;
-    const header = { direction, sourceId, targetId, retainedSourceColumns, ...stats, issueCounts, loginReviews };
+    const header = { direction, sourceId, targetId, retainedSourceColumns, ...stats, issueCounts, loginReviews, playbackNotes };
     function* reportJson() {
       yield JSON.stringify(header).slice(0, -1) + ',"issues":[';
       let buffer = '', separator = '';
@@ -700,6 +708,7 @@ export async function exchange({
       issueCounts,
       loginReviews,
       loginAccountIds,
+      playbackNotes,
       report: path.join(output, stateDirectory, 'report.json'),
     };
     const pending = await publication.ready(result, inputHash, createdAdminId);

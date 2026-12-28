@@ -285,6 +285,7 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
       const result = await runEmby(direction === 'from-emby' ? 'import' : 'export', command, variables, { adminVerifier });
       receipt = { output: result.output, report: result.report, issues: result.issues, conflicts: result.conflicts,
         issueCounts: result.issueCounts, loginReviews: result.loginReviews, loginAccountIds: result.loginAccountIds,
+        playbackNotes: result.playbackNotes,
         verified: !result.conflicts && !result.issues, schema: plan.schema };
     } finally {
       delete variables.MM_EXCHANGE_PASSWORD;

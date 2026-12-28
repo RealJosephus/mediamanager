@@ -11,7 +11,7 @@ import type { MigrationActivation } from '../../src/http/migration-routes.js';
 import { ReviewError } from './migration-plan.ts';
 
 type Destination = { output: string; storage?: string; verified: boolean; ready?: boolean; schema?: string;
-  issues?: number; loginReviews?: number; loginAccountIds?: readonly string[]; conflicts?: number };
+  issues?: number; loginReviews?: number; loginAccountIds?: readonly string[]; conflicts?: number; playbackNotes?: number };
 
 // Check the owner and pending accounts without treating other working
 // logins or accounts deliberately disabled at the source as failures.
@@ -48,11 +48,15 @@ async function privateFile(file: string) {
 /** Only an automatically managed installation may change its own selector.
  * All paths come from the completed job. No selector is accepted over HTTP. */
 export async function planActivation(selector: string, env: ProductionEnvironment, result: Destination, workspace: string, owner?: string) {
-  const disabledAccounts = owner && result.conflicts === 0 && result.issues === result.loginReviews &&
-    result.loginReviews && result.loginReviews > 0 ? result.loginReviews : 0;
+  const disabledAccounts = result.loginReviews ?? 0, playbackNotes = result.playbackNotes ?? 0;
+  const followUps = disabledAccounts + playbackNotes;
   const pending = result.loginAccountIds ?? [];
   if (pending.length !== disabledAccounts || new Set(pending).size !== pending.length) return;
-  if ((!result.verified || result.issues || result.conflicts) && !disabledAccounts || result.ready === false || !result.schema) return;
+  if (!result.schema || result.ready === false || result.conflicts) return;
+  if (followUps) {
+    if (!owner || result.ready !== true || result.conflicts !== 0 || result.issues !== followUps ||
+      !Number.isSafeInteger(playbackNotes) || playbackNotes < 0) return;
+  } else if (!result.verified || result.issues) return;
   const output = await directory(result.output);
   if (!inside(workspace, output) || output === workspace) return;
   const next = canonicalProductionTarget({ instancePath: output, postgresSchema: result.schema,

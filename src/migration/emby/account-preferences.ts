@@ -7,6 +7,9 @@ import type { ExchangeReport } from './exchange-contracts.js';
 const flags = ['PlayDefaultAudioTrack', 'DisplayMissingEpisodes', 'DisplayCollectionsView', 'HidePlayedInLatest',
   'RememberAudioSelections', 'RememberSubtitleSelections', 'EnableNextEpisodeAutoPlay'] as const;
 const views = ['OrderedViews', 'GroupedFolders', 'MyMediaExcludes', 'LatestItemsExcludes'] as const;
+const playbackPreferences = new Set<string>([...flags, ...views, 'SubtitleMode', 'ShowSubtitlesOnSkipBack',
+  'IntroSkipMode', 'ResumeRewindSeconds']);
+export const isPlaybackPreference = (field: string) => playbackPreferences.has(field);
 
 // Only copy playback and presentation preferences on first creation.
 // Passwords, authentication choices and policy grants have separate paths.
