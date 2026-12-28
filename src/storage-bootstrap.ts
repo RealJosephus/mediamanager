@@ -785,6 +785,8 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
         return deliveryStatus();
       }, { admit: true }),
       get portableMountContract() { return currentOwner().portableMountContract; },
+      libraryBrowseRoots: () => new Set(activeOwner().definition.prefixes
+        .filter(prefix => !prefix.purpose || prefix.purpose === 'library').map(prefix => prefix.identityRoot)),
        configuration:()=>clone(configuration),
        types:()=>[...admitted().keys()],
       status: () => configuration.instances.map(({ id, type }) => {

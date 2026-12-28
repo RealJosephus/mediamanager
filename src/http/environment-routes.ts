@@ -140,6 +140,7 @@ function bindValidatePath(value: unknown, source: string, context: RouteBindingC
 interface EnvironmentServices {
   fileSystem?: EnvironmentFileSystem;
   environmentFileSystem?: EnvironmentFileSystem;
+  libraryBrowseRoots?(): ReadonlySet<string>;
   localization?: Pick<Localization, 'context'>;
 }
 
@@ -197,9 +198,12 @@ export function registerEnvironmentRoutes(add: RouteRegistrar, services: Environ
   }, { policy, body: true, allowForm: 'emby', bodyParameter: 'validatePathDto', bodyType: validatePathModel.clrType,
     bindBody: bindValidatePath });
 
-  add('GET', '/Environment/Drives', async ({ signal }) => {
+  add('GET', '/Environment/Drives', async ({ signal, query }) => {
     const owner = storage();
-    const roots = new Set(browseRoots(owner).map(prefix => prefix.identityRoot));
+    // The setup picker can ask for media mounts only. Keep the general
+    // environment browser available for server configuration directories.
+    const allowed = queryValue(query, 'purpose') === 'library' ? services.libraryBrowseRoots?.() : undefined;
+    const roots = new Set(browseRoots(owner).map(prefix => prefix.identityRoot).filter(root => !allowed || allowed.has(root)));
     const entries = [];
     for (const root of roots) if ((await existingPath(owner, root, signal))?.isDirectory()) {
       entries.push({ Name: root, Path: root, Type: 'Directory' });

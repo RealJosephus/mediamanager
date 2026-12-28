@@ -66,6 +66,9 @@ test('a new production instance completes startup and keeps its identity and acc
       assert.equal(info.Id, prepared.serverId);
       assert.equal(info.StartupWizardCompleted, !setup);
       if (setup) {
+        const roots = await get('/Environment/Drives?purpose=library');
+        assert.equal(roots.status, 200);
+        assert.deepEqual(await roots.json(), [], 'Application storage is not a media collection');
         assert.equal((await get('/Startup/User')).status, 200);
         assert.equal((await post('/Startup/User', { Name: 'First Owner', Password: password })).status, 204);
         assert.equal((await post('/Startup/Complete')).status, 204);

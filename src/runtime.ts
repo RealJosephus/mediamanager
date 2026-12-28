@@ -972,6 +972,7 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
   rollback.push(stopStorageObserver);
   const baseServices = {
     storage, storageReadiness, fileSystem, previewMediaFiles: mediaFiles, environmentFileSystem: mediaFiles,
+    libraryBrowseRoots: storage.libraryBrowseRoots,
     get configuration() { return currentConfiguration(); },
     get networkConfiguration() { return getNetworkConfiguration(); }, getNetworkConfiguration, getSmartApiUrl, network, baseUrl, publicAddress,
     store, activities, users, devices, library, itemCreation, itemDeletion, unsafeItemDeletion, folderValidation, linkedChildReferences, playlists,
