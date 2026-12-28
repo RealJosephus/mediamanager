@@ -6,7 +6,7 @@ import type { RouteContext } from './route-contracts.js';
 import type { UserSnapshot } from '../users/user-contracts.js';
 import type { UserService } from '../users/user-service.js';
 
-type Request = RouteContext['request'];
+type Request = { headers: Pick<RouteContext['request']['headers'], 'accept' | 'if-match' | 'if-none-match'> };
 
 // Use the same projection on both sides of the write queue. Native DTOs
 // include Int64 values that cannot safely pass through JSON.stringify.
@@ -50,6 +50,18 @@ export function configurationCheck<T>(request: Request, scope: string, project: 
   return (current: T) => {
     if (!matches(expected, entityTag(request, scope, project(current)))) throw new HttpResult(412);
   };
+}
+
+/** Preconditions for a write to an existing resource. A matching
+ * If-None-Match on an unsafe method fails the write instead of returning 304. */
+export function checkResourceRevision(request: Request, scope: string, current: unknown, requireMatch: boolean) {
+  const required = request.headers['if-match'], excluded = request.headers['if-none-match'];
+  if (required === undefined && requireMatch) throw new HttpResult(428);
+  if (required === undefined && excluded === undefined) return;
+  const tag = entityTag(request, scope, current);
+  if (required !== undefined && !matches(required, tag) || excluded !== undefined && matches(excluded, tag, true)) {
+    throw new HttpResult(412);
+  }
 }
 
 export function accountRevisionCheck(context: Pick<RouteContext, 'auth' | 'request'>, users: Pick<UserService, 'getUserDto'>) {

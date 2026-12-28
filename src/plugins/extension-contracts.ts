@@ -37,12 +37,24 @@ export interface PluginRouteContext {
   readonly signal: AbortSignal;
 }
 
+export const pluginRouteMethods = Object.freeze(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] as const);
+
+export interface PluginRouteReply {
+  /** Return a JSON result with an explicit success or error status. */
+  json(status: number, body: unknown): unknown;
+  noContent(): unknown;
+  /** Read an authorized resource. The optional revision includes state omitted from the public projection. */
+  snapshot(resource: string, body: unknown, revision?: unknown): unknown;
+  /** Call inside the mutation lock, before changing an existing resource. */
+  checkRevision(resource: string, current: unknown, options?: { requireMatch?: boolean }): void;
+}
+
 export interface PluginRouteExtension {
-  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  method: typeof pluginRouteMethods[number];
   path: string;
   policy?: AuthorizationPolicy | readonly [AuthorizationPolicy, ...AuthorizationPolicy[]];
   body?: boolean;
-  handle(context: PluginRouteContext): unknown;
+  handle(context: PluginRouteContext, reply: PluginRouteReply): unknown;
 }
 
 export interface PluginIntroReference { ItemId?: string | null; Path?: string | null }

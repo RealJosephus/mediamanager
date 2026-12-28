@@ -50,7 +50,36 @@ Place `package.json` at the root of the ZIP and omit the `scripts` field. Includ
 
 Import `PluginActivationContext` and `PluginExtensionMap` from `@mediamanager/plugin-sdk/plugin-context`. The first argument to `register` selects the exact registration contract. For example, a separately declared route can use `satisfies PluginExtensionMap['route']`.
 
-HTTP routes accept GET, POST, PUT and DELETE. The server applies the declared authorization policies before calling the handler. With no policy specified, it requires the default authorization. Use `body: true` to receive a parsed JSON body. The handler gets a cancellation signal, path parameters, a detached query preserving repeated entries, the remote endpoint, client compatibility flags and an authorization summary. The server keeps request headers, access tokens, raw sockets and user records private.
+HTTP routes accept GET, HEAD, POST, PUT, PATCH and DELETE. Register HEAD explicitly to give it the same access checks as GET. The server applies the declared authorization policies before calling the handler. With no policy specified, it requires the default authorization. Use `body: true` to receive a parsed JSON body. The handler gets a cancellation signal, path parameters, a detached query preserving repeated entries, the remote endpoint, client compatibility flags and an authorization summary. The server keeps request headers, access tokens, raw sockets and user records private.
+
+The second argument to `handle` is a `PluginRouteReply`. Returning ordinary data sends JSON with status 200, even if the data contains fields named `status` and `body`. Return `reply.json(status, data)` for a 200, 201, 202, 4xx or 5xx result, or `reply.noContent()` for 204. The host owns response framing, CORS and serialization. Pass the request's `signal` to pending work. It aborts on client disconnect, plugin retirement or server shutdown.
+
+For conditional edits, give the resource a stable key shared by its read and write methods. After checking access, return `reply.snapshot(key, data, revision)` from GET and HEAD. The host scopes the ETag to the plugin, viewer, key and response profile. The revision defaults to the data. Include any unexposed state whose change would invalidate an edit. Inside the plugin's write transaction, call `reply.checkRevision(key, currentRevision, { requireMatch: true })` immediately before changing the data. Let the host propagate a missing required If-Match (428), malformed condition (400) or stale edit (412). Omit `requireMatch` to allow unconditional writes while still honoring supplied conditions.
+
+```ts
+const path = '/ReadingList/{id}';
+for (const method of ['GET', 'HEAD'] as const) {
+  await context.register('route', {
+    method, path,
+    async handle({ auth, params, signal }, reply) {
+      const list = await lists.forViewer(auth.UserId, params.id, signal);
+      return reply.snapshot(list.id, list.entries, list.revision);
+    },
+  });
+}
+await context.register('route', {
+  method: 'PATCH', path, body: true,
+  async handle({ auth, params, signal, body }, reply) {
+    return lists.editForViewer(auth.UserId, params.id, signal, list => {
+      reply.checkRevision(list.id, list.revision, { requireMatch: true });
+      list.update(body);
+      return reply.noContent();
+    });
+  },
+});
+```
+
+In this example the plugin owns `lists`, including authorization, validation, the transaction and the revision increment.
 
 An `intro` provider receives a detached media description and viewer identity, then returns an iterable of item IDs or paths. The host resolves these references. A `task` factory receives worker paths, localization text lookup, error reporting and admission controls. The library scanner stays inside the host.
 

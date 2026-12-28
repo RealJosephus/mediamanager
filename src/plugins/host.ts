@@ -34,7 +34,7 @@ import { hostedItemResolver, type HostedItemResolver } from './item-resolver.js'
 import { hostedAuthenticationProvider, hostedPasswordResetProvider,
   type HostedAuthenticationProvider, type HostedPasswordResetProvider } from './account-provider.js';
 import { copyIntroReferences, pluginIntroInput, pluginTaskInput } from './extension-inputs.js';
-import type { PluginExtensionMap } from './extension-contracts.js';
+import { pluginRouteMethods, type PluginExtensionMap } from './extension-contracts.js';
 import type { PluginMetadataContextProvider, PluginMetadataContribution, PluginImageRequest } from './metadata-context.js';
 import { FilePluginStateStore } from './plugin-state-store.js';
 import { lyricSignalPositions, validateLyricExtension, copyLyricProviderResult } from '../lyrics/contract.js';
@@ -1076,7 +1076,7 @@ export class PluginHost {
         const entry: RegisteredExtension={kind,value};
         if(isExtensionKind(entry,'metadata'))validateMetadataExtension(entry.value);
         if(kind==='task'&&typeof fields(value).create!=='function')throw new TypeError('A scheduled task requires create.');
-        if(kind==='route'&&(!['GET','POST','PUT','DELETE'].includes(String(fields(value).method))||
+        if(kind==='route'&&(!pluginRouteMethods.some(method=>method===fields(value).method)||
           typeof fields(value).path!=='string'||!String(fields(value).path).startsWith('/')||
           typeof fields(value).handle!=='function'||fields(value).body!==undefined&&typeof fields(value).body!=='boolean')){
           throw new TypeError('Invalid plugin HTTP route.');

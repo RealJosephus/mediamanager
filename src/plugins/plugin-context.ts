@@ -17,7 +17,7 @@ import type { PluginArchiveCapability } from './archives.js';
 import type { TunerConfigurationService } from './tuner-provider-types.js';
 import type { ChannelProvider } from './live-tv-contract.js';
 import type { PluginExtensionMap } from './extension-contracts.js';
-export type { PluginExtensionMap, PluginIntroProvider, PluginIntroReference, PluginRouteContext, PluginRouteExtension,
+export type { PluginExtensionMap, PluginIntroProvider, PluginIntroReference, PluginRouteContext, PluginRouteExtension, PluginRouteReply,
   PluginStorageExtension, PluginTaskExtension, PluginTaskOptions } from './extension-contracts.js';
 export type { PluginMetadataContext, PluginMetadataContribution, PluginMetadataContextProvider, PluginImageRequest } from './metadata-context.js';
 export type { PluginSimilarItem, PluginSimilarProvider, PluginSimilarQuery, PluginSimilarReference } from './similar-provider.js';

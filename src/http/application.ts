@@ -64,7 +64,8 @@ import type { NetworkHost } from '../network/host.js';
 import type { NetworkConfiguration, NetworkService } from '../network/network-service.js';
 import { isAuthorizationPolicy } from '../users/authentication-service.js';
 import { pluginRouteInput } from '../plugins/extension-inputs.js';
-import type { PluginRouteContext } from '../plugins/extension-contracts.js';
+import { pluginRouteMethods, type PluginRouteExtension } from '../plugins/extension-contracts.js';
+import { pluginRouteReply } from './plugin-route-reply.js';
 import type { ApplicationAuthentication, RouteAuthentication, RouteBodyBinder, RouteContext, RouteHandler, RouteOptions, RouteParameters,
   RoutePolicy, RoutePolicyContext, RoutePublicContext, RouteRegistrar } from './route-contracts.js';
 
@@ -114,7 +115,7 @@ type ApplicationRequestServices = DomainRouteServices & Parameters<typeof regist
 export interface RouteExtension {
   method: string;
   path: string;
-  handle(context: PluginRouteContext): unknown;
+  handle: PluginRouteExtension['handle'];
   policy?: RoutePolicy | null;
   body?: unknown;
 }
@@ -278,21 +279,27 @@ export async function createApplication(services?: ApplicationServices) {
   registerLibraryStructureRoutes(add, services);
   registerItemDeletionRoutes(add, services);
   registerMetadataEditorRoutes(add, services);
-  if (services.plugins) await services.plugins.bind('route', (extension, _id, admission) => {
+  if (services.plugins) await services.plugins.bind('route', (extension, id, admission) => {
     const declared = extension.policy ?? 'Default';
     const policy = Array.isArray(declared) ? Object.freeze([...declared]) : declared;
     if (!isAuthorizationPolicy(policy) && !(Array.isArray(policy) && policy.length && policy.every(isAuthorizationPolicy))) {
       throw new TypeError('Invalid plugin HTTP route authorization policy.');
     }
     const templateKey = (path: string) => path.replace(/\/$/u, '').toLowerCase().replace(/\{\w+\}/gu, '{}');
-    if (!['GET','POST','PUT','DELETE'].includes(extension.method) || typeof extension.path !== 'string'
+    if (!pluginRouteMethods.some(method => method === extension.method) || typeof extension.path !== 'string'
       || !extension.path.startsWith('/') || typeof extension.handle !== 'function'
       || routes.some(route => route.method === extension.method && templateKey(route.path) === templateKey(extension.path))) {
       throw new TypeError('Invalid or conflicting plugin HTTP route.');
     }
     const first = routes.length;
-    add(extension.method, extension.path.replace(/\/$/u, '') || '/', context => extension.handle(pluginRouteInput(context)), {
-      policy, body: extension.body === true, isAdmitted: admission?.isAdmitted,
+    add(extension.method, extension.path.replace(/\/$/u, '') || '/', async context => {
+      context.signal.throwIfAborted();
+      const result = await extension.handle(pluginRouteInput(context), pluginRouteReply(id, context));
+      context.signal.throwIfAborted();
+      if (admission?.isAdmitted() === false) return new HttpResult(503);
+      return result;
+    }, {
+      policy, body: extension.body === true, isAdmitted: admission?.isAdmitted, abortOnDisconnect: true,
     });
     const registered = routes.slice(first);
     return () => {

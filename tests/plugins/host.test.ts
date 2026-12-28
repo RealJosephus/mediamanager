@@ -1,7 +1,7 @@
 
 import { fixtureValue } from '../helpers/required-fixture.ts';
 import { testDouble } from '../helpers/test-double.ts';
-import type { RouteContext } from '../../src/http/route-contracts.js';
+import type { PluginRouteContext, PluginRouteReply } from '@mediamanager/plugin-sdk/plugin-context';
 
 import type { PluginStatus } from '../../src/plugins/host.js';
 
@@ -231,7 +231,7 @@ async function dependencyFixture(t: test.TestContext) {
   return {fixture,descriptor,directory,files};
 }
 
-const dependencyResult=(fixture: Awaited<ReturnType<typeof dependencyFixture>>['fixture'],id='fixture')=>fixture.host.entries('route').find((entry)=>entry.path==='/Fixture/Dependencies/'+id)!.handle(testDouble<RouteContext>({}));
+const dependencyResult=(fixture: Awaited<ReturnType<typeof dependencyFixture>>['fixture'],id='fixture')=>fixture.host.entries('route').find((entry)=>entry.path==='/Fixture/Dependencies/'+id)!.handle(testDouble<PluginRouteContext>({}), testDouble<PluginRouteReply>({}));
 
 test('plugins use the complete shared SDK and XML across update, rollback, release collection and restart',async t=>{
   const fixture=await pluginFixture(t,{options:{first:{StorageError},second:{StorageError}}});
@@ -361,7 +361,7 @@ test('third-party packages install, configure, stop, resume, update bytes, retai
   const replacement=await fixturePackage(fixture.root,{label:'replacement'});
   const updated=await fixture.host.update('fixture',replacement);assert.notEqual(updated.digest,initial.digest);
   assert.equal(updated.version,initial.version);assert.equal((updated.configuration as Record<string, unknown>).message,'configured');
-  assert.equal(((await fixture.host.entries('route')[0].handle(testDouble<RouteContext>({}))) as Record<string, unknown>).label,'replacement');
+  assert.equal(((await fixture.host.entries('route')[0].handle(testDouble<PluginRouteContext>({}), testDouble<PluginRouteReply>({}))) as Record<string, unknown>).label,'replacement');
   const data=path.join(fixture.host.directory,'data','fixture','events.txt');
   const cacheMarker=path.join(fixture.host.directory,'cache','fixture','cache-removal-marker');
   await fs.writeFile(cacheMarker,'discard this cached value');
@@ -561,7 +561,7 @@ test('a failed state commit restores the prior active release and survives resta
   try{
     await assert.rejects(fixture.host.update('fixture',source),cause=>['EPERM','EISDIR','EACCES','ENOTEMPTY'].includes((failureProperty(cause, 'code') as string)));
     assert.equal(fixture.host.get('fixture').status,'active');assert.equal(fixture.host.get('fixture').digest,before.digest);
-    assert.equal(((await fixture.host.entries('route')[0].handle(testDouble<RouteContext>({}))) as Record<string, unknown>).label,'initial');
+    assert.equal(((await fixture.host.entries('route')[0].handle(testDouble<PluginRouteContext>({}), testDouble<PluginRouteReply>({}))) as Record<string, unknown>).label,'initial');
     assert.equal((fixture.host.get('fixture').configuration as Record<string, unknown>).message,'retained');
   }finally{await fs.rmdir(state);await fs.rename(saved,state);}
   await fixture.reopen();assert.equal(fixture.host.get('fixture').digest,before.digest);
@@ -581,7 +581,7 @@ test('package cleanup failure preserves successful updates and startup and retri
   try{
     updated=await fixture.diagnostics.during(packageCleanupFailure(packages),()=>fixture.host.update('fixture',source));
     assert.equal((updated as Record<string, unknown>).status,'active');assert.notEqual((updated as Record<string, unknown>).digest,before.digest);
-    assert.equal(((await fixture.host.entries('route')[0].handle(testDouble<RouteContext>({}))) as Record<string, unknown>).label,'replacement');
+    assert.equal(((await fixture.host.entries('route')[0].handle(testDouble<PluginRouteContext>({}), testDouble<PluginRouteReply>({}))) as Record<string, unknown>).label,'replacement');
     const state=JSON.parse(await fs.readFile(path.join(fixture.host.directory,'state.json'), 'utf8'));
     assert.equal(state.plugins.fixture.package.digest,(updated as Record<string, unknown>).digest);
   }finally{await restore();}
@@ -624,7 +624,7 @@ test('journal cleanup failure preserves a committed update and restart without d
   try{
     updated=await fixture.diagnostics.during(journalCleanupFailure(journal),()=>fixture.host.update('fixture',source));delete options.afterActivate;
     assert.equal((updated as Record<string, unknown>).status,'active');assert.notEqual((updated as Record<string, unknown>).digest,before.digest);
-    assert.equal(((await fixture.host.entries('route')[0].handle(testDouble<RouteContext>({}))) as Record<string, unknown>).label,'replacement');
+    assert.equal(((await fixture.host.entries('route')[0].handle(testDouble<PluginRouteContext>({}), testDouble<PluginRouteReply>({}))) as Record<string, unknown>).label,'replacement');
     assert.equal(JSON.parse(await fs.readFile(path.join(fixture.host.directory,'state.json'), 'utf8')).plugins.fixture.package.digest,(updated as Record<string, unknown>).digest);
     await fixture.diagnostics.during(journalCleanupFailure(journal),()=>fixture.reopen());
     assert.equal(fixture.host.get('fixture').digest,(updated as Record<string, unknown>).digest);assert.equal(fixture.host.get('fixture').status,'active');
@@ -648,7 +648,7 @@ test('journal cleanup failure retains the original activation error and the reco
     await assert.rejects(fixture.diagnostics.during(journalCleanupFailure(journal),()=>fixture.host.update('fixture',source)),
       {message:'Controlled activation failure.'});
     assert.equal(fixture.host.get('fixture').status,'active');assert.equal(fixture.host.get('fixture').digest,before.digest);
-    assert.equal(((await fixture.host.entries('route')[0].handle(testDouble<RouteContext>({}))) as Record<string, unknown>).label,'initial');
+    assert.equal(((await fixture.host.entries('route')[0].handle(testDouble<PluginRouteContext>({}), testDouble<PluginRouteReply>({}))) as Record<string, unknown>).label,'initial');
   }finally{if(blocked){await fs.rmdir(journal);await fs.rename(held,journal);}}
   await fixture.reopen();assert.equal(fixture.host.get('fixture').digest,before.digest);
 });
@@ -784,7 +784,7 @@ test('a real interrupted update restores the last committed package after proces
     if(ready)break;await new Promise<void>(resolve=>setTimeout(resolve,20));}
   assert.equal(ready,true);const exited=once(child,'exit');child.kill();await exited;
   await fixture.reopen();assert.equal(fixture.host.get('fixture').status,'active');assert.equal(fixture.host.get('fixture').digest,before.digest);
-  assert.equal(((await fixture.host.entries('route')[0].handle(testDouble<RouteContext>({}))) as Record<string, unknown>).label,'initial');
+  assert.equal(((await fixture.host.entries('route')[0].handle(testDouble<PluginRouteContext>({}), testDouble<PluginRouteReply>({}))) as Record<string, unknown>).label,'initial');
   await assert.rejects(fs.stat(path.join(directory,'transaction.json')),{code:'ENOENT'});
 });
 

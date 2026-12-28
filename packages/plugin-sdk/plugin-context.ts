@@ -27,6 +27,7 @@ export type {
   PluginIntroReference,
   PluginRouteContext,
   PluginRouteExtension,
+  PluginRouteReply,
   PluginStorageExtension,
   PluginTaskExtension,
   PluginTaskOptions,
