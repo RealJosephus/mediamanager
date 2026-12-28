@@ -10,7 +10,7 @@ import { createTestMediaEncoder } from '../helpers/media-encoder.ts';
 import assert from 'node:assert/strict';
 import { defaultConfiguration } from '../../src/core/configuration-xml.js';
 import { createHash } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import http from 'node:http';
 import { once } from 'node:events';
 import { ExtractionService } from '../../src/playback/extraction.js';
@@ -117,6 +117,49 @@ test('VobSub ranges are reproducible across uncached remuxes and never share mut
   assert.deepEqual(Buffer.concat([head.bytes, tail.bytes]), first.bytes);
   head.bytes.fill(0);
   assert.equal(Buffer.from(first.bytes).readUInt32BE(), 0x1a45dfa3);
+});
+
+test('paired VobSub extraction retains the index clock and keys cached ranges on both private inputs', async t => {
+  const media = Buffer.from(reference.sources.find(entry => entry.name === 'vobsub.mks')!.media, 'base64');
+  const packets = execFileSync(validationExecutable('ffmpeg'), ['-nostdin', '-v', 'error', '-i', 'pipe:0', '-map', '0:s:0',
+    '-c:s', 'copy', '-packetsize', '2048', '-f', 'vob', 'pipe:1'], { input: media, windowsHide: true });
+  const index = (seconds: number) => Buffer.from('# VobSub index file, v7 (do not modify this line!)\r\n'
+    + 'size: 720x480\r\npalette: 000000,ffffff,c0c0c0,808080,404040,ff0000,00ff00,0000ff,ffff00,ff00ff,00ffff,800000,008000,000080,808000,800080\r\n'
+    + 'id: en, index: 0\r\ntimestamp: 00:00:0' + seconds + ':500, filepos: 000000000\r\n');
+  const fixture = await extractionFixture({ '/other.idx': index(2), '/other.sub': packets });
+  const args: string[][] = [];
+  const extraction = new ExtractionService({ vfs: fixture.vfs, subtitleCache: fixture.createSubtitleCache(),
+    mediaEncoder: await createTestMediaEncoder(t), getEncodingOptions: () => defaultConfiguration('encoding'),
+    onProcess: process => args.push(process.args) });
+  t.after(async () => { await extraction.close(); await fixture.close(); });
+  const stream = { Type: 'Subtitle', Codec: 'dvdsub', Index: 9, Path: 'Z:\\Extraction\\other.idx', IsExternal: true };
+  const source = { Id: '1'.repeat(32), MediaStreams: [{ Type: 'Video', Index: 0 }, stream] };
+  const read = (range?: string) => extraction.subtitle(source, stream, '/other.idx', { companionPath: '/other.sub', graphicalRead: { range } });
+  const check = async (ms: number) => {
+    const result = await read();
+    const actual = packetProjection(await probe(result.bytes) as Parameters<typeof packetProjection>[0]);
+    assert.equal(result.format, 'mks');
+    assert.deepEqual(actual.streams.map(track => track.codec_name), ['dvd_subtitle']);
+    assert.deepEqual(actual.packets.map(packet => [packet.pts, packet.data_hash]), [[ms,
+      reference.outputs.find(entry => entry.source === 'vobsub.mks')!.packetProjection!.packets[0].data_hash]]);
+    return result;
+  };
+  const original = await check(2500);
+  const partial = await read('bytes=10-29');
+  assert.deepEqual(partial.bytes, original.bytes.subarray(10, 30));
+  assert.equal(partial.representation?.tag, original.representation?.tag);
+  assert.equal(args.length, 1);
+  fixture.replace('/other.sub', Buffer.from(packets));
+  await check(2500);
+  assert.equal(args.length, 2);
+  fixture.replace('/other.idx', index(5));
+  assert.notEqual((await check(5500)).representation?.tag, original.representation?.tag);
+  assert.equal(args.length, 3);
+  assert.ok(args.every(command => command.includes('[private source]') && command.includes('copy') && command.includes('0:0')));
+  for (const path of ['/other.idx', '/other.sub']) {
+    const reads = fixture.requests.filter(request => request.method === 'GET' && request.path === path);
+    assert.ok(reads.length >= 3 && reads.every(request => request.ifMatch));
+  }
 });
 
 test('VobSub codec links and explicit MKS serve the extracted Matroska subtitle packets', async t => {

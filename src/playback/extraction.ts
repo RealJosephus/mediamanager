@@ -10,7 +10,7 @@ import { conditionalReadVersion } from '../storage/read-version.js';
 import { StorageError } from '../storage/errors.js';
 import { createNativeCharsetStreamDetector } from '../core/native-charset.js';
 import { failureProperty } from '../core/operation-failure.js';
-import { isExternalSubtitleFallback, subtitleExtensionHint, subtitleExtractionFormat } from './subtitle-source.js';
+import { isExternalSubtitleFallback, isVobSubIndex, readVobSubCompanion, subtitleExtensionHint, subtitleExtractionFormat } from './subtitle-source.js';
 import { copySubtitleBytes, type GraphicalRead, type GraphicalRepresentation } from './subtitle-ranges.js';
 import type { StorageAdapter, StorageReadHandle, StorageStat } from '../storage/contracts.js';
 import type { ProbeLease } from '../storage/probe-bridge.js';
@@ -42,6 +42,7 @@ interface ExtractionArguments {
   index: number;
   muxer?: string;
   subtitleCodec?: string;
+  vobSub?: boolean;
   encoding?: string;
   directory?: string;
   output?: string;
@@ -70,6 +71,7 @@ type ExtractionCache = Pick<SubtitleCache, 'available' | 'getOrCreate' | 'close'
 
 interface InputRevision {
   disc?: Awaited<ReturnType<typeof resolveDiscInput>>;
+  companion?: { path: string; version?: string | null; resolved: ResolvedStorageMount };
   version?: string | null;
   reliable: boolean;
 }
@@ -126,9 +128,10 @@ function deadline(milliseconds: number, expired: () => void) {
 }
 export { subtitleExtractionFormat, subtitleInputIndex };
 
-function privateInput(url: string | URL) {
+function privateInput(url: string | URL, vobSub = false) {
   const value = new URL(url);
-  if (value.protocol !== 'http:' || value.hostname !== '127.0.0.1' || !/^\/[a-f0-9]{64}(?:\.(?:smi|sami|srt|subrip|ass|ssa|vtt|webvtt))?$/.test(value.pathname)
+  const allowed = vobSub ? /^\/[a-f0-9]{64}\/subtitle\.idx$/u : /^\/[a-f0-9]{64}(?:\.(?:smi|sami|srt|subrip|ass|ssa|vtt|webvtt))?$/u;
+  if (value.protocol !== 'http:' || value.hostname !== '127.0.0.1' || !allowed.test(value.pathname)
     || value.username || value.password || value.search || value.hash) throw new TypeError('Extraction requires a private VFS bridge lease.');
   return value.href;
 }
@@ -137,9 +140,12 @@ function streamIndex(value: number) {
   return value;
 }
 
-export function buildExtractionArguments(url: string | URL, { kind, index, muxer, subtitleCodec = 'copy', encoding, directory, output }: ExtractionArguments) {
+export function buildExtractionArguments(url: string | URL, { kind, index, muxer, subtitleCodec = 'copy', vobSub, encoding, directory, output }: ExtractionArguments) {
   const concat = kind === 'subtitle' && typeof url === 'string' && url.startsWith('concat:');
-  const input = concat ? `concat:${url.slice(7).split('|').map(privateInput).join('|')}` : privateInput(url);
+  if (vobSub && (concat || kind !== 'subtitle' || muxer !== 'matroska' || subtitleCodec !== 'copy')) {
+    throw new TypeError('VobSub pairs require a single private, stream-copy Matroska input.');
+  }
+  const input = concat ? `concat:${url.slice(7).split('|').map(part => privateInput(part)).join('|')}` : privateInput(url, vobSub);
   index = streamIndex(index);
   const common = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', concat ? 'concat,http,tcp' : 'http,tcp'];
   if (kind === 'attachment') {
@@ -159,7 +165,7 @@ export function buildExtractionArguments(url: string | URL, { kind, index, muxer
   if (kind !== 'subtitle' || !muxer || (!copy && (subtitleCodec !== 'srt' || muxer !== 'srt'))) {
     throw new TypeError('Subtitle extraction requires a supported copy muxer or the SRT encoder.');
   }
-  return [...common, '-i', input, '-map', `0:${index}`, '-an', '-vn', '-dn', '-c:s', subtitleCodec,
+  return [...common, ...(vobSub ? ['-copyts', '-f', 'vobsub'] : []), '-i', input, '-map', `0:${index}`, '-an', '-vn', '-dn', '-c:s', subtitleCodec,
     ...(muxer === 'matroska' ? ['-fflags', '+bitexact'] : []), '-flush_packets', '1', '-f', muxer, 'pipe:1'];
 }
 
@@ -220,7 +226,7 @@ export class ExtractionService {
   }
 
   async subtitle(source: SubtitleExtractionSource, stream: ExtractableSubtitle, virtualPath: string,
-    { signal, graphicalRead }: { signal?: AbortSignal; graphicalRead?: GraphicalRead } = {}) {
+    { signal, graphicalRead, companionPath }: { signal?: AbortSignal; graphicalRead?: GraphicalRead; companionPath?: string } = {}) {
     if (!this.available) throw failure('unavailable', 'The ffmpeg extraction process is unavailable.');
     if (!this.supportsSubtitle(source, stream)) throw failure('not-supported', 'This subtitle requires an unsupported extraction or conversion branch.');
     const externalPath = stream.Path;
@@ -234,7 +240,13 @@ export class ExtractionService {
     if (!details) throw failure('not-supported', 'This subtitle requires an unsupported extraction or conversion branch.');
     const [format, muxer, subtitleCodec] = details;
     const discType = !stream.IsExternal && (source.VideoType === 'Dvd' || source.VideoType === 'BluRay') ? source.VideoType : undefined;
-    return this.#extract(source, stream, virtualPath, { kind: 'subtitle', format, muxer, subtitleCodec, discType, index: mediaInputIndex(source, stream), signal }, graphicalRead);
+    const vobSub = isVobSubIndex(stream);
+    if (vobSub && (!companionPath || !/\.idx$/iu.test(virtualPath) || !/\.sub$/iu.test(companionPath)
+      || virtualPath.slice(0, -3) !== companionPath.slice(0, -3))) {
+      throw failure('invalid-path', 'The VobSub index and data file must map to the same storage stem.');
+    }
+    return this.#extract(source, stream, virtualPath, { kind: 'subtitle', format, muxer, subtitleCodec, discType,
+      index: mediaInputIndex(source, stream), signal, vobSub, companionPath: vobSub ? companionPath : undefined }, graphicalRead);
   }
 
   async attachment(source: ExtractionSource, attachment: ExtractableAttachment, virtualPath: string, { signal }: { signal?: AbortSignal } = {}) {
@@ -246,8 +258,13 @@ export class ExtractionService {
     return this.#extract(source, attachment, virtualPath, { kind: 'attachment', index: attachment.Index, signal });
   }
 
+  #adapterId(adapter: StorageAdapter) {
+    if (!this.#adapters.has(adapter)) this.#adapters.set(adapter, ++this.#adapterSequence);
+    return this.#adapters.get(adapter);
+  }
+
   async #extract(source: ExtractionSource, stream: { Index?: number | null; Codec?: string | null }, virtualPath: string,
-    { signal, ...operation }: ExtractionOperation & { signal?: AbortSignal }, graphicalRead?: GraphicalRead) {
+    { signal, companionPath, ...operation }: ExtractionOperation & { signal?: AbortSignal; companionPath?: string }, graphicalRead?: GraphicalRead) {
     checkAbort(signal);
     if (this.#closed) throw failure('closed', 'Media extraction is closed.');
     const resolved = this.vfs.resolve(virtualPath);
@@ -255,9 +272,16 @@ export class ExtractionService {
     const before = disc ? undefined : await this.vfs.stat(virtualPath, { signal });
     if (before && before.kind !== 'file') throw failure('is-directory', 'Extraction requires a media file.');
     const version = disc ? disc.version : before?.version;
-    const reliable = version != null && (disc !== undefined || resolved.capabilities.reliableVersion === true);
-    if (!this.#adapters.has(resolved.adapter)) this.#adapters.set(resolved.adapter, ++this.#adapterSequence);
-    const key = reliable ? createHash('sha256').update(JSON.stringify([this.#adapters.get(resolved.adapter), resolved.path, virtualPath, version,
+    const companion = companionPath ? await readVobSubCompanion(this.vfs, companionPath, signal, async path => {
+      const mount = this.vfs.resolve(path);
+      const info = await this.vfs.stat(path, { signal });
+      if (info.kind !== 'file') throw failure('is-directory', 'VobSub data must be a regular file.');
+      return { path, version: info.version, resolved: mount };
+    }) : undefined;
+    const reliable = version != null && (disc !== undefined || resolved.capabilities.reliableVersion === true)
+      && (!companion || companion.version != null && companion.resolved.capabilities.reliableVersion === true);
+    const key = reliable ? createHash('sha256').update(JSON.stringify([this.#adapterId(resolved.adapter), resolved.path, virtualPath, version,
+      companion && [this.#adapterId(companion.resolved.adapter), companion.resolved.path, companion.path, companion.version],
       source.Id, source.Path, stream.Index, stream.Codec, operation])).digest('hex') : randomUUID();
     const cached = this.#cache.get(key);
     if (cached) {
@@ -266,7 +290,7 @@ export class ExtractionService {
       return { ...cached, ...copySubtitleBytes(cached.bytes, cached.format, graphicalRead) };
     }
     return this.#requestJob(key, async (ownerSignal, reportCleanupFailure) => {
-      const result = await this.#perform(virtualPath, resolved, { disc, version, reliable }, operation, ownerSignal, reportCleanupFailure);
+      const result = await this.#perform(virtualPath, resolved, { disc, companion, version, reliable }, operation, ownerSignal, reportCleanupFailure);
       if (reliable && !ownerSignal.aborted && !this.#closed && result.bytes.length <= this.maxCacheBytes) {
         while (this.#cacheSize + result.bytes.length > this.maxCacheBytes && this.#cache.size) {
           const oldest = this.#cache.entries().next();
@@ -360,11 +384,12 @@ export class ExtractionService {
     return { bytes, exists, remove, failed, execution, ...(failed ? { error } : {}) };
   }
 
-  async #perform(virtualPath: string, resolved: ResolvedStorageMount, { disc, version, reliable }: InputRevision,
+  async #perform(virtualPath: string, resolved: ResolvedStorageMount, { disc, companion, version, reliable }: InputRevision,
     operation: ExtractionOperation, signal: AbortSignal, reportCleanupFailure: ReportCleanupFailure): Promise<ExtractionResult> {
     // Native subtitle extraction reads the selected disc files as consecutive bytes.
     const lease = disc ? await leaseDiscInput(this.bridge, disc, this.mediaEncoder, { signal, expiresInMs: null, concatProtocol: true })
-      : await this.bridge.lease(virtualPath, { signal, version, expiresInMs: operation.kind === 'subtitle' ? null : this.timeoutMs + 1000 });
+      : await this.bridge.lease(virtualPath, { signal, version, vobSub: companion,
+        expiresInMs: operation.kind === 'subtitle' ? null : this.timeoutMs + 1000 });
     let extracted: ExtractionResult | undefined;
     const errors: unknown[] = [];
     try {
@@ -374,6 +399,12 @@ export class ExtractionService {
       const attachmentDumpComplete = operation.kind === 'attachment' && result.exitCode === 1 && /(?:At least one output file must be specified|No output files specified)/i.test(result.diagnostics);
       if (result.exitCode !== 0 && !attachmentDumpComplete || result.bytes.length === 0) throw failure('invalid-response', 'ffmpeg could not extract the selected stream.');
       if (disc) await disc.verify(signal);
+      if (companion) {
+        const info = await this.vfs.stat(companion.path, { signal });
+        const active = this.vfs.resolve(companion.path);
+        if (active.adapter !== companion.resolved.adapter || active.path !== companion.resolved.path
+          || companion.version != null && info.version !== companion.version) throw failure('version-changed', 'VobSub data changed during extraction.');
+      }
       const after = disc ? undefined : await this.vfs.stat(virtualPath, { signal });
       const current = this.vfs.resolve(virtualPath);
       if (current.adapter !== resolved.adapter || current.path !== resolved.path || after && version != null && after.version !== version) throw failure('version-changed', 'Media changed during extraction.');

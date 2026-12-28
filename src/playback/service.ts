@@ -8,7 +8,7 @@ import { embyLyricEvents } from '../lyrics/emby-events.js';
 import type { ParsedLyrics } from '../lyrics/parser.js';
 import { stringifyNativeJson } from '../core/json.js';
 import { normalizeSubtitleBytes } from './subtitle-charset.js';
-import { isExternalSubtitleFallback, isPgsFormat, isSamiSidecar, isVobSubFormat, subtitleInputFormat } from './subtitle-source.js';
+import { isExternalSubtitleFallback, isPgsFormat, isSamiSidecar, isVobSubFormat, isVobSubIndex, subtitleInputFormat } from './subtitle-source.js';
 import { identityPathStyle } from '../storage/uri.js';
 import { HttpResult, httpError, notFound } from '../http/binding.js';
 import { vfsStreamResult, BinaryResult } from '../http/binary-result.js';
@@ -903,12 +903,14 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
         ? remoteStaticStreamResult(this.#mediaStorage(), accessPath, { serverVersion: this.serverVersion, contentType, includeSourceDate: false })
         : vfsStreamResult(this.#mediaStorage(), accessPath, { contentType, includeSourceDate: false });
     }
-    const embedded = !stream.IsExternal || /\.mks$/i.test(stream.Path ?? '');
+    const paired = isVobSubIndex(stream) && (isVobSubFormat(requestedFormat) || requestedFormat.toLowerCase() === 'mks');
+    const embedded = !stream.IsExternal || /\.mks$/i.test(stream.Path ?? '') || paired;
     const textFallback = !samiDocument && isExternalSubtitleFallback(stream);
     const extraction = this.extraction;
     if ((embedded || textFallback) && !extraction) throw httpError(503, 'Media extraction has not been configured.');
     const identityPath = embedded ? stream.Path || source.Path : stream.Path;
     const accessPath = embedded && !stream.Path ? this.accessPath(source) : this.#sidecarPath(identityPath);
+    const companionPath = paired && stream.Path ? this.#sidecarPath(stream.Path.slice(0, -3) + 'sub') : undefined;
     const requested = requestedFormat.toLowerCase() === 'js' ? 'json' : requestedFormat.toLowerCase();
     return new BinaryResult((request, response) => this.#prepareSubtitle(async () => {
       const controller = new AbortController();
@@ -922,7 +924,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
         let bytes: Uint8Array, inputFormat = sourceFormat;
         if (extraction && (embedded || textFallback)) {
           const graphical = isPgsFormat(requested) || isVobSubFormat(requested) || requested === 'mks';
-          const extracted = await extraction.subtitle(source, stream, accessPath, { signal: this.#subtitleOwner.signal,
+          const extracted = await extraction.subtitle(source, stream, accessPath, { signal: this.#subtitleOwner.signal, companionPath,
             graphicalRead: graphical ? { range: request.headers.range, ifRange: request.headers['if-range'] } : undefined });
           if (graphical && extracted.representation) {
             checkAbort(readSignal);

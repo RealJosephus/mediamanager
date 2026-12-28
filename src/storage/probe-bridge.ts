@@ -28,6 +28,7 @@ interface ProbeLeaseLifetime {
 export interface ProbeLeaseOptions extends ProbeLeaseLifetime {
   version?: string | null;
   relatedPaths?: readonly string[];
+  vobSub?: { path: string; version?: string | null };
   extensionHint?: string;
   beforeRead?(signal: AbortSignal): unknown;
   snapshotDirectory?: string;
@@ -144,10 +145,16 @@ export class ProbeReadBridge {
   }
 
   async lease(path: string, {
-    signal, expiresInMs = 60000, version, relatedPaths = [], extensionHint = '', beforeRead, snapshotDirectory
+    signal, expiresInMs = 60000, version, relatedPaths = [], vobSub, extensionHint = '', beforeRead, snapshotDirectory
   }: ProbeLeaseOptions = {}): Promise<ProbeLease> {
     checkLifetime(signal, expiresInMs);
     path = normalizePath(path);
+    if (vobSub) {
+      const data = normalizePath(vobSub.path);
+      if (extensionHint || relatedPaths.length || !/\.idx$/iu.test(path) || !/\.sub$/iu.test(data)
+        || data.slice(0, -3) !== path.slice(0, -3)) throw new StorageError('invalid-path', 'A VobSub lease requires a matching index and data file.');
+      relatedPaths = [data];
+    }
     if (!['', '.smi', '.sami', '.srt', '.subrip', '.ass', '.ssa', '.vtt', '.webvtt'].includes(extensionHint)) {
       throw new TypeError('A probe filename hint must be a supported text subtitle extension.');
     }
@@ -156,7 +163,7 @@ export class ProbeReadBridge {
     this.#acquiring.set(controller, completion.promise);
     try {
       const acquisitionSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-      return await this.#openLease(path, { signal, acquisitionSignal, expiresInMs, version, relatedPaths, extensionHint, beforeRead, snapshotDirectory });
+      return await this.#openLease(path, { signal, acquisitionSignal, expiresInMs, version, relatedPaths, vobSub, extensionHint, beforeRead, snapshotDirectory });
     } finally {
       this.#acquiring.delete(controller);
       completion.resolve();
@@ -185,7 +192,7 @@ export class ProbeReadBridge {
   }
 
   async #openLease(path: string, {
-    signal, acquisitionSignal, expiresInMs, version, relatedPaths, extensionHint, beforeRead, snapshotDirectory
+    signal, acquisitionSignal, expiresInMs, version, relatedPaths, vobSub, extensionHint, beforeRead, snapshotDirectory
   }: OpenProbeLease): Promise<ProbeLease> {
     await this.start();
     this.#checkAcquisition(signal);
@@ -195,7 +202,9 @@ export class ProbeReadBridge {
     if (info.kind !== 'file') throw new StorageError('is-directory', 'A probe lease requires a file.');
     if (version != null && info.version !== version) throw new StorageError('version-changed', 'The leased object changed before it was opened.');
     const objects = new Map<string, LeaseFile>();
-    const filename = relatedPaths.length ? encodeURIComponent(baseName(path)) : '';
+    // Expose just the two fixed names to the demuxer. The nested companion
+    // request never needs the storage names or a second credential.
+    const filename = vobSub ? 'subtitle.idx' : relatedPaths.length ? encodeURIComponent(baseName(path)) : '';
     objects.set(filename, { path, resolvedMount, version: info.version, ifMatch: conditionalReadVersion(this.#vfs, path, info) });
     for (const related of relatedPaths) {
       const relatedPath = normalizePath(related);
@@ -204,7 +213,10 @@ export class ProbeReadBridge {
       const relatedInfo = await this.#vfs.stat(relatedPath, { signal: acquisitionSignal });
       this.#checkAcquisition(signal);
       if (relatedInfo.kind !== 'file') throw new StorageError('is-directory', 'Related probe objects must be files.');
-      objects.set(encodeURIComponent(baseName(relatedPath)), {
+      if (vobSub?.version != null && relatedInfo.version !== vobSub.version) {
+        throw new StorageError('version-changed', 'The VobSub data file changed before it was opened.');
+      }
+      objects.set(vobSub ? 'subtitle.sub' : encodeURIComponent(baseName(relatedPath)), {
         path: relatedPath, resolvedMount: relatedMount, version: relatedInfo.version, ifMatch: conditionalReadVersion(this.#vfs, relatedPath, relatedInfo),
       });
     }

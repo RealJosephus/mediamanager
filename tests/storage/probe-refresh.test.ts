@@ -136,6 +136,17 @@ test('external VobSub pairing is exact and bridge access stays within explicitly
   await adapter.write!('/pair.sUb',Buffer.alloc(2048));
   const probed=await probeRaw(bridge,'/media/pair.IdX',{executable:validationExecutable('ffprobe'),relatedPaths:['/media/pair.sUb']});
   assert.deepEqual((probed!.raw.streams as Array<Record<string, unknown>>).map((stream: Record<string, unknown>)=>[stream.codec_name,fixtureValue(stream.tags, "language")]),[['dvd_subtitle','en'],['dvd_subtitle','fr']]);
+  const data = '/media/pair.sUb';
+  const version = (await vfs.stat(data)).version;
+  const pair = await bridge.lease('/media/pair.IdX', { vobSub: { path: data, version } });
+  try {
+    assert.match(pair.url, /\/[a-f0-9]{64}\/subtitle\.idx$/u);
+    assert.match(await (await fetch(pair.url)).text(), /id: fr, index: 1/u);
+    assert.equal((await fetch(new URL('pair.sUb', pair.url))).status, 404);
+    assert.deepEqual(Buffer.from(await (await fetch(new URL('subtitle.sub', pair.url))).arrayBuffer()), Buffer.alloc(2048));
+  } finally { await pair.release(); }
+  await assert.rejects(bridge.lease('/media/pair.IdX', { vobSub: { path: '/media/movie.en.sub' } }), { code: 'invalid-path' });
+  await assert.rejects(bridge.lease('/media/pair.IdX', { vobSub: { path: data, version: 'obsolete' } }), { code: 'version-changed' });
   const burnSource = new SubtitleBurnSource({ vfs, identityMap: { resolve: ({ identityPath }) => identityPath! } });
   for (const file of ['/media/pair.IdX', '/media/pair.sUb']) {
     const staged = await stageSubtitleBurn(burnSource, {}, { Path: file, Codec: 'dvdsub', IsExternal: true }, undefined, t.signal);

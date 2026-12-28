@@ -4,7 +4,7 @@ import { member } from '../http/binding.js';
 import { stringifyNativeJson, withNativeFloats } from '../core/json.js';
 import { videoColorRange } from '../library/media-streams.js';
 import { applySubtitleIndexDefaults, hasStreamType, mediaStreams, requireSourceValue } from '../media-execution/input.js';
-import { isExternalSubtitleFallback, isSamiSidecar, isVobSubFormat, subtitleExtractionFormat, subtitleInputFormat } from './subtitle-source.js';
+import { isExternalSubtitleFallback, isSamiSidecar, isVobSubFormat, isVobSubIndex, subtitleExtractionFormat, subtitleInputFormat } from './subtitle-source.js';
 import { supportsSubtitleTextConversion } from './subtitles.js';
 import type { PlaybackStream, RemuxPlaybackSource } from '../media-execution/streaming.js';
 import type { HlsOptions } from './hls.js';
@@ -392,6 +392,13 @@ export function subtitleProfile(source: NegotiationSource, stream: NegotiationSt
       if (!stream.IsExternal && options.PlayMethod === 'Transcode' && options.EnableSubtitleExtraction === false
         && !/(?:pgs|dvdsub|vobsub)/iu.test(stream.Codec ?? '') && !/^sup$/iu.test(stream.Codec ?? '')) continue;
       if (method === 'External' && vobSubMksProfile(entry, stream)) return { Method: method, Format: get(entry, 'Format') };
+      // A file pair is not an MKS input. An unrestricted DVDSub profile
+      // can receive one losslessly remuxed language from the pair.
+      if (isVobSubIndex(stream)) {
+        if (method === 'External' && !get(entry, 'Container') && isVobSubFormat(get(entry, 'Format'))
+          && options.CanExtractSubtitle?.(stream, 'mks')) return { Method: method, Format: get(entry, 'Format') };
+        continue;
+      }
       // The codec name is not a writer format. Prefer the actual document
       // when the client accepts it, including on hosts without an extractor.
       if (sami && /^sa?mi$/iu.test(get(entry, 'Format') ?? '')) {

@@ -13,6 +13,11 @@ const copyMuxers = new Map([
 export const isVobSubFormat = (format?: string | null) => /dvdsub|vobsub/i.test(format ?? '');
 export const isPgsFormat = (format?: string | null) => /pgs|^sup$/i.test(format ?? '');
 
+export function isVobSubIndex(stream: SubtitleStream) {
+  return stream.IsExternal === true && isVobSubFormat(stream.Codec) && /\.idx$/iu.test(stream.Path ?? '')
+    && !/^https?:\/\//iu.test(stream.Path ?? '');
+}
+
 export function matchesVobSubCompanion(candidate: string, requested: string): boolean {
   return candidate.slice(0, -3) === requested.slice(0, -3)
     && candidate.slice(-3).toLowerCase() === requested.slice(-3).toLowerCase();

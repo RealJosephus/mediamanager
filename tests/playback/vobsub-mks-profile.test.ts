@@ -29,6 +29,19 @@ test('VobSub MKS profiles only select streams that can be delivered as MKS', () 
   }
 });
 
+test('an unrestricted external DVDSub profile requires a working pair extractor for file indexes', () => {
+  const stream = { Type: 'Subtitle', Index: 8, Codec: 'DVDSUB', IsExternal: true, Path: '/library/film.IdX' };
+  const source = { Container: 'mp4' };
+  const profile = { SubtitleProfiles: [...mksProfile('dvdsub').SubtitleProfiles, { Method: 'External', Format: 'dvdsub' }] };
+  for (const PlayMethod of ['DirectPlay', 'Transcode']) {
+    assert.deepEqual(subtitleProfile(source, stream, profile, source.Container, { PlayMethod,
+      CanExtractSubtitle: (input, format) => input === stream && format === 'mks' }), { Method: 'External', Format: 'dvdsub' });
+    assert.equal(subtitleProfile(source, stream, profile, source.Container, { PlayMethod, CanExtractSubtitle: () => false }).Method, 'Encode');
+    assert.equal(subtitleProfile(source, stream, mksProfile('dvdsub'), source.Container, { PlayMethod,
+      CanExtractSubtitle: () => true }).Method, 'Encode');
+  }
+});
+
 test('equal-score default selection prefers an MKS-deliverable VobSub stream over IDX', () => {
   const source = {
     Id: '11111111111111111111111111111111',
