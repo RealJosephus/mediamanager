@@ -113,10 +113,13 @@ export class StartupService<User extends StartupUser> {
     });
   }
 
-  getUser() {
+  getUser(preview = false) {
     return this.#run(async () => {
-      await this.users.initialize();
+      // Preserve the standard wizard's initialization on GET. A Client
+      // preview must leave the installation unclaimed until submission.
+      if (!preview) await this.users.initialize();
       const user = await this.users.getFirstUser();
+      if (!user && preview) return { Name: '', Password: null };
       if (!user) throw new Error('No user exists after initialization.');
       return { Name: user.Username, Password: null };
     });

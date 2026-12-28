@@ -106,6 +106,29 @@ test('postgres: real startup creates an administrator, configures and authentica
   assert.match(await fs.readFile(path.join(state.root, 'config/network.xml'), 'utf8'), /<FutureNetwork>keep<\/FutureNetwork>/u);
 });
 
+test('postgres: first import excludes concurrent setup and never seeds a user from a preview', enabled, async t => {
+  const state = await setup(t);
+  const { users, startup } = state.runtime!;
+  const preview = await state.request!('/Startup/User?preview=true');
+  assert.equal(preview.status, 200);
+  assert.equal(preview.body.Name, '');
+  assert.equal(await users.getFirstUser(), null);
+  const release = await startup.reserveImport();
+  assert.ok(release);
+  try {
+    assert.equal(await startup.reserveImport(), undefined);
+    await assert.rejects(startup.getUser(), { status: 503 });
+    await assert.rejects(startup.complete(), { status: 503 });
+    assert.equal(await users.getFirstUser(), null);
+  } finally { release(); }
+  // An admitted wizard write must be observed before importing.
+  const seeded = startup.getUser();
+  assert.equal(await startup.reserveImport(), undefined);
+  assert.ok((await seeded).Name);
+  assert.ok(await users.getFirstUser());
+  assert.equal(await startup.reserveImport(), undefined);
+});
+
 test('postgres: closing startup rejects new work and drains admitted snapshot, rename and password operations before PostgreSQL closes', enabled, async t => {
   const state = await setup(t); await state.request!('/Startup/User');
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), users = state.runtime!.users, save = users.saveUserSnapshot.bind(users);

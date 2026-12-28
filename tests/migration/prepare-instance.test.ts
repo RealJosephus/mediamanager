@@ -664,6 +664,9 @@ test('a new production instance completes startup and keeps its identity and acc
         assert.equal((await post(entry, { ...start, direction: 'to-jellyfin' })).status, 403);
         assert.equal((await post(entry, { ...start, startupServerId: randomUUID() })).status, 403);
         assert.equal((await post(entry + '?key=no', start)).status, 403);
+        const preview = await (await get('/Startup/User?preview=true')).json();
+        assert.equal(preview.Name, '');
+        assert.equal(preview.Password ?? null, null);
         const opened = await post(entry, start);
         assert.equal(opened.status, 200);
         assert.equal(opened.headers.get('cache-control'), 'no-store');

@@ -86,7 +86,8 @@ export function registerStartupRoutes(add: RouteRegistrar, { startup }: { startu
   add('POST', '/Startup/RemoteAccess', async ({ body }) => { await startup.updateRemoteAccess(body); return noContent(); },
     { policy, ...remoteAccessBody });
   add('POST', '/Startup/Complete', async () => { await startup.complete(); return noContent(); }, { policy });
-  add('GET', ['/Startup/User', '/Startup/FirstUser'], () => startup.getUser(), { policy });
+  add('GET', ['/Startup/User', '/Startup/FirstUser'], ({ query }) =>
+    query.get('preview') === 'true' ? startup.getUser(true) : startup.getUser(), { policy });
   add('POST', '/Startup/User', async ({ body }) => {
     const result = await startup.updateUser(body);
     if (result === 'missing') return notFound();
