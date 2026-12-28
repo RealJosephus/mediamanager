@@ -50,6 +50,15 @@ test('SAMI profiles retain both language classes through the authenticated playb
     assert.equal(response.status, 200);
     assert.equal(response.bytes.toString(), body);
     assert.equal((await request(url!, { token: null })).status, 401);
+    const declared = body.replace('<HEAD>', '<HEAD><META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=windows-1252">')
+      .replace('Ouverture', 'D\u00e9but');
+    for (const encoded of [Buffer.from(declared, 'latin1'), Buffer.from('\uFEFF' + declared, 'utf16le')]) {
+      await writeFile(Path, encoded);
+      const normalized = await request(url!);
+      assert.equal(normalized.status, 200);
+      assert.equal(normalized.bytes.toString(), declared.replace('windows-1252', 'utf-8'));
+      assert.deepEqual(await readFile(Path), encoded);
+    }
   }
 });
 

@@ -7,7 +7,7 @@ import { decodeSubtitle, convertSubtitle } from './subtitles.js';
 import { embyLyricEvents } from '../lyrics/emby-events.js';
 import type { ParsedLyrics } from '../lyrics/parser.js';
 import { stringifyNativeJson } from '../core/json.js';
-import { normalizeSubtitleBytes } from './subtitle-charset.js';
+import { normalizeSamiDocument, normalizeSubtitleBytes } from './subtitle-charset.js';
 import { isExternalSubtitleFallback, isPgsFormat, isSamiSidecar, isVobSubFormat, isVobSubIndex, subtitleInputFormat } from './subtitle-source.js';
 import { identityPathStyle } from '../storage/uri.js';
 import { HttpResult, httpError, notFound } from '../http/binding.js';
@@ -959,7 +959,8 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
         const passthrough = inputFormat === 'mks' && isVobSubFormat(requested)
           || isPgsFormat(inputFormat) && isPgsFormat(requested);
         const format = passthrough ? inputFormat ?? requested : requested;
-        if (stream.IsTextSubtitleStream) bytes = normalizeSubtitleBytes(bytes);
+        if (samiDocument) bytes = normalizeSamiDocument(bytes);
+        else if (stream.IsTextSubtitleStream) bytes = normalizeSubtitleBytes(bytes);
         const text = stream.IsTextSubtitleStream ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes) : null;
         if (textFallback && !['srt', 'subrip', 'vtt', 'webvtt', 'json', 'ass', 'ssa', 'ttml'].includes(format)) throw httpError(400, `Unsupported format: ${format}`);
         if (inputFormat !== format && !(inputFormat === 'ssa' && format === 'ass')) {
