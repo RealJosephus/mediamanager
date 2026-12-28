@@ -13,15 +13,26 @@ const physical = (value: string) => {
     throw new Error('Choose a local absolute directory below a filesystem root.');
   return path.resolve(value);
 };
-async function unique(candidates: string[], member: string, label: string) {
+async function matchingDirectories(candidates: string[], member: string) {
   const found: string[] = [];
   for (const candidate of candidates) {
     if (!await exists(path.join(candidate, member))) continue;
     const value = await directory(candidate);
     if (!found.some(other => !path.relative(other, value))) found.push(value);
   }
+  return found;
+}
+async function unique(candidates: string[], member: string, label: string) {
+  const found = await matchingDirectories(candidates, member);
   if (found.length !== 1) throw new Error('Choose one ' + label + ' directory explicitly. Found ' + found.length + ' matching locations.');
   return found[0];
+}
+
+function userDirectories(env: NodeJS.ProcessEnv) {
+  const folder = (value: string | undefined, fallback: string) =>
+    path.join(value && path.isAbsolute(value) ? value : path.join(homedir(), fallback), 'jellyfin');
+  return { data: folder(env.XDG_DATA_HOME, '.local/share'), config: folder(env.XDG_CONFIG_HOME, '.config'),
+    cache: folder(env.XDG_CACHE_HOME, '.cache') };
 }
 
 export async function installationPaths(environment: NodeJS.ProcessEnv) {
@@ -29,9 +40,14 @@ export async function installationPaths(environment: NodeJS.ProcessEnv) {
   const options = base ? [base] : process.platform === 'win32'
     ? [environment.ProgramData && path.join(environment.ProgramData, 'Jellyfin', 'Server'),
       environment.LOCALAPPDATA && path.join(environment.LOCALAPPDATA, 'Jellyfin')]
-    : ['/var/lib/jellyfin', '/config', path.join(homedir(), '.local/share/jellyfin'),
+    : ['/var/lib/jellyfin', '/config', userDirectories(environment).data,
       ...(process.platform === 'darwin' ? [path.join(homedir(), 'Library/Application Support/jellyfin')] : [])];
   return options.filter((option): option is string => !!option).map(physical);
+}
+
+export async function jellyfinInstallations(env: NodeJS.ProcessEnv) {
+  const roots = await installationPaths(env);
+  return matchingDirectories(roots.flatMap(root => [root, path.join(root, 'data')]), db);
 }
 
 export class MetadataConflict extends Error {}
@@ -55,10 +71,17 @@ export async function jellyfinLayout(source: string, returning: boolean, args: R
   const canonical = path.basename(data).toLowerCase() === 'data' && await exists(path.join(path.dirname(data), 'config/system.xml'));
   const parent = returning || canonical ? path.dirname(data) : data;
   const system = data === '/var/lib/jellyfin';
-  const explicitConfig = args['--config'] || (auto && environment.JELLYFIN_CONFIG_DIR);
+  const user = userDirectories(environment);
+  const personal = !returning && !system && !['win32', 'darwin'].includes(process.platform) &&
+    (!path.relative(user.data, data) || !!environment.JELLYFIN_DATA_DIR && !path.relative(environment.JELLYFIN_DATA_DIR, data));
+  const fromEnvironment = auto || !returning && !!environment.JELLYFIN_DATA_DIR &&
+    [data, parent].some(root => !path.relative(environment.JELLYFIN_DATA_DIR!, root));
+  const explicitConfig = args['--config'] || (fromEnvironment && environment.JELLYFIN_CONFIG_DIR);
+  const fallbackConfig = personal && !(await exists(path.join(data, 'config'))) &&
+    !(await exists(path.join(parent, 'config/system.xml'))) ? [user.config] : [];
   const config = await unique(explicitConfig ? [physical(explicitConfig)] : returning ? [path.join(parent, 'config')]
     : [path.join(parent, 'config'), path.join(data, 'config'), ...(system ? ['/etc/jellyfin'] : []),
-      ...(path.basename(data) === 'data' ? [path.dirname(data)] : [])], 'system.xml', 'configuration');
+      ...(path.basename(data) === 'data' ? [path.dirname(data)] : []), ...fallbackConfig], 'system.xml', 'configuration');
   const sqlite = path.join(data, db);
   await directory(path.dirname(sqlite));
   for (const file of [path.join(config, 'system.xml'), path.join(config, 'network.xml'), path.join(data, 'data/device.txt'),
@@ -79,9 +102,9 @@ export async function jellyfinLayout(source: string, returning: boolean, args: R
     explicit ? directory(physical(explicit)) : await exists(fallback) ? directory(fallback) : undefined;
   const initialMetadata = configured('MetadataPath'), initialCache = configured('CachePath');
   const metadata = await existing(args['--metadata-root'] ?? initialMetadata, path.join(data, 'metadata'));
-  const cache = await existing(args['--cache'] || initialCache || (auto ? environment.JELLYFIN_CACHE_DIR : undefined),
-    system ? '/var/cache/jellyfin' : path.join(parent, 'cache'));
-  const log = await existing(args['--log'] || (auto ? environment.JELLYFIN_LOG_DIR : undefined),
+  const cache = await existing(args['--cache'] || initialCache || (fromEnvironment ? environment.JELLYFIN_CACHE_DIR : undefined),
+    system ? '/var/cache/jellyfin' : personal && !canonical ? user.cache : path.join(parent, 'cache'));
+  const log = await existing(args['--log'] || (fromEnvironment ? environment.JELLYFIN_LOG_DIR : undefined),
     system ? '/var/log/jellyfin' : path.join(parent, 'log'));
   const paths = { data, config, cache, log, metadata };
   const roots = Object.values(paths).filter((value): value is string => !!value);

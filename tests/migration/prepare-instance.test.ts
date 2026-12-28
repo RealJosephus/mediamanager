@@ -100,13 +100,20 @@ test('migration review is bound to the operator and refuses replay, disconnectio
   const request = async (input: Record<string, unknown>, owner = 'operator') =>
     (await migration.request(owner, input)).body as { id: string; plan: { source: string; command?: string; output: string;
       storage: { folders: { root: string; status: string; returnAction: string }[]; ready: boolean } };
-      state?: string; problem?: string };
+      installations?: string[]; state?: string; problem?: string };
   const status = { action: 'status' };
   const ready = await request(status);
   assert.equal(ready.state, 'idle');
+  assert.equal(ready.installations, undefined);
+  assert.deepEqual((await request({ ...status, direction: 'from-jellyfin' })).installations, [root]);
   assert.ok(!JSON.stringify(ready).includes(environment.MEDIAMANAGER_POSTGRES));
   const review = { action: 'review', direction: 'from-jellyfin', schema: 'setup', name: 'reviewed', compact: true };
   assert.equal((await request(review)).problem, 'stopped');
+  assert.equal((await request({ ...review, stopped: true, installation: workspace })).problem, 'source');
+  assert.equal((await request({ ...review, stopped: true, installation: root, source: 'native' })).problem, 'source');
+  const selected = await request({ ...review, stopped: true, installation: root });
+  assert.equal(selected.plan.source, path.join(root, 'data'));
+  await request({ action: 'cancel', id: selected.id });
   const automatic = await request({ action: 'review', direction: 'from-jellyfin', name: 'automatic', stopped: true });
   assert.ok('schema' in automatic.plan && typeof automatic.plan.schema === 'string');
   assert.match(automatic.plan.schema, /^media_[a-f0-9]{32}$/);
@@ -346,6 +353,33 @@ test('preparation rejects ambiguous plans before creating a directory or opening
   await assert.rejects(run('--jellyfin', root, '--paths', 'unchanged', '--mount-contract', 'source.json'), /paths unchanged/);
   await assert.rejects(run('--new', root), { code: 'EEXIST' });
   await mkdir(instance);
+});
+
+test('standard Linux user installations keep their separate XDG data, settings and cache directories', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const work = await realpath(await mkdtemp(path.join(tmpdir(), 'mm-xdg-')));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const env = { XDG_DATA_HOME: path.join(work, 'files'), XDG_CONFIG_HOME: path.join(work, 'settings'),
+    XDG_CACHE_HOME: path.join(work, 'cache') };
+  const data = path.join(env.XDG_DATA_HOME, 'jellyfin'), config = path.join(env.XDG_CONFIG_HOME, 'jellyfin');
+  const cache = path.join(env.XDG_CACHE_HOME, 'jellyfin');
+  await createInstanceSeed(work, randomUUID().replaceAll('-', ''));
+  await writeInitialSettings(work, 8096, false);
+  await mkdir(env.XDG_DATA_HOME);
+  await mkdir(env.XDG_CONFIG_HOME);
+  await mkdir(cache);
+  await rename(path.join(work, 'data'), data);
+  await rename(path.join(work, 'config'), config);
+  const selection = createMigrationService({ ...env, MEDIAMANAGER_INSTANCE: path.join(work, 'current'),
+    MEDIAMANAGER_POSTGRES: 'postgresql://unused.invalid/unused', MEDIAMANAGER_POSTGRES_SCHEMA: 'prior' });
+  const direction = 'from-jellyfin';
+  const status = (await selection.request('admin', { action: 'status', direction })).body as { installations: string[] };
+  assert.ok(status.installations.includes(data));
+  const result = await selection.request('admin', { action: 'review', direction, installation: data, name: 'new', stopped: true });
+  const { paths } = (result.body as { plan: { paths: { data: string; config: string; cache: string } } }).plan;
+  assert.deepEqual([paths.data, paths.config, paths.cache], [data, config, cache]);
+  assert.equal(await exists(path.join(work, 'new')), false);
 });
 
 test('native directory discovery and compact reservations reject unsafe source or output generations', async t => {

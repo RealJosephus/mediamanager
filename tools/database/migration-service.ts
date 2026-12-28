@@ -9,7 +9,7 @@ import { ReceiverError, receiverName } from './ssh-receiver.ts';
 import { SchemaCompatibilityError } from '../../src/database/sqlite-schema.js';
 import type { ProductionEnvironment } from '../../src/production-target.js';
 import { directory, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
-import { describePlan, executeMigration, planMigration, ReviewError, reviewAccounts, reviewFolders } from './migration-plan.ts';
+import { describePlan, executeMigration, installationChoices, planMigration, ReviewError, reviewAccounts, reviewFolders } from './migration-plan.ts';
 import type { Input, Job } from './migration-plan.ts';
 
 type Plan = Awaited<ReturnType<typeof planMigration>>;
@@ -80,8 +80,9 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           activation: task.activation?.summary, ...task.result } } : problem('active');
         try {
           const template = input.direction === 'to-emby' && !!args['--template'] && !await readEmbyImportManifest(instance);
+          const installations = await installationChoices(args, input.direction, env).catch(() => []);
           return { body: { state: 'idle', schema, workspace: args['--workspace'], instance, receiver: args['--ssh-receiver'],
-            ...template && { template: true } } };
+            ...installations.length && { installations }, ...template && { template: true } } };
         } catch { return problem('source'); }
       }
       if (input.action === 'acknowledge') {
@@ -132,7 +133,8 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           const root = await directory(args['--workspace']);
           if (root === path.parse(root).root || root.startsWith('\\\\')) return problem('source');
           if (input.receiver !== undefined && typeof input.receiver !== 'boolean') return problem('receiver');
-          const fields = { direction, name, source, schema: target, compact, reuse, stopped, port, receiver: input.receiver };
+          const fields = { direction, name, source, schema: target, compact, reuse, stopped, port,
+            receiver: input.receiver, installation: input.installation };
           return reviewed(owner, fields, await planMigration(args, fields, env), localOwner);
         }
         if (!pending || pending.owner !== owner || pending.id !== input.id) return problem('changed');

@@ -11,6 +11,7 @@ import { exchangeMetadataRoot } from '../../src/migration/emby/assets.js';
 import { directory, exists, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
 import { readExplicitPostgresSchema, readExplicitPostgresUrl } from './cli-common.ts';
 import { runEmby } from './emby.ts';
+import { jellyfinInstallations } from './jellyfin-layout.ts';
 import { migrateInstance } from './migrate-instance.ts';
 import { planStorage } from './plan-storage.ts';
 import { prepareInstance } from './prepare-instance.ts';
@@ -25,14 +26,29 @@ export class ReviewError extends Error {}
 function reject(reason: string): never { throw new ReviewError(reason); }
 const field = (value: unknown) => typeof value === 'string' && !/[\u0000-\u001f\u007f]/u.test(value) ? value : '';
 const pgVariable = 'MEDIAMANAGER_POSTGRES';
-async function embyDefault(environment: NodeJS.ProcessEnv) {
+async function embyInstallations(environment: NodeJS.ProcessEnv) {
   const options = process.platform === 'win32' ?
     [environment.APPDATA && path.join(environment.APPDATA, 'Emby-Server/programdata'),
       environment.ProgramData && path.join(environment.ProgramData, 'Emby-Server/programdata')] :
     ['/var/lib/emby', '/config', path.join(homedir(), '.config/emby-server')];
   const found: string[] = [];
-  for (const root of options) if (root && await exists(path.join(root, 'data/library.db'))) found.push(root);
-  return found.length === 1 ? found[0] : reject('source');
+  for (const root of options) {
+    if (!root || !path.isAbsolute(root) || root.startsWith('\\\\') || root.startsWith('//')) continue;
+    if (!await exists(path.join(root, 'data/library.db')) || !await exists(path.join(root, 'data/users.db'))) continue;
+    const resolved = await directory(root);
+    if (!found.some(value => !path.relative(value, resolved))) found.push(resolved);
+  }
+  return found;
+}
+
+// Only inspect server-defined locations. Selection of a discovered folder
+// is checked again on review and after shutdown, without opening a live DB.
+export async function installationChoices(args: MigrationOptions, direction: unknown, env: NodeJS.ProcessEnv) {
+  if (direction !== 'from-emby' && direction !== 'from-jellyfin') return [];
+  const emby = direction === 'from-emby';
+  const configured = args[emby ? '--emby' : '--jellyfin'];
+  if (configured && configured !== 'auto') return [await directory(configured)];
+  return emby ? embyInstallations(env) : jellyfinInstallations(env);
 }
 
 function generation(plan: object) {
@@ -102,23 +118,33 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       metadata: undefined, metadataMode: '', databaseMode: '', files: [], command: ['--new', output, '--port', port, ...pg] };
   }
   const override = field(input.source);
+  if (input.source !== undefined && input.source !== override) reject('source');
   let source = inbound ? args[emby ? '--emby' : '--jellyfin'] : args['--instance'] ?? env.MEDIAMANAGER_INSTANCE;
-  if (override) {
+  const discovered = inbound && !override && (!source || source === 'auto');
+  if (input.installation !== undefined) {
+    if (!inbound || override || typeof input.installation !== 'string' ||
+      !(await installationChoices(args, direction, env)).includes(input.installation)) reject('source');
+    source = input.installation;
+  } else if (override) {
     const candidate = path.resolve(workspace, override);
     if (!inside(workspace, candidate) || candidate === workspace) reject('source');
     source = await directory(candidate);
   }
-  if (!source && inbound) source = emby ? await embyDefault(env) : 'auto';
-  if (!source) reject('source');
-  if (source !== 'auto') {
-    source = await directory(source);
-    if (inside(source, output) || inside(output, source)) reject('overlap');
+  if ((!source || source === 'auto') && inbound) {
+    const candidates = await installationChoices(args, direction, env);
+    if (candidates.length !== 1) reject('source');
+    source = candidates[0];
   }
+  if (!source) reject('source');
+  source = await directory(source);
+  if (inside(source, output) || inside(output, source)) reject('overlap');
   const storageFlags = flags(['--paths', '--rclone-mounts']);
   if (!emby) {
     const metadata = input.reuse === true ? 'reuse' : 'copy';
+    const detected = discovered ? [['--config', env.JELLYFIN_CONFIG_DIR], ['--cache', env.JELLYFIN_CACHE_DIR],
+      ['--log', env.JELLYFIN_LOG_DIR]].flatMap(([key, value]) => key && value && !args[key] ? [key, value] : []) : [];
     const command = [...(inbound ? ['--jellyfin', source, '--mode', input.compact === true ? 'compact' : 'copy',
-      ...flags(['--config', '--cache', '--log', '--metadata-root', '--mount-contract'])] : ['--return', source]),
+      ...detected, ...flags(['--config', '--cache', '--log', '--metadata-root', '--mount-contract'])] : ['--return', source]),
       ...pg, '--metadata', metadata, ...storageFlags, '--output', output];
     const review = await migrateInstance(command, env, mappings(input));
     if (review.insufficientSpace) reject('space');
