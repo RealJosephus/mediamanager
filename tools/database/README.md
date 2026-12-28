@@ -17,6 +17,8 @@ Keep the old installation stopped and intact. Test the new instance in isolation
 
 For a container on either side, use the paths visible inside that container and persistent volumes. The bind source lives on the Docker daemon host. Stop all writers on the old volume and give the new instance its own volume. Verify that media and rclone mounts are visible to the destination service account before starting a scan. Run `npm run instance:storage -- --help` to check mappings.
 
+Before returning, compare each current folder with the original library path. The selected instance's storage settings can identify a local mapping even when a different folder already exists at the old location. If you have configured a separate storage file, use the same `MEDIAMANAGER_STORAGE` as the running server. For a virtual or composed mount, check the storage connections and make the same media available at the original path before scanning. Keep any rclone mounts available to the new service account. The return plan does not move your media or change mounts.
+
 ## Reviewing Emby results
 
 Client shows counts by category. The detailed report in `.mediamanager-exchange/report.json` can contain private paths, identifiers and field values. Keep it with the protected server files. Check external references and missing files, restore mounts and resolve conflicting edits before a cutover. Keep the original data for fields that have no equivalent in the other product.

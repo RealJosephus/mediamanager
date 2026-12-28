@@ -2,7 +2,10 @@ import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { readServerIdentity } from '../../src/core/server-identity.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
-import { directory } from '../../src/migration/emby/files.js';
+import { directory, exists } from '../../src/migration/emby/files.js';
+import { defaultStorageConfigurationPath, libraryReturnPaths } from '../../src/storage-bootstrap.js';
+import { defaultPluginDirectory } from '../../src/plugins/host.js';
+import type { PortableMountContract } from '../../src/storage/portable-mount-contract.js';
 import { embyLibraryMounts } from '../../src/migration/emby/mounts.js';
 import { pendingJellyfinLogins } from '../../src/migration/jellyfin-stream.js';
 import { localFolders, planLocalMedia, rcloneMountPoints } from '../../src/migration/library-storage-plan.js';
@@ -34,7 +37,7 @@ export async function planStorage(argv: readonly string[], environment = process
   if (!instance && (args['--schema'] || args['--postgres-url-env'])) throw new Error('Database options require --instance');
   const root = await directory(source);
   const programData = instance ? path.join(root, 'data') : root;
-  let contract, pendingLogins = 0;
+  let contract: PortableMountContract, pendingLogins = 0;
   if (instance) {
     const id = await readServerIdentity(path.join(programData, 'data'));
     const db = await PostgresDatabase.open({ connectionString: readExplicitPostgresUrl(args, environment),
@@ -48,8 +51,17 @@ export async function planStorage(argv: readonly string[], environment = process
   const paths = args['--paths'] && await readStableJsonFile(args['--paths'], 'media folders', localFolders);
   const mounts = args['--rclone-mounts'] && await readStableJsonFile(args['--rclone-mounts'], 'rclone mount list', rcloneMountPoints);
   const overrides = new Map([...(paths ? paths.value : []), ...reviewed]);
-  const { definition, ...review } = await planLocalMedia(programData, contract, overrides, mounts ? mounts.value : undefined);
   const output = args['--output'];
+  let configuredPath: ReturnType<typeof libraryReturnPaths> | undefined;
+  if (instance && !output && (!environment.MEDIAMANAGER_INSTANCE || !path.relative(environment.MEDIAMANAGER_INSTANCE, root))) {
+    const selected = environment.MEDIAMANAGER_STORAGE;
+    const file = selected || defaultStorageConfigurationPath(defaultPluginDirectory(programData));
+    if (selected || await exists(file)) {
+      const { value } = await readStableJsonFile(file, 'active storage settings', input => libraryReturnPaths(input, contract));
+      configuredPath = value;
+    }
+  }
+  const { definition, ...review } = await planLocalMedia(programData, contract, overrides, mounts ? mounts.value : undefined, configuredPath);
   if (output && !path.isAbsolute(output)) throw new Error('Use an absolute storage configuration filename.');
   if (output && review.ready && review.folders.length) {
     await writeFile(output, JSON.stringify(definition, null, 2) + '\n', { mode: 0o600, flag: 'wx' });

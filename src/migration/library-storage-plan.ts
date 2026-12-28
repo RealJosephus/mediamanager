@@ -99,7 +99,7 @@ async function checkFolder(directory: string) {
 }
 
 export async function planLocalMedia(programData: string, persisted: PortableMountContract, overrides = new Map<string, string>(),
-  points: string[] = []) {
+  points: string[] = [], configuredPath?: (identityPath: string) => string | null | undefined) {
   const pinned = canonicalPortableMountContract(persisted);
   const { mounts, unsupported } = pinned.mounts.length ? { mounts: pinned.mounts, unsupported: 0 } : await nativeLibraryRoots(programData);
   const folders = new Map(overrides);
@@ -116,9 +116,10 @@ export async function planLocalMedia(programData: string, persisted: PortableMou
     // An imported UNC path must not initiate an outbound network login.
     const original = pathStyle !== local ? 'other-platform' : identityRoot.startsWith('\\\\') && manual !== identityRoot
       ? 'network-review' : await checkFolder(identityRoot);
-    const root = manual ?? identityRoot;
-    const status = manual && manual !== identityRoot ? await checkFolder(manual) : original;
-    const point = pathStyle === local || manual ? rclone.find(value => inside(value, root)) : undefined;
+    const configured = manual === undefined ? configuredPath?.(identityRoot) : undefined;
+    const root = manual ?? configured ?? identityRoot;
+    const status = configured === null ? 'virtual' : root !== identityRoot ? await checkFolder(root) : original;
+    const point = configured === null ? undefined : pathStyle === local || manual || configured ? rclone.find(value => inside(value, root)) : undefined;
     const ready = status === 'readable' && (root !== path.parse(root).root || !!manual) || !!manual && status === 'empty';
     rows.push({ identityRoot, accessRoot, style: pathStyle, caseSensitive, root, status, ready,
       original, rcloneMount: point, returnAction: !ready || root !== identityRoot ? 'restore-original-path'

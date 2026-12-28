@@ -13,6 +13,7 @@ import { SystemLifecycle } from '../../src/system/lifecycle.js';
 import { createMigrationService } from '../../tools/database/migration-service.ts';
 import { serverSelection } from '../../tools/database/first-start.ts';
 import { planActivation } from '../../tools/database/migration-switch.ts';
+import { planStorage } from '../../tools/database/plan-storage.ts';
 import { exchangeWithReceiver, receiverName } from '../../tools/database/ssh-receiver.ts';
 import { toBlob } from '../../src/migration/emby/format.js';
 import { exists, fileHash } from '../../src/migration/emby/files.js';
@@ -676,6 +677,24 @@ test('a new production instance completes startup and keeps its identity and acc
   assert.equal(await exists(wrong), false);
   const art = path.join(instance, 'data/metadata', 'poster.jpg');
   await writeFile(art, 'original artwork');
+  const mapping = path.join(work, 'active-storage.json'), library = path.join(instance, 'data/root/default/Remapped');
+  const oldMedia = path.join(work, 'Old media'), currentMedia = path.join(work, 'Current media');
+  await mkdir(library, { recursive: true });
+  for (const dir of [oldMedia, currentMedia]) {
+    await mkdir(dir);
+    await writeFile(path.join(dir, 'clip.mkv'), path.basename(dir));
+  }
+  await writeFile(path.join(library, 'original.mblink'), oldMedia);
+  const inventory = ['--instance', instance, ...pg(first)];
+  const outputPlan = await planStorage([...inventory, '--output', mapping], process.env, new Map([[oldMedia, currentMedia]]));
+  assert.equal(outputPlan.output, mapping);
+  const returning = await migrateInstance(['--return', instance, ...pg(first)],
+    { ...process.env, MEDIAMANAGER_INSTANCE: instance, MEDIAMANAGER_STORAGE: mapping });
+  const restoredFolder = returning.storage.folders.find(row => row.identityRoot === oldMedia);
+  assert.equal(restoredFolder?.root, currentMedia);
+  assert.equal(restoredFolder?.returnAction, 'restore-original-path');
+  assert.equal(await readFile(path.join(oldMedia, 'clip.mkv'), 'utf8'), 'Old media');
+  await rm(library, { recursive: true });
   const returned = path.join(work, 'Returned');
   const run = await migrateInstance(['--return', instance, ...pg(first), '--output', returned, '--stopped', 'confirmed']);
   assert.equal(run.verified, true);

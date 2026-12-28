@@ -187,6 +187,32 @@ function storageNamespace(definition: StorageConfiguration, registry: StorageReg
 
 export const defaultStorageConfigurationPath = (pluginDirectory: string) => path.join(pluginDirectory, 'storage.json');
 
+/** Project library paths through the production namespace without starting
+ * adapters, opening credentials or contacting any remote storage. */
+export function libraryReturnPaths(input: unknown, portableMountContract: unknown) {
+  validate(input);
+  const { identityMap, vfs } = storageNamespace(input, new StorageRegistry(), portableMountContract);
+  const instances = new Map(input.instances.map(instance => [instance.id, instance]));
+  const mounts = vfs.mountDefinitions();
+  return (identityPath: string): string | null | undefined => {
+    let access: string;
+    try { access = identityMap.resolve({ identityPath }); }
+    catch (error) {
+      if (failureProperty(error, 'code') === 'not-found') return undefined;
+      throw error;
+    }
+    // A single directory cannot represent a composed or item-specific mount.
+    if (mounts.some(mount => mount.path !== access && isWithin(mount.path, access)) ||
+      input.bindings?.some(binding => isWithin(normalizePath(binding.accessPath), access))) return null;
+    const resolved = vfs.resolveMount(access);
+    const instance = instances.get(resolved.mount.instanceId);
+    if (instance?.type !== 'local' || typeof instance.config.root !== 'string' || !path.isAbsolute(instance.config.root)) return null;
+    const root = path.join(instance.config.root, resolved.path.slice(1));
+    if (root.startsWith('\\\\') || root.startsWith('//') || /[\0\r\n]/u.test(root)) return null;
+    return root;
+  };
+}
+
 const generationIo = new Set<PropertyKey>(['stat', 'lstat', 'list', 'readdir', 'readFile', 'realpath', 'getSpace', 'resolveStreamDelivery', 'watch',
   'write', 'writeFile', 'copyFile', 'mkdir', 'mkdtemp', 'delete', 'unlink', 'rm', 'rmdir', 'rename']);
 const closedStorage = () => Object.assign(new StorageError('closed', 'Storage is closed.'), { status: 503 });

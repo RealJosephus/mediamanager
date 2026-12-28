@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { linuxRcloneMounts, planLocalMedia, rcloneMountPoints } from '../../src/migration/library-storage-plan.js';
+import { libraryReturnPaths } from '../../src/storage-bootstrap.js';
 import { planStorage } from '../../tools/database/plan-storage.ts';
 import { openStorageFixture } from '../storage/configured-fixture.ts';
 
@@ -48,6 +49,32 @@ test('storage review handles missing drives, empty mount points, rclone and real
   assert.equal(plan.folders[0].returnAction, 'restore-original-path');
   assert.equal(plan.output, output);
   const before = await readFile(output, 'utf8');
+  // An old mount can be readable again yet contain unrelated files. Follow
+  // the actual active mapping, even if the original path looks healthy.
+  await writeFile(path.join(missing, 'unrelated.mkv'), 'unrelated');
+  const settings = JSON.parse(before);
+  const contract = { mounts: [] };
+  const configured = libraryReturnPaths(settings, contract);
+  const back = await planLocalMedia(data, contract, new Map(), [media], configured);
+  assert.equal(back.folders[0].original, 'readable');
+  assert.equal(back.folders[0].root, media);
+  assert.equal(back.folders[0].returnAction, 'restore-original-path');
+  assert.equal(back.folders[0].rcloneMount, media);
+  assert.equal(configured(path.join(missing, 'film')), path.join(media, 'film'));
+  assert.equal(configured(path.join(root, 'Elsewhere')), undefined);
+  const nested = structuredClone(settings);
+  nested.mounts[0].root = '/subset';
+  assert.equal(libraryReturnPaths(nested, contract)(missing), path.join(media, 'subset'));
+  nested.mounts.push({ ...nested.mounts[0], path: nested.mounts[0].path + '/extras' });
+  assert.equal(libraryReturnPaths(nested, contract)(missing), null);
+  const remote = structuredClone(settings);
+  remote.instances[0] = { id: settings.instances[0].id, type: 'third-party-provider',
+    config: { root: media, url: 'https://do-not-emit.invalid' }, credentials: { secret: 'do-not-emit' } };
+  const virtual = await planLocalMedia(data, contract, new Map(), [], libraryReturnPaths(remote, contract));
+  assert.equal(virtual.folders[0].status, 'virtual');
+  assert.equal(virtual.folders[0].returnAction, 'restore-original-path');
+  assert.equal(virtual.ready, false);
+  assert.doesNotMatch(JSON.stringify(virtual), /do-not-emit|third-party-provider/);
   await assert.rejects(planStorage(mapped), { code: 'EEXIST' });
   assert.equal(await readFile(output, 'utf8'), before);
   const storage = await openStorageFixture(t, output, { portableMountContract: { mounts: [] } });

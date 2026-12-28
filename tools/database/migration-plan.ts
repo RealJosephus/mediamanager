@@ -245,6 +245,10 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
   const plan = await planMigration(args, original, env);
   if (generation(saved) !== generation(plan)) reject('changed');
   const { direction, command } = plan;
+  const returnFolders = direction.startsWith('to-') ? plan.storage?.folders
+    .filter(folder => folder.returnAction !== 'verify-original-path')
+    .map(({ identityRoot, root, status, rcloneMount, returnAction }) => ({ identityRoot, root, status, rcloneMount, returnAction })) : undefined;
+  const mounts = returnFolders?.length ? { returnFolders } : {};
   if ('receiver' in plan && plan.receiver) {
     if (input.transfer !== true) reject('confirm');
     const connectionString = readExplicitPostgresUrl({ '--postgres-url-env': pgVariable }, env);
@@ -253,7 +257,7 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
       const sent = await connectReceiver(plan.receiver, plan.serverId, env.MEDIAMANAGER_MIGRATION_SSH_CONFIG,
         { output: plan.output, database });
       return { serverId: plan.serverId, receiver: plan.receiver, output: sent.output, streamSha256: sent.streamSha256,
-        pendingLogins: sent.pendingLogins, verified: true, databaseOnly: true };
+        pendingLogins: sent.pendingLogins, verified: true, databaseOnly: true, ...mounts };
     } finally { await database.close(); }
   }
   if (direction === 'create') {
@@ -301,6 +305,6 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
       return { ...receipt, storage: storage.output, ready: true };
     } catch { return { ...receipt, ready: false }; }
   }
-  return { ...receipt, ready: plan.storage?.ready === true &&
+  return { ...receipt, ...mounts, ready: plan.storage?.ready === true &&
     !plan.storage.folders.some(folder => folder.returnAction === 'restore-original-path') };
 }
