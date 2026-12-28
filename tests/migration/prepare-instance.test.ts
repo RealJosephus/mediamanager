@@ -107,6 +107,13 @@ test('migration review is bound to the operator and refuses replay, disconnectio
   const review = { action: 'review', direction: 'from-jellyfin', schema: 'setup', name: 'reviewed', compact: true };
   assert.equal((await request(review)).problem, 'stopped');
   assert.equal((await request({ ...review, stopped: true, name: '../escape' })).problem, 'name');
+  for (const [file, element] of [['system.xml', 'ServerConfiguration'], ['network.xml', 'NetworkConfiguration']]) {
+    const config = path.join(root, 'config', file);
+    const previous = await readFile(config);
+    await writeFile(config, '<' + element + ' xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil="true" />');
+    assert.ok((await request({ ...review, stopped: true })).problem);
+    await writeFile(config, previous);
+  }
   const { id, plan } = await request({ ...review, stopped: true });
   assert.ok(id);
   assert.equal(plan.source, path.join(root, 'data'));

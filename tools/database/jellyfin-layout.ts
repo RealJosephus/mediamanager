@@ -55,7 +55,8 @@ export async function jellyfinLayout(source: string, returning: boolean, args: R
   }
   const serverId = await readServerIdentity(path.join(data, 'data'));
   const settings = await readConfigurationFile(path.join(config, 'system.xml'), 'server');
-  await readConfigurationFile(path.join(config, 'network.xml'), 'network');
+  const network = await readConfigurationFile(path.join(config, 'network.xml'), 'network');
+  if (!settings || !network) throw new Error('Both Jellyfin server and network settings are required for migration.');
   const configured = (name: string) => {
     const value = settings[name];
     if (value == null || value === '') return undefined;
