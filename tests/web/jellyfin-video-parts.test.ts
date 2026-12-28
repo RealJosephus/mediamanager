@@ -4,13 +4,15 @@ import { administrator } from './fixtures/dashboard/administrator.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
 
-test('Jellyfin Web expands a scanned stack, decodes both files and saves each position separately', {
+for (const mode of ['stack', 'stack-editions'] as const) test(mode === 'stack'
+  ? 'Jellyfin Web expands a scanned stack, decodes both files and saves each position separately'
+  : 'Jellyfin Web plays only the selected alternate stack and resumes its own continuation', {
   timeout: 240000,
 }, async t => {
   let step = 'scan the stack';
   const starts: string[] = [], stops: string[] = [];
   t.after(() => t.diagnostic(JSON.stringify({ step, starts, stops })));
-  const { fixture, page, check } = await administrator(t, undefined, 'stack', tab => tab.on('request', request => {
+  const { fixture, page, check } = await administrator(t, undefined, mode, tab => tab.on('request', request => {
     if (request.method() !== 'POST') return;
     const path = new URL(request.url()).pathname;
     if (path === '/Sessions/Playing') starts.push(request.postDataJSON().ItemId);
@@ -25,11 +27,12 @@ test('Jellyfin Web expands a scanned stack, decodes both files and saves each po
     return url.origin === fixture.origin && response.request().method() === method &&
       url.pathname.toLowerCase().endsWith(suffix.toLowerCase()) && (!id || response.request().postDataJSON().ItemId === id);
   });
-  const decoded = (id: string, seconds: number) => page.waitForFunction(({ id, seconds }) => {
+  const decoded = (id: string, seconds: number, duration: number) => page.waitForFunction(({ id, seconds, duration }) => {
     const video = document.querySelector<HTMLVideoElement>('video.htmlvideoplayer');
     return video && !video.paused && !video.error && video.videoWidth > 0 && video.currentTime >= seconds &&
+      Math.abs(video.duration - duration) < 1 &&
       new URL(video.currentSrc).pathname.toLowerCase().endsWith('/videos/' + id.toLowerCase() + '/stream.mp4');
-  }, { id, seconds });
+  }, { id, seconds, duration });
   step = 'read the continuation from movie details';
   await page.locator('#indexPage a[aria-label="Web Movies"]').click();
   const link = page.locator('.page:not(.hide) .card[data-id="' + film.Id + '"] .cardText a').first();
@@ -39,30 +42,67 @@ test('Jellyfin Web expands a scanned stack, decodes both files and saves each po
   assert.equal(parts.TotalRecordCount, 1);
   assert.equal(parts.StartIndex, 0);
   assert.equal(parts.Items.length, 1);
-  const [second] = parts.Items;
-  assert.equal(second.Type, 'Video');
-  assert.notEqual(second.Id, film.Id);
-  assert.ok(second.RunTimeTicks >= 900000000);
+  const [primaryPart] = parts.Items;
+  assert.equal(primaryPart.Type, 'Video');
+  assert.notEqual(primaryPart.Id, film.Id);
   const detail = page.locator('#itemDetailPage:visible');
-  await detail.locator('#additionalPartsContent .card[data-id="' + second.Id + '"]').waitFor();
-  const playing = async (id: string, seconds: number) => {
+  await detail.locator('#additionalPartsContent .card[data-id="' + primaryPart.Id + '"]').waitFor();
+  let selected = film.Id;
+  if (mode === 'stack-editions') {
+    step = 'choose the non-primary cut in the Web version selector';
+    const selector = detail.locator('select.selectSource:visible');
+    await selector.waitFor();
+    const ids = await selector.locator('option').evaluateAll(options => options.map(node => node.getAttribute('value')));
+    assert.equal(ids.length, 2);
+    assert.ok(ids.includes(film.Id));
+    const alternate = ids.find(id => id !== film.Id);
+    assert.ok(alternate);
+    selected = alternate;
+    const [details] = await Promise.all([request('GET', '/Items/' + selected), selector.selectOption(selected)]);
+    assert.equal(details.status(), 200);
+    assert.equal((await details.json()).Id, selected);
+    assert.equal(await selector.inputValue(), selected);
+  }
+  const owner = await fixture.administratorRequest('/Users/' + fixture.userId + '/Items/' + selected);
+  assert.equal(owner.status, 200);
+  const version = await owner.json();
+  assert.equal(version.Id, selected);
+  assert.equal(version.PartCount, 2);
+  assert.match(version.Path, / cd1\.mp4$/u);
+  const playing = async (id: string, sourceId: string, seconds: number, ticks: number) => {
     const [started, stream] = await Promise.all([request('POST', '/Sessions/Playing', id),
-      request('GET', '/Videos/' + id + '/stream.mp4'), decoded(id, seconds)]);
+      request('GET', '/Videos/' + id + '/stream.mp4'), decoded(id, seconds, ticks / 10000000)]);
     assert.ok([200, 206].includes(stream.status()));
+    assert.equal(new URL(stream.url()).searchParams.get('mediaSourceId'), sourceId);
     assert.equal(started.status(), 204);
     const report = started.request().postDataJSON();
     assert.equal(report.PlayMethod, 'DirectPlay');
-    assert.equal(report.MediaSourceId, id);
+    assert.equal(report.MediaSourceId, sourceId);
     assert.ok(report.PlaySessionId);
     return report.PlaySessionId;
   };
-  step = 'start the primary and let it reach the end';
-  const [firstSession] = await Promise.all([playing(film.Id, 1), detail.locator('.btnPlay:visible').first().click()]);
+  step = 'play the selected file and read its own queue expansion';
+  const [firstSession, expansion] = await Promise.all([
+    playing(film.Id, selected, 1, version.RunTimeTicks),
+    request('GET', '/Videos/' + selected + '/AdditionalParts'),
+    detail.locator('.btnPlay:visible').first().click(),
+  ]);
+  assert.equal(expansion.status(), 200);
+  const queue = await expansion.json();
+  assert.equal(queue.TotalRecordCount, 1);
+  assert.equal(queue.Items.length, 1);
+  const [second] = queue.Items;
+  assert.equal(second.Type, 'Video');
+  assert.equal(second.Path, version.Path.replace(/ cd1\.mp4$/u, ' cd2.mp4'));
+  assert.ok(second.RunTimeTicks >= (mode === 'stack' ? 900000000 : 590000000));
+  if (mode === 'stack-editions') assert.notEqual(second.Id, primaryPart.Id);
+  else assert.equal(second.Id, primaryPart.Id);
   step = 'advance automatically to the second file';
   const [ended, secondSession] = await Promise.all([
-    request('POST', '/Sessions/Playing/Stopped', film.Id), playing(second.Id, 5),
+    request('POST', '/Sessions/Playing/Stopped', film.Id), playing(second.Id, second.Id, 5, second.RunTimeTicks),
   ]);
   assert.equal(ended.status(), 204);
+  assert.equal(ended.request().postDataJSON().MediaSourceId, selected);
   assert.equal(ended.request().postDataJSON().PlaySessionId, firstSession);
   assert.notEqual(firstSession, secondSession);
   step = 'stop the second file and check both PostgreSQL records';
@@ -76,10 +116,17 @@ test('Jellyfin Web expands a scanned stack, decodes both files and saves each po
   assert.deepEqual(starts, [film.Id, second.Id]);
   assert.deepEqual(stops, starts);
   type State = { PlayCount: number; Played: boolean; PlaybackPositionTicks: bigint };
-  const firstRows = await fixture.savedUserData(film.Id) as State[];
+  if (mode === 'stack-editions') {
+    const untouched = await fixture.savedUserData(primaryPart.Id) as State[];
+    assert.ok(untouched.every(row => row.PlayCount === 0 && !row.Played && row.PlaybackPositionTicks === 0n));
+    // Watched status propagates between editions but their play counts stay independent.
+    const primaryRows = await fixture.savedUserData(film.Id) as State[];
+    assert.ok(primaryRows.every(row => row.PlayCount === 0 && row.PlaybackPositionTicks === 0n));
+  }
+  const firstRows = await fixture.savedUserData(selected) as State[];
   const nextRows = await fixture.savedUserData(second.Id) as State[];
   assert.ok(firstRows.length && firstRows.every(row => row.PlayCount === 1 && row.Played && row.PlaybackPositionTicks === 0n));
   assert.ok(nextRows.length && nextRows.every(row => row.PlayCount === 1 && !row.Played && row.PlaybackPositionTicks === BigInt(report.PositionTicks)));
   step = 'verified';
-  check({ starts, stops, resumedTicks: report.PositionTicks });
+  check({ starts, stops, selected, resumedTicks: report.PositionTicks });
 });

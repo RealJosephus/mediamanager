@@ -149,7 +149,7 @@ export async function serveWebClient(root: string) {
 }
 
 export type WebLibrary = boolean | 'photos' | 'collections' | 'series' | 'concert' | 'album' | 'lyrics' | 'books' | 'spoken'
-  | 'captions' | 'search' | 'track-preferences' | 'accessible-tracks' | 'styled-captions' | 'extras' | 'stack';
+  | 'captions' | 'search' | 'track-preferences' | 'accessible-tracks' | 'styled-captions' | 'extras' | 'stack' | 'stack-editions';
 
 /** Import the current native database, then use the production entry and public APIs. */
 export async function createWebServerFixture({ populated = false, audioFixture, resumePlayback = false, timeline = false,
@@ -200,7 +200,8 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
     assert.match(serverId, /^[a-f0-9]{32}$/iu);
     await mkdir(path.join(instanceDirectory, 'config'), { recursive: true });
     await mkdir(path.join(instanceDirectory, 'data/data'), { recursive: true });
-    const resumePolicy = resumePlayback || populated === 'stack' ? { MinResumePct: 1, MaxResumePct: 90, MinResumeDurationSeconds: 30 } : null;
+    const stack = populated === 'stack' || populated === 'stack-editions';
+    const resumePolicy = resumePlayback || stack ? { MinResumePct: 1, MaxResumePct: 90, MinResumeDurationSeconds: 30 } : null;
     const resumeXml = Object.entries({ ...resumePolicy, ...libraryUpdateDuration !== undefined && { LibraryUpdateDuration: libraryUpdateDuration } })
       .map(([name, value]) => `<${name}>${value}</${name}>`).join('');
     await writeFile(path.join(instanceDirectory, 'config/system.xml'), `<ServerConfiguration><IsStartupWizardCompleted>true</IsStartupWizardCompleted><EnableLegacyAuthorization>${legacyAuthorization}</EnableLegacyAuthorization><UICulture>en-US</UICulture><ServerName>Web acceptance</ServerName>${resumeXml}</ServerConfiguration>`);
@@ -289,9 +290,10 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
       const movieDirectory = path.join(mediaRoot, 'Web feature (2026)');
       await mkdir(movieDirectory, { recursive: true });
       const styled = populated === 'styled-captions';
-      const original = path.join(styled || populated === 'stack' ? directory : movieDirectory, 'Web feature (2026).mp4');
+      const original = path.join(styled || stack ? directory : movieDirectory, 'Web feature (2026).mp4');
+      const stackName = populated === 'stack-editions' ? 'Web feature (2026) - Director' : 'Web feature (2026)';
       const filename = styled ? path.join(movieDirectory, 'Web feature (2026).mkv')
-        : populated === 'stack' ? path.join(movieDirectory, 'Web feature (2026) cd1.mp4') : original;
+        : stack ? path.join(movieDirectory, stackName + ' cd1.mp4') : original;
       const mediaPreparation = await prepareMovieMedia({ root: directory, filename: original, preparation, signal,
         alternateAudio: populated === 'track-preferences' || populated === 'accessible-tracks' });
       let font: WebMedia['font'];
@@ -318,14 +320,24 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
       await copyFile(new URL('../images/fixtures/processor/single.png', import.meta.url), path.join(movieDirectory, 'poster.png'));
       const files: Partial<Record<string, { bytes: number; sha256: string; }>> = {};
       const entries = [path.basename(filename), 'movie.nfo', 'poster.png'];
-      if (populated === 'stack') {
-        const second = 'Web feature (2026) cd2.mp4';
+      if (stack) {
+        const second = stackName + ' cd2.mp4';
         await copyFile(original, path.join(movieDirectory, second));
         entries.push(second);
         // Let playback reach EOF without seeking or dispatching synthetic media events.
-        await runMediaTool('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error', '-n', '-i', original,
-          '-t', '8', '-map', '0:v:0', '-map', '0:a:0', '-c', 'copy', '-movflags', '+faststart', filename],
-          mediaPreparation.commands, signal);
+        const clip = (target: string, seconds: number) => runMediaTool('ffmpeg', [
+          '-nostdin', '-hide_banner', '-loglevel', 'error', '-n', '-i', original, '-t', String(seconds),
+          '-map', '0:v:0', '-map', '0:a:0', '-c', 'copy', '-movflags', '+faststart', target,
+        ], mediaPreparation.commands, signal);
+        await clip(filename, 8);
+        if (populated === 'stack-editions') {
+          // Both cuts and both continuations have distinguishable decoded durations.
+          for (const [part, seconds] of [[1, 13], [2, 60]]) {
+            const name = 'Web feature (2026) - Theatrical cd' + part + '.mp4';
+            await clip(path.join(movieDirectory, name), seconds);
+            entries.push(name);
+          }
+        }
       }
       if (populated === 'extras') {
         for (const name of ['Web feature (2026)-trailer.mp4', 'Recording the score-behindthescenes.mp4']) {
