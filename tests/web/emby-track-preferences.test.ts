@@ -13,7 +13,7 @@ test('hosted Emby Web saves accessible captions and selects an SDH track after a
 }, async t => {
   const order = 'fr,pt,es';
   const { page, fixture, settled, progress, reply, check, inspectOnFailure } = await embyDashboard(t,
-    { populated: 'accessible-tracks' }, async server => {
+    { populated: 'accessible-tracks', administrator: false }, async server => {
       // The first language is absent. Both of the others are available in
       // the movie, and the default audio is deliberately the last choice.
       const saved = await server.administratorRequest('/emby/Users/' + server.userId + '/Configuration/Partial', {
@@ -42,6 +42,9 @@ test('hosted Emby Web saves accessible captions and selects an SDH track after a
     await settled();
   };
   await ready();
+  // The hosted header routes administrators to the dashboard. Exercise
+  // the viewer's personal settings route with the account under test.
+  assert.equal((await read(account)).Policy.IsAdministrator, false);
   const home = page.url();
   progress.phase = 'personal subtitle settings';
   await page.locator('.headerSettingsButton:visible').click();

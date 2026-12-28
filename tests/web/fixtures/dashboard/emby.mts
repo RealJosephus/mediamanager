@@ -7,8 +7,8 @@ import { embyWebInputs } from '../../../../tools/validation/emby-web-inputs.ts';
 import { embyRegistrationPolicy, signInHostedServer, trackEmbyView } from '../emby-connection.mts';
 import { assertWebObservationsClean, createWebServerFixture, serveWebClient, type WebLibrary } from '../../web-fixture.ts';
 
-export async function embyDashboard(t: TestContext, { populated = false, hasTouch = true }: {
-  populated?: WebLibrary; hasTouch?: boolean;
+export async function embyDashboard(t: TestContext, { populated = false, hasTouch = true, administrator = true }: {
+  populated?: WebLibrary; hasTouch?: boolean; administrator?: boolean;
 } = {},
   beforeLogin?: (fixture: Awaited<ReturnType<typeof createWebServerFixture>>, page: Page) => Promise<void>) {
   const fixture = await createWebServerFixture({ signal: t.signal, legacyAuthorization: false, populated });
@@ -32,7 +32,7 @@ export async function embyDashboard(t: TestContext, { populated = false, hasTouc
   const operator = await administratorRequest('/Users/' + userId);
   assert.equal(operator.status, 200);
   assert.equal((await administratorRequest('/Users/' + userId + '/Policy', {
-    method: 'POST', body: { ...(await operator.json()).Policy, IsAdministrator: true, EnableLiveTvAccess: false },
+    method: 'POST', body: { ...(await operator.json()).Policy, IsAdministrator: administrator, EnableLiveTvAccess: false },
   })).status, 204);
   const reported = randomUUID(), screen = 'Loft screen';
   const declaration = 'MediaBrowser Client="Living room", Device="' + screen + '", DeviceId="' + reported + '", Version="1"';
@@ -102,7 +102,7 @@ export async function embyDashboard(t: TestContext, { populated = false, hasTouc
     return url.origin === origin && item.request().method() === method && url.pathname.toLowerCase() === '/emby' + path.toLowerCase();
   });
   await beforeLogin?.(fixture, page);
-  progress.phase = 'administrator login';
+  progress.phase = administrator ? 'administrator login' : 'viewer login';
   await page.goto(client.origin + '/index.html');
   await signInHostedServer(page, origin + '/emby', username, password);
   async function check() {
