@@ -80,7 +80,7 @@ test('installed HTTP extensions serve conditional JSON, protect patches and with
     },
     { method: 'POST', path: template, handle: (_input, reply) => reply.json(201, { status: 409, body: 'created' }) },
     { method: 'PUT', path: template, body: true, handle: ({ body }, reply) => reply.json(200, { received: body }) },
-    { method: 'GET', path: '/Notebook', handle: () => ({ status: 201, body: 'ordinary JSON' }) },
+    { method: 'GET', path: '/Notebook', handle: () => ({ status: 201, body: 'ordinary JSON', owner: null }) },
   ]);
   const origin = 'https://reader.example';
   const first = await request('GET', route, { headers: { Origin: origin } });
@@ -106,7 +106,7 @@ test('installed HTTP extensions serve conditional JSON, protect patches and with
     assert.notEqual(different.headers.get('etag'), tag);
     await different.arrayBuffer();
   }
-  for (const body of [null, true, 0, 'Next', ['notes', 1], { title: 'value' }]) {
+  for (const body of [null, true, 0, 'Next', ['notes', 1, { tag: null }], { title: 'value', details: { author: null } }]) {
     const echoed = await request('PUT', route, { body });
     assert.equal(echoed.status, 200);
     assert.deepEqual(await echoed.json(), { received: body });
@@ -135,10 +135,10 @@ test('installed HTTP extensions serve conditional JSON, protect patches and with
   assert.deepEqual(await created.json(), { status: 409, body: 'created' });
   const plain = await request('GET', '/Notebook');
   assert.equal(plain.status, 200);
-  assert.deepEqual(await plain.json(), { status: 201, body: 'ordinary JSON' });
-  const denied = await request('PUT', route);
+  assert.deepEqual(await plain.json(), { status: 201, body: 'ordinary JSON', owner: null });
+  const denied = await request('DELETE', route);
   assert.equal(denied.status, 405);
-  assert.deepEqual(denied.headers.get('allow')!.split(', ').sort(), ['GET', 'HEAD', 'PATCH', 'POST']);
+  assert.deepEqual(denied.headers.get('allow')!.split(', ').sort(), ['GET', 'HEAD', 'PATCH', 'POST', 'PUT']);
   await assert.rejects(host.install(await fixturePackage(root, { id: 'collision', routes: [
     { method: 'PATCH', path: '/notebook/{other}/' },
   ] })), /conflicting plugin HTTP route/);
@@ -146,10 +146,36 @@ test('installed HTTP extensions serve conditional JSON, protect patches and with
     { method: 'TRACE', path: '/Inspect' },
   ] })), /Invalid plugin HTTP route/);
   await host.setEnabled('notebook', false);
-  for (const method of ['GET', 'HEAD', 'PATCH']) assert.equal((await request(method, route)).status, 404);
+  for (const method of ['GET', 'HEAD', 'PATCH', 'PUT']) assert.equal((await request(method, route)).status, 404);
   await host.setEnabled('notebook', true);
   assert.equal((await request('HEAD', route)).status, 200);
   assert.deepEqual(diagnostics, []);
+});
+
+test('plugin revisions distinguish an absent key from an explicit null across reads and writes', async t => {
+  const path = '/Nullable';
+  let state: { owner?: null } = {};
+  const { request } = await serve(t, [
+    { method: 'GET', path, handle: (_input, reply) => reply.snapshot(path, state) },
+    { method: 'PATCH', path, handle: (_input, reply) => {
+      reply.checkRevision(path, state, { requireMatch: true });
+      state = 'owner' in state ? {} : { owner: null };
+      return reply.noContent();
+    } },
+  ]);
+  const first = await request('GET', path);
+  assert.deepEqual(await first.json(), {});
+  const missing = first.headers.get('etag')!;
+  const edit = (tag: string) => request('PATCH', path, { headers: { 'If-Match': tag } });
+  assert.equal((await edit(missing)).status, 204);
+  const second = await request('GET', path, { headers: { 'If-None-Match': missing } });
+  assert.equal(second.status, 200);
+  assert.deepEqual(await second.json(), { owner: null });
+  const cleared = second.headers.get('etag')!;
+  assert.notEqual(cleared, missing);
+  assert.equal((await edit(missing)).status, 412);
+  assert.equal((await edit(cleared)).status, 204);
+  assert.equal((await request('GET', path, { headers: { 'If-None-Match': missing } })).status, 304);
 });
 
 test('disconnecting a plugin route cancels only its own request and a retired handler cannot publish a late result',

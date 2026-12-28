@@ -65,7 +65,7 @@ import type { NetworkConfiguration, NetworkService } from '../network/network-se
 import { isAuthorizationPolicy } from '../users/authentication-service.js';
 import { pluginRouteInput } from '../plugins/extension-inputs.js';
 import { pluginRouteMethods, type PluginRouteExtension } from '../plugins/extension-contracts.js';
-import { pluginRouteReply } from './plugin-route-reply.js';
+import { pluginJson, pluginRouteReply } from './plugin-route-reply.js';
 import type { ApplicationAuthentication, RouteAuthentication, RouteBodyBinder, RouteContext, RouteHandler, RouteOptions, RouteParameters,
   RoutePolicy, RoutePolicyContext, RoutePublicContext, RouteRegistrar } from './route-contracts.js';
 
@@ -297,7 +297,7 @@ export async function createApplication(services?: ApplicationServices) {
       const result = await extension.handle(pluginRouteInput(context), pluginRouteReply(id, context));
       context.signal.throwIfAborted();
       if (admission?.isAdmitted() === false) return new HttpResult(503);
-      return result;
+      return result instanceof HttpResult ? result : pluginJson(result);
     }, {
       // A plugin owns its JSON schema. The native object binder would
       // discard legal scalar, array and null documents before admission.
