@@ -82,9 +82,14 @@ export interface DatabaseTransferResult {
   sqliteSequence: TransferEnvelope['sqliteSequence'];
   verified: true;
 }
+export interface InstanceRelocation {
+  instanceStatePaths: InstanceStatePaths;
+  targetInstanceStatePaths: InstanceStatePaths;
+}
 export interface DatabaseTransferOptions extends BatchOptions {
   instanceBinding?: unknown;
   portableMountContract?: unknown;
+  relocation?: InstanceRelocation;
   readSourceSnapshot?(source: TransferDatabase): unknown;
 }
 
@@ -411,10 +416,10 @@ async function writeEnvelope(target: TransferDatabase, envelope: TransferEnvelop
 export async function transferDatabase(source: TransferDatabase, target: TransferDatabase,
   options: DatabaseTransferOptions = {}): Promise<DatabaseTransferResult> {
   if (!options || typeof options !== 'object' || Array.isArray(options)
-    || Object.keys(options).some(key => !['batchSize', 'signal', 'instanceBinding', 'portableMountContract', 'readSourceSnapshot'].includes(key))) {
+    || Object.keys(options).some(key => !['batchSize', 'signal', 'instanceBinding', 'portableMountContract', 'readSourceSnapshot', 'relocation'].includes(key))) {
     throw new TypeError('Invalid database transfer options');
   }
-  const { batchSize = 128, signal, instanceBinding, portableMountContract, readSourceSnapshot } = options;
+  const { batchSize = 128, signal, instanceBinding, portableMountContract, readSourceSnapshot, relocation } = options;
   if (source === target) throw new Error('Source and target must differ');
   if (readSourceSnapshot !== undefined && (typeof readSourceSnapshot !== 'function' ||
       source.dialect !== 'postgres' || target.dialect !== 'sqlite')) throw new TypeError('Invalid PostgreSQL snapshot reader');
@@ -442,6 +447,15 @@ export async function transferDatabase(source: TransferDatabase, target: Transfe
     throw new Error('A portable VFS mount contract can only be written to a PostgreSQL target');
   }
   const sqliteSource = source.dialect === 'sqlite';
+  if (relocation !== undefined && (!sqliteSource || target.dialect !== 'postgres' || !requestedMountContract ||
+    !relocation?.instanceStatePaths || !relocation.targetInstanceStatePaths))
+    throw new TypeError('An instance import requires both state roots and an explicit mount contract.');
+  // Hash and insert the same projected rows, even in compact mode. The
+  // stopped SQLite file is never edited. Keep all media identities intact.
+  const relocate = relocation && createSqliteExportPathProjector({
+    sourceContract: requestedMountContract, instanceStatePaths: relocation.instanceStatePaths,
+    targetInstanceStatePaths: relocation.targetInstanceStatePaths,
+  }).projectRow;
   if (!sqliteSource) {
     await source.preflight();
     await target.preflight();
@@ -508,7 +522,7 @@ export async function transferDatabase(source: TransferDatabase, target: Transfe
     const sourceTables = await databaseDigest(source, {
       batchSize,
       signal,
-      rowTransform: auditedMountContract ? portablePathAuditTransform(auditedMountContract) : undefined,
+      rowTransform: relocate ?? (auditedMountContract ? portablePathAuditTransform(auditedMountContract) : undefined),
     });
     const sourceIdentity = await transferIdentity(source);
     if (target.dialect === 'sqlite') {
@@ -597,7 +611,7 @@ export async function transferDatabase(source: TransferDatabase, target: Transfe
       for (;;) {
         signal?.throwIfAborted();
         const page = await transferBatch(source, table, batchSize, after);
-        const batch = page.rows;
+        const batch = relocate ? page.rows.map(row => relocate(table.name, row)) : page.rows;
         for (const row of batch) {
           for (const column of table.columns) encodeValue(column, row[column.name], target.dialect);
           hash.update(`${canonicalRow(table, row)}\n`);
@@ -672,13 +686,14 @@ export async function transferDatabase(source: TransferDatabase, target: Transfe
 
 const sqliteExportOptionNames = new Set([
   'batchSize', 'signal', 'instanceBinding', 'testOnlyAllowSyntheticEnvelope',
-  'portableMountContract', 'targetPortableMountContract', 'instanceStatePaths', 'readSourceSnapshot'
+  'portableMountContract', 'targetPortableMountContract', 'instanceStatePaths', 'targetInstanceStatePaths', 'readSourceSnapshot'
 ]);
 
-export interface SqliteExportOptions extends DatabaseTransferOptions {
+export interface SqliteExportOptions extends Omit<DatabaseTransferOptions, 'relocation'> {
   testOnlyAllowSyntheticEnvelope?: boolean;
   targetPortableMountContract?: unknown;
   instanceStatePaths?: InstanceStatePaths;
+  targetInstanceStatePaths?: InstanceStatePaths;
 }
 
 type NormalizedSqliteExportOptions = Omit<SqliteExportOptions, 'testOnlyAllowSyntheticEnvelope' | 'portableMountContract' | 'targetPortableMountContract'> & {
@@ -708,8 +723,11 @@ function normalizeSqliteExportOptions(options: SqliteExportOptions): NormalizedS
     portableMountContract: portableMountContract === undefined ? undefined : canonicalPortableMountContract(portableMountContract),
     targetPortableMountContract: targetPortableMountContract === undefined ? undefined : canonicalPortableMountContract(targetPortableMountContract),
   };
-  if (normalized.instanceStatePaths !== undefined) {
-    const value = normalized.instanceStatePaths;
+  if (normalized.targetInstanceStatePaths !== undefined && normalized.instanceStatePaths === undefined)
+    throw new TypeError('Target instance paths require their explicit source instance paths');
+  for (const field of ['instanceStatePaths', 'targetInstanceStatePaths'] as const) {
+    const value = normalized[field];
+    if (value === undefined) continue;
     if (!value || typeof value !== 'object' || Array.isArray(value)
       || Object.keys(value).sort().join(',') !== 'metadata,programData') {
       throw new TypeError('instanceStatePaths must contain exactly programData and metadata');
@@ -723,7 +741,7 @@ function normalizeSqliteExportOptions(options: SqliteExportOptions): NormalizedS
       }
       resolved[key] = pathApi.resolve(value[key]);
     }
-    normalized.instanceStatePaths = Object.freeze(resolved);
+    normalized[field] = Object.freeze(resolved);
   }
   return normalized;
 }
@@ -853,7 +871,7 @@ async function verifyPublishedSqliteExport(source: TransferDatabase, filename: s
     if (!options.testOnlyAllowSyntheticEnvelope) assertPinnedJellyfinEnvelope(envelope);
     const { sourceContract, targetContract } = await exportMountContracts(source, options);
     const projector = createSqliteExportPathProjector({ sourceContract, targetContract,
-      instanceStatePaths: options.instanceStatePaths });
+      instanceStatePaths: options.instanceStatePaths, targetInstanceStatePaths: options.targetInstanceStatePaths });
     const tables = await databaseDigest(source, { batchSize, signal, rowTransform: projector.projectRow });
     const firstRead = await readStableSqliteFile(filename, { batchSize, signal }, undefined, lease,
       'Published migration target');
@@ -928,6 +946,7 @@ async function exportCurrentSqliteOwned(source: TransferDatabase, filename: stri
     const transferred = await transferDatabase(source, target, transferOptionsForExport(options));
     const pathProjection = await rewriteSqliteExportPaths(target, {
       sourceContract, targetContract, instanceStatePaths: options.instanceStatePaths,
+      targetInstanceStatePaths: options.targetInstanceStatePaths,
       batchSize: options.batchSize, signal: options.signal
     });
     return { ...transferred, tables: await databaseDigest(target, {

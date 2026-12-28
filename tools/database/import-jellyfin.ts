@@ -7,6 +7,7 @@ import { canonicalNativeSqliteSchema } from '../../src/database/sqlite-schema.js
 import { canonicalInstanceBinding, PostgresDatabase } from '../../src/database/postgres.js';
 import { assertPinnedJellyfinEnvelope, postgresCommitOutcomeUnknownCode,
   transferDatabase } from '../../src/migration/database-transfer.js';
+import type { InstanceRelocation } from '../../src/migration/database-transfer.js';
 import { canonicalPortableMountContract } from '../../src/storage/portable-mount-contract.js';
 import {
   assertRegularInputFile,
@@ -52,6 +53,7 @@ function sourceEnvelope(source: SqliteDatabase) {
 
 interface ImportOptions {
   environment?: NodeJS.ProcessEnv;
+  relocation?: InstanceRelocation;
   createSource?: (...args: ConstructorParameters<typeof SqliteDatabase>) => SqliteDatabase | Promise<SqliteDatabase>;
   createSourceSnapshot?: Parameters<typeof snapshotJellyfinAndSkipper>[2];
   openPostgres?: typeof PostgresDatabase.open;
@@ -63,6 +65,7 @@ interface ImportOptions {
 
 export async function importJellyfinSqlite(argv: readonly string[], {
   environment = process.env,
+  relocation,
   createSource = (filename, options) => new SqliteDatabase(filename, options),
   createSourceSnapshot,
   openPostgres = options => PostgresDatabase.open(options),
@@ -142,6 +145,7 @@ export async function importJellyfinSqlite(argv: readonly string[], {
     const transferOptions = {
       instanceBinding: bindingInput.value,
       portableMountContract: contractInput.value,
+      ...relocation && { relocation },
     };
     try { result = await transfer(source, target, transferOptions); }
     catch (cause) {

@@ -828,6 +828,57 @@ test('a committed PostgreSQL receipt makes a lost COMMIT acknowledgement idempot
   } finally { source.close(); backing.close(); }
 });
 
+test('moving an instance rebinds library definitions both ways while retaining media paths and identities', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'mm-relocate-'));
+  const source = new SqliteDatabase(':memory:', { create: true });
+  const backing = new SqliteDatabase(':memory:', { create: true });
+  const store: MockTransferStore = {
+    database: backing, insertions: 0,
+    control: { instanceBinding: null, nativeEnvelope: null, transferReceipt: null }
+  };
+  const at = (name: string) => ({ programData: 'C:\\' + name, metadata: 'C:\\' + name + '\\metadata' });
+  const roots = { instanceStatePaths: at('Before'), targetInstanceStatePaths: at('After') };
+  const location = (name: string) => 'C:\\' + name + '\\root\\default\\Archive';
+  const data = (name: string) => JSON.stringify({ PhysicalLocationsList: [location(name), 'Z:\\Movies'],
+    Custom: location('Before') });
+  const where = { Id: fixtureIds.BaseItems };
+  const check = async (database: SqliteDatabase, name: string) => {
+    const [row] = await database.rows('BaseItems', { where });
+    assert.equal(row.Path, location(name));
+    assert.equal(row.Data, data(name));
+  };
+  try {
+    await seedPortableTables(source);
+    await source.update('BaseItems', where, { Path: location('Before'), Data: data('Before'),
+      Type: 'MediaBrowser.Controller.Entities.CollectionFolder', ChannelId: null });
+    const before = await databaseDigest(source);
+    const options = { instanceBinding, portableMountContract, relocation: roots };
+    const migrated = await transferDatabase(source, new MockPostgresTarget(store), options);
+    assert.deepEqual(await databaseDigest(source), before);
+    assert.deepEqual(await databaseDigest(backing), migrated.tables);
+    await check(backing, 'After');
+    const insertions = store.insertions;
+    await transferDatabase(source, new MockPostgresTarget(store), options);
+    assert.equal(store.insertions, insertions);
+    await assert.rejects(transferDatabase(source, new MockPostgresTarget(store), {
+      ...options, relocation: { ...roots, targetInstanceStatePaths: at('Other') },
+    }), /different transfer receipt/);
+    const file = path.join(directory, 'restored.db');
+    const restore = { instanceStatePaths: at('After'), targetInstanceStatePaths: at('Return') };
+    const exported = await exportSynthetic(new MockPostgresTarget(store), file, restore);
+    const returned = new SqliteDatabase(file, { readOnly: true });
+    try {
+      await check(returned, 'Return');
+      assert.deepEqual(await databaseDigest(returned), exported.tables);
+    } finally { returned.close(); }
+    await check(backing, 'After');
+  } finally {
+    source.close();
+    backing.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('SQLite import preserves native internal and HTTP image/channel paths without changing source hashes', async () => {
   const source = new SqliteDatabase(':memory:', { create: true });
   const backing = new SqliteDatabase(':memory:', { create: true });

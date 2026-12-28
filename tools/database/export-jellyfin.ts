@@ -4,7 +4,7 @@ import { isServerIdentity } from '../../src/core/server-identity.js';
 import { openSkipperPublication, stageSkipperData } from './intro-skipper-data.ts';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { verifyPostgresTransferContract } from '../../src/database/postgres-transfer-contract.js';
-import { exportCurrentSqlite } from '../../src/migration/database-transfer.js';
+import { exportCurrentSqlite, type InstanceRelocation } from '../../src/migration/database-transfer.js';
 import { pendingJellyfinLogins } from '../../src/migration/jellyfin-stream.js';
 import { canonicalPortableMountContract } from '../../src/storage/portable-mount-contract.js';
 import {
@@ -37,6 +37,7 @@ captured databases to the chosen directory alongside the Jellyfin database.
 `;
 
 interface ExportOptions {
+  relocation?: InstanceRelocation;
   environment?: NodeJS.ProcessEnv;
   openPostgres?: typeof PostgresDatabase.open;
   verifyPostgres?: (database: PostgresDatabase) => unknown;
@@ -46,6 +47,7 @@ interface ExportOptions {
 
 export async function exportJellyfinSqlite(argv: readonly string[], {
   environment = process.env,
+  relocation,
   openPostgres = options => PostgresDatabase.open(options),
   verifyPostgres = database => verifyPostgresTransferContract(database, {
     requirePinnedEnvelope: true,
@@ -81,7 +83,10 @@ export async function exportJellyfinSqlite(argv: readonly string[], {
   let skipper: Awaited<ReturnType<typeof stageSkipperData>> | undefined;
   try {
     await verifyPostgres(source);
-    const exportOptions: NonNullable<Parameters<typeof exportCurrentSqlite>[2]> = targetContract ? { targetPortableMountContract: targetContract } : {};
+    const exportOptions: NonNullable<Parameters<typeof exportCurrentSqlite>[2]> = {
+      ...targetContract && { targetPortableMountContract: targetContract },
+      ...relocation && { instanceStatePaths: relocation.instanceStatePaths, targetInstanceStatePaths: relocation.targetInstanceStatePaths },
+    };
     const companion = options['--intro-skipper-output'] && path.resolve(options['--intro-skipper-output']);
     if (companion) publication = await openSkipperPublication(companion, output);
     const stage = publication?.stage;

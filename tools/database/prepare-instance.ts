@@ -7,6 +7,7 @@ import { inspectInstanceConfiguration } from '../../src/configuration.js';
 import { withCleanup } from '../../src/core/operation-failure.js';
 import { createInstanceSeed, writeInitialSettings } from '../../src/migration/instance-seed.js';
 import { discoverInstanceState } from '../../src/migration/instance-state.js';
+import type { InstanceRelocation } from '../../src/migration/database-transfer.js';
 import { verifyProductionDatabaseContract } from '../../src/production-target.js';
 import { cliError, databaseCliExitCodes, parseNamedOptions, readExplicitPostgresSchema,
   readExplicitPostgresUrl, runDatabaseCli } from './cli-common.ts';
@@ -61,7 +62,7 @@ export async function prepareInstance(argv: readonly string[], environment = pro
 export async function importPreparedDatabase(instanceRoot: string, sqlite: string, serverId: string, digest: string,
   variable: string, schema: string, contract: string | undefined, environment: NodeJS.ProcessEnv,
   createSourceSnapshot?: NonNullable<Parameters<typeof importJellyfinSqlite>[1]>['createSourceSnapshot'],
-  checkGeneration?: () => Promise<void>) {
+  checkGeneration?: () => Promise<void>, relocation?: InstanceRelocation) {
   const temporary = await mkdtemp(path.join(tmpdir(), 'mm-prepare-'));
   return withCleanup(async () => {
     const binding = path.join(temporary, 'binding.json'), mounts = contract ?? path.join(temporary, 'mounts.json');
@@ -69,7 +70,7 @@ export async function importPreparedDatabase(instanceRoot: string, sqlite: strin
     if (!contract) await writeFile(mounts, '{"mounts":[]}', { mode: 0o600, flag: 'wx' });
     const result = await importJellyfinSqlite(['--source', sqlite, '--schema', schema,
       '--postgres-url-env', variable, '--instance-binding', binding, '--mount-contract', mounts], {
-      environment, createSourceSnapshot,
+      environment, createSourceSnapshot, relocation,
       async initializeTarget(database) {
         if (checkGeneration) await checkGeneration();
         const current = await inspectInstanceConfiguration(instanceRoot);

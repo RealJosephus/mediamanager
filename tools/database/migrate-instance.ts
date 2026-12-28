@@ -97,6 +97,13 @@ export async function migrateInstance(argv: readonly string[], environment = pro
     throw new Error('Insufficient space for the main database copy. Review compact mode or choose another volume.');
 
   const target = path.join(bundle, 'instance'), stage = path.join(bundle, '.staging');
+  // Jellyfin keeps library definitions under the program data root. Both
+  // directions must use the final name, never the temporary staging path.
+  const relocation = {
+    instanceStatePaths: { programData: paths.data, metadata: paths.metadata ?? path.join(paths.data, 'metadata') },
+    targetInstanceStatePaths: { programData: path.join(target, 'data'),
+      metadata: metadataMode === 'reuse' ? paths.metadata! : path.join(target, 'data/metadata') },
+  };
   const sections = Object.entries(paths).map(([name, root]) => {
     const destination = path.join(stage, name === 'metadata' ? 'data/metadata' : name);
     const exclude = new Set(roots.filter(other => root && other !== root && inside(root, other))
@@ -150,11 +157,11 @@ export async function migrateInstance(argv: readonly string[], environment = pro
           return { ...reserved, close: () => undefined };
         } : reserveStoppedSqlite;
         return await importPreparedDatabase(stage, compact ? sqlite : file, serverId, digest, variable, schema,
-          args['--mount-contract'], environment, snapshot, check);
+          args['--mount-contract'], environment, snapshot, check, relocation);
       }
       const plugin = path.join(bundle, '.plugin-snapshot');
       const exported = await exportJellyfinSqlite([...pg, '--expect-server-id', serverId,
-        '--output', file, '--intro-skipper-output', plugin], { environment });
+        '--output', file, '--intro-skipper-output', plugin], { environment, relocation });
       const issues = await reconcileSkipperCopies(path.join(path.dirname(file), 'introskipper'), plugin, {
         files: (exported.introSkipperDatabases ?? []).map(name => ({ name })), baseline: exported.introSkipperCapture,
       });
