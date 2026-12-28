@@ -17,7 +17,8 @@ import { tableDefinition, quoteIdentifier as q } from '../../database/model.js';
 import { searchHistoryClient, searchHistoryKey } from '../../sessions/search-history.js';
 import { failureProperty } from '../../core/operation-failure.js';
 import { subtitlePermissionKinds } from '../../users/subtitle-permissions.js';
-import { ambiguousPolicyDirectories, importedAccount } from './account-policy.js';
+import { ambiguousPolicyDirectories, importedAccount, ownerPermissions } from './account-policy.js';
+import { importedPreferences } from './account-preferences.js';
 import {
   itemTypes,
   musicArtistType,
@@ -464,8 +465,11 @@ export async function writeJellyfin(database: WriterDatabase, changes: Iterable<
         const account = source.users.get(id);
         const original: unknown = account ? JSON.parse(String(account.data)) : {};
         const admin = id === adminId;
+        ambiguousPolicies ??= ambiguousPolicyDirectories(source.users.values());
         const access = admin ? undefined : await importedAccount(embyRoot, original, account?.guid, id, report,
-          ambiguousPolicies ??= ambiguousPolicyDirectories(source.users.values()), folderId);
+          ambiguousPolicies, folderId);
+        const permissions = access?.permissions ?? await ownerPermissions(embyRoot, original, account?.guid, ambiguousPolicies);
+        const profile = await importedPreferences(embyRoot, original, account?.guid, id, report, ambiguousPolicies, folderId);
         const internal = writeStatement(db, 'SELECT COALESCE(MAX(InternalId),0)+1 AS next FROM Users').get()?.next;
         insert(db, 'Users', {
           ...defaults('Users'),
@@ -476,20 +480,18 @@ export async function writeJellyfin(database: WriterDatabase, changes: Iterable<
           AuthenticationProviderId: AUTHENTICATION_PROVIDER,
           PasswordResetProviderId: PASSWORD_RESET_PROVIDER,
           Password: admin ? adminHash : access?.password ?? inaccessible,
-          RememberAudioSelections: 1,
-          RememberSubtitleSelections: 1,
           EnableUserPreferenceAccess: 1,
+          ...profile.settings,
           ...access?.settings,
         });
         if (admin) createdAdminId = id;
         for (const [i, name] of permissionNames.entries()) {
-          const permission = admin
-            ? name === 'IsAdministrator' || name === 'EnableMediaPlayback' || name === 'EnableAllFolders'
-            : access?.permissions.has(name);
-          insert(db, 'Permissions', { UserId: id, Kind: i, Value: permission ? 1 : 0, RowVersion: 0 });
+          insert(db, 'Permissions', { UserId: id, Kind: i, Value: permissions.has(name) ? 1 : 0, RowVersion: 0 });
         }
+        for (const custom of profile.custom) insert(db, 'CustomItemDisplayPreferences', custom);
+        for (const pref of [...profile.preferences, ...access?.preferences ?? []])
+          insert(db, 'Preferences', { UserId: id, ...pref, RowVersion: 0 });
         if (access) {
-          for (const pref of access.preferences) insert(db, 'Preferences', { UserId: id, ...pref, RowVersion: 0 });
           for (const schedule of access.schedules) insert(db, 'AccessSchedules', { UserId: id, ...schedule });
           for (const action of ['download', 'remove'] as const) {
             if (access.subtitles[action]) insert(db, 'Permissions', { UserId: id, Kind: subtitlePermissionKinds[action], Value: 1, RowVersion: 0 });

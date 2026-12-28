@@ -200,18 +200,26 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   fixture.emby.exec('CREATE TABLE UserDataKeys2(Id INTEGER PRIMARY KEY, UserDataKey TEXT UNIQUE)');
   const users = fixture.emby.prepare('INSERT INTO accounts.LocalUsersv2 VALUES(?,?,?)');
   users.run(1, toBlob(exchangeId(1)), JSON.stringify({ Name: 'Viewer', Password: 'never print credentials' }));
-  users.run(2, toBlob(exchangeId(2)), JSON.stringify({ Name: 'Alice', Policy: { IsDisabled: false, IsAdministrator: true } }));
+  users.run(2, toBlob(exchangeId(2)), JSON.stringify({ Name: 'Alice',
+    Policy: { IsDisabled: false, IsAdministrator: true, EnableVideoPlaybackTranscoding: false } }));
   const readerPassword = randomUUID();
   const readerVerifier = await createPasswordHash(readerPassword);
   users.run(3, toBlob(exchangeId(3)), JSON.stringify({ Name: 'Reader', Password: readerVerifier, UsesIdForConfigurationPath: true,
-    Policy: { IsDisabled: true, EnableContentDeletion: true } }));
+    Policy: { IsDisabled: true, EnableContentDeletion: true }, Configuration: { AudioLanguagePreference: 'de' } }));
   users.run(4, toBlob(exchangeId(4)), JSON.stringify({ Name: 'Inactive', Password: readerVerifier,
     Policy: { IsDisabled: true, IsAdministrator: true, EnableMediaPlayback: true, EnableAllDevices: true } }));
   users.run(5, toBlob(exchangeId(5)), JSON.stringify({ Name: 'Local', Password: createHash('sha1').update(readerPassword).digest('hex'),
+    Configuration: { EnableNextEpisodeAutoPlay: false, PlayDefaultAudioTrack: false, EnableLocalPassword: true },
     Policy: { IsDisabled: false, IsAdministrator: false, EnableAllDevices: true, EnableAllFolders: false } }));
   const source = await stoppedEmby(fixture), instance = path.join(fixture.directory, 'Imported');
   const reader = path.join(source, 'config/users', exchangeId(3).replaceAll('-', ''));
   await mkdir(reader, { recursive: true });
+  const playbackSettings = '<UserConfiguration><AudioLanguagePreference>fr,zh-CN</AudioLanguagePreference>' +
+    '<SubtitleLanguagePreference>ja</SubtitleLanguagePreference><SubtitleMode>HearingImpaired</SubtitleMode>' +
+    '<HidePlayedInLatest>false</HidePlayedInLatest><RememberSubtitleSelections>false</RememberSubtitleSelections>' +
+    '<IntroSkipMode>ShowButton</IntroSkipMode><ResumeRewindSeconds>12</ResumeRewindSeconds>' +
+    '<EnableLocalPassword>true</EnableLocalPassword><EnableContentDeletion>true</EnableContentDeletion></UserConfiguration>';
+  await writeFile(path.join(reader, 'config.xml'), playbackSettings);
   await writeFile(path.join(reader, 'policy.xml'), '<UserPolicy><IsAdministrator>false</IsAdministrator><IsDisabled>false</IsDisabled>' +
     '<EnableAllDevices>true</EnableAllDevices><EnableMediaPlayback>true</EnableMediaPlayback><EnableAllFolders>true</EnableAllFolders>' +
     '<BlockedTags><string>Restricted</string></BlockedTags><EnableRemoteAccess>false</EnableRemoteAccess>' +
@@ -314,12 +322,34 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
     const { User } = await login.json();
     assert.equal(User.Name, 'Alice');
     assert.equal(User.Policy.IsAdministrator, true);
+    assert.equal(User.Policy.EnableMediaPlayback, true);
+    assert.equal(User.Policy.EnableAudioPlaybackTranscoding, true);
+    assert.equal(User.Policy.EnableVideoPlaybackTranscoding, false);
+    assert.equal(User.Policy.EnablePlaybackRemuxing, true);
+    assert.equal(User.Policy.EnableContentDeletion, false);
+    assert.equal(User.Policy.EnableRemoteAccess, false);
+    assert.equal(User.Configuration.PlayDefaultAudioTrack, true);
+    assert.equal(User.Configuration.EnableNextEpisodeAutoPlay, true);
     const signIn = (Username: string) => fetch(base + '/Users/AuthenticateByName', { method: 'POST', signal: t.signal,
       headers: { 'Content-Type': 'application/json', Authorization: 'MediaBrowser Client="Setup", Device="Isolated", DeviceId="reader", Version="1"' },
       body: JSON.stringify({ Username, Pw: readerPassword }) });
     const reply = await signIn('Reader');
     assert.equal(reply.status, 200);
-    const { User: { Policy } } = await reply.json();
+    const { User: { Policy, Configuration }, AccessToken } = await reply.json();
+    assert.equal(Configuration.AudioLanguagePreference, 'fr');
+    assert.equal(Configuration.SubtitleLanguagePreference, 'ja');
+    assert.equal(Configuration.SubtitleMode, 'Always');
+    assert.equal(Configuration.EnableLocalPassword, false);
+    assert.equal(Configuration.HidePlayedInLatest, false);
+    assert.equal(Configuration.RememberSubtitleSelections, false);
+    const profile = await fetch(base + '/emby/Users/Me', { signal: t.signal, headers: {
+      Authorization: 'MediaBrowser Client="Setup", Device="Isolated", DeviceId="reader", Version="1", Token="' + AccessToken + '"' } });
+    assert.equal(profile.status, 200);
+    const projected = (await profile.json()).Configuration;
+    assert.equal(projected.AudioLanguagePreference, 'fr,zh-CN');
+    assert.equal(projected.SubtitleMode, 'HearingImpaired');
+    assert.equal(projected.IntroSkipMode, 'ShowButton');
+    assert.equal(projected.ResumeRewindSeconds, 12);
     assert.equal(Policy.IsAdministrator, false);
     assert.equal(Policy.IsDisabled, false);
     assert.equal(Policy.EnableAllFolders, true);
@@ -332,11 +362,16 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
     assert.ok([401, 403].includes((await signIn('Inactive')).status));
     const localLogin = await signIn('Local');
     assert.equal(localLogin.status, 200);
-    assert.equal((await localLogin.json()).User.Policy.EnableAllFolders, false);
+    const localUser = (await localLogin.json()).User;
+    assert.equal(localUser.Policy.EnableAllFolders, false);
+    assert.equal(localUser.Configuration.EnableNextEpisodeAutoPlay, false);
+    assert.equal(localUser.Configuration.PlayDefaultAudioTrack, false);
+    assert.equal(localUser.Configuration.EnableLocalPassword, false);
     assert.equal(await outstanding(), 0);
   } finally { await runtime.close(); }
   const returned = path.join(fixture.directory, 'Returned');
   await runEmby('export', ['--source', instance, '--output', returned, ...args]);
+  assert.equal(await readFile(path.join(returned, path.relative(source, reader), 'config.xml'), 'utf8'), playbackSettings);
   assert.equal((await runEmby('inspect', ['--source', returned])).counts.users, 5);
 });
 

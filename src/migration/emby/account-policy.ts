@@ -5,7 +5,7 @@ import { decodeConfigurationXml } from '../../core/configuration-xml.js';
 import { failureProperty } from '../../core/operation-failure.js';
 import { readXml } from '../../core/xml.js';
 import { protectImportedPassword, transferablePassword } from '../../core/password.js';
-import { days, nativeGuid, permissionNames, preferenceNames, unratedItems, type UserPermission } from '../../users/native.js';
+import { days, defaultPermissions, nativeGuid, permissionNames, preferenceNames, unratedItems, type UserPermission } from '../../users/native.js';
 import { subtitlePermissions, type SubtitlePermissions } from '../../users/subtitle-permissions.js';
 import { fromBlob, statement } from './format.js';
 import type { ExchangeReport } from './exchange-contracts.js';
@@ -42,10 +42,10 @@ export function ambiguousPolicyDirectories(users: Iterable<unknown>) {
   return ambiguous;
 }
 
-async function filePolicy(root: string, directory: string): Promise<Policy | undefined> {
+async function userXml(root: string, directory: string, member: 'policy.xml' | 'config.xml') {
   let file = root;
-  const target = path.join(root, 'config', 'users', directory, 'policy.xml');
-  for (const name of ['config', 'users', directory, 'policy.xml']) {
+  const target = path.join(root, 'config', 'users', directory, member);
+  for (const name of ['config', 'users', directory, member]) {
     file = path.join(file, name);
     const info = await lstat(file).catch(error => {
       if (failureProperty(error, 'code') !== 'ENOENT') throw error;
@@ -54,7 +54,26 @@ async function filePolicy(root: string, directory: string): Promise<Policy | und
     if (info.isSymbolicLink() || (file === target
       ? !info.isFile() || info.size > 4 * 1024 * 1024 : !info.isDirectory())) throw Error('Invalid policy path');
   }
-  const xml = readXml(decodeConfigurationXml(await readFile(file)));
+  return readXml(decodeConfigurationXml(await readFile(file)));
+}
+
+export async function accountConfiguration(root: string | undefined, account: unknown, guid: unknown, ambiguous: ReadonlySet<string>) {
+  const directory = policyDirectory(account, guid);
+  if (ambiguous.has(directory.normalize().toUpperCase())) throw Error('Ambiguous account path');
+  const xml = root && await userXml(root, directory, 'config.xml');
+  if (!xml) return failureProperty(account, 'Configuration');
+  if (xml.name !== 'UserConfiguration') throw Error('Invalid user configuration');
+  const fields: Record<string, unknown> = Object.create(null);
+  for (const node of xml.children) {
+    if (Object.hasOwn(fields, node.name)) throw Error('Repeated configuration field');
+    fields[node.name] = node.children.length ? node.children.map(child => child.text) : node.text.trim();
+  }
+  return fields;
+}
+
+async function filePolicy(root: string, directory: string): Promise<Policy | undefined> {
+  const xml = await userXml(root, directory, 'policy.xml');
+  if (!xml) return;
   if (xml.name !== 'UserPolicy') throw Error('Invalid policy document');
   const policy: Policy = {};
   for (const field of [...flags, ...numbers, ...lists, 'AuthenticationProviderId', 'AccessSchedules']) {
@@ -127,6 +146,22 @@ export async function activeAdministrator(root: string, account: unknown, guid: 
     const policy = await sourcePolicy(root, account, guid, ambiguous);
     return policy.IsAdministrator === true && policy.IsDisabled === false && !policy.LockedOutDate;
   } catch { return false; }
+}
+
+// An explicitly selected owner gets the local playback capabilities of
+// a normal first account. Preserve source opt-outs. Do not copy the full
+// default grant set (it includes sharing, downloading and remote access).
+export async function ownerPermissions(root: string | undefined, account: unknown, guid: unknown, ambiguous: ReadonlySet<string>) {
+  const permissions = new Set<UserPermission>(['IsAdministrator', 'EnableAllFolders']);
+  const policy: Policy = await sourcePolicy(root, account, guid, ambiguous).catch(() => ({}));
+  const defaults = defaultPermissions();
+  for (const name of ['EnableMediaPlayback', 'EnablePlaybackRemuxing', 'EnableAudioPlaybackTranscoding',
+    'EnableVideoPlaybackTranscoding', 'ForceRemoteSourceTranscoding'] as const) {
+    if (policy[name] ?? defaults[name]) permissions.add(name);
+  }
+  if ((policy.IsHidden ?? defaults.IsHidden) || policy.IsHiddenRemotely || policy.IsHiddenFromUnusedDevices)
+    permissions.add('IsHidden');
+  return permissions;
 }
 
 /** Read the stopped source before aliasing its ID or changing its login.

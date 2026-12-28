@@ -96,6 +96,13 @@ export function embyUserFields<T extends { Configuration: object; Policy?: unkno
 // Keep server-owned preferences separate from the replaceable UserSettings dictionary.
 const scope = { ItemId: '00000000-0000-0000-0000-000000000000', Client: 'emby-userconfiguration' };
 
+export function newEmbyPreferenceRows(id: string, settings: Partial<EmbyPreferences>) {
+  return (Object.keys(defaults) as (keyof EmbyPreferences)[]).flatMap(Key => {
+    const value = settings[Key];
+    return value == null || value === defaults[Key] ? [] : [{ ...scope, UserId: nativeGuid(id), Key, Value: String(value) }];
+  });
+}
+
 export async function readEmbyPreferenceList(database: UserDatabase, ids: readonly string[]): Promise<EmbyPreferences[]> {
   if (!ids.length) return [];
   const keys = ids.map(nativeGuid);
