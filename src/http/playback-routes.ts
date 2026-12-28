@@ -1,6 +1,6 @@
 import { HttpResult, BindingError, member, queryValue, booleanValue, integerValue, guidValue, httpError } from './binding.js';
 import { validatePlaybackBody } from './playback-binding.js';
-import { embyAudioSources } from './emby-dto.js';
+import { embyPlaybackSources } from './emby-dto.js';
 import type { LyricService } from '../lyrics/service.js';
 import { bindOpenLiveStreamBody, bindOpenLiveStreamQuery, openLiveStreamOptions, bindCloseLiveStreamQuery,
   bindLiveStreamFileContainer } from './live-stream-binding.js';
@@ -189,9 +189,10 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
   }
   for (const method of ['GET', 'POST']) add(method, '/Items/{itemId}/PlaybackInfo', async context => {
     const options = method === 'POST' || context.embyClient ? bindPlayback(context) : {};
-    const info = await playback.info(itemId(context), { ...options, auth: context.auth, user: await user(context, options.UserId),
+    const id = itemId(context), viewer = await user(context, options.UserId);
+    const info = await playback.info(id, { ...options, auth: context.auth, user: viewer,
       posted: method === 'POST', embyClient: context.embyClient, remoteEndPoint: context.remoteEndPoint, request: context.request, signal: context.signal });
-    const result = context.embyClient ? embyAudioSources(info, options.SubtitleStreamIndex) : info;
+    const result = context.embyClient ? embyPlaybackSources(info, options.SubtitleStreamIndex, viewer) : info;
     return new HttpResult(200, result, { headers: { 'Cache-Control': 'private, no-store' } });
   }, { body: method === 'POST', optionalBody: true, bindBody: validatePlaybackBody });
   for (const method of ['GET', 'HEAD']) add(method, '/Audio/{itemId}/universal', async context => {

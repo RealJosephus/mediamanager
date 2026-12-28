@@ -1,5 +1,6 @@
 import { BindingError, guidValue, member, type ParsedRequestBody } from './binding.js';
 import { cloneNativeValue } from '../core/json.js';
+import { selectDefaultTracks } from '../library/media-streams.js';
 import { userDataCopyOptions } from '../users/user-data-copy.js';
 import { embyUserFields, skipModes, type EmbyPreferences } from '../users/emby-preferences.js';
 import type { UserService } from '../users/user-service.js';
@@ -51,10 +52,40 @@ function audioTracks(value: Record<string, unknown>, selected?: unknown) {
   return projected;
 }
 
-export function embyAudioSources(value: unknown, selected?: unknown): unknown {
+type Viewer = Pick<UserSnapshot, 'SubtitleLanguagePreference' | 'playbackPreferences'>;
+
+// The Emby player can temporarily replace Off or a forced-only track after
+// a skip. The full dialogue track is independent of remembered selection.
+// Work on copies so scoring this alternative cannot change the playback plan.
+function rewindSource(source: Record<string, unknown>, viewer?: Viewer | null) {
+  const preferences = viewer?.playbackPreferences;
+  if (!preferences?.showSubtitlesOnSkipBack || source.IsInfiniteStream || !Array.isArray(source.MediaStreams)) return source;
+  const streams = source.MediaStreams.filter(isObject);
+  if (!streams.some(stream => stream.Type === 'Video')) return source;
+  const subtitles = streams.filter(stream => stream.Type === 'Subtitle');
+  const counts = new Map<number, number>();
+  for (const { Index } of subtitles) {
+    if (typeof Index === 'number' && Number.isSafeInteger(Index) && Index >= 0)
+      counts.set(Index, (counts.get(Index) ?? 0) + 1);
+  }
+  const alternative: Parameters<typeof selectDefaultTracks>[0] = {
+    MediaStreams: subtitles.flatMap(track => {
+      if (track.IsForced || track.DeliveryMethod === 'Encode' || typeof track.Index !== 'number'
+        || counts.get(track.Index) !== 1) return [];
+      return [{ Type: 'Subtitle', Index: track.Index, IsExternal: !!track.IsExternal, IsDefault: !!track.IsDefault,
+        IsHearingImpaired: !!track.IsHearingImpaired, Language: typeof track.Language === 'string' ? track.Language : null }];
+    }),
+  };
+  selectDefaultTracks(alternative, { MediaType: 'Video' }, { SubtitleMode: 'Always',
+    SubtitleLanguagePreference: viewer?.SubtitleLanguagePreference, playbackPreferences: preferences });
+  const index = alternative.DefaultSubtitleStreamIndex;
+  return index == null ? source : { ...source, FullSubtitleStreamIndex: index };
+}
+
+export function embyPlaybackSources(value: unknown, selected?: unknown, viewer?: Viewer | null): unknown {
   if (!isObject(value) || !Array.isArray(value.MediaSources)) return value;
   const sources = value.MediaSources;
-  const projected = sources.map(source => isObject(source) ? audioTracks(source, selected) : source);
+  const projected = sources.map(source => isObject(source) ? rewindSource(audioTracks(source, selected), viewer) : source);
   if (projected.every((source, i) => source === sources[i])) return value;
   return { ...value, MediaSources: projected };
 }
@@ -80,7 +111,7 @@ export function embyLibraryItem(value: unknown): unknown {
   }
   if (isObject(value) && (value.Type === 'Audio' || value.Type === 'AudioBook')) {
     const audio = value.Type === 'AudioBook' ? { ...value, Type: 'Audio', SupportsResume: true } : value;
-    return embyAudioSources(audioTracks(audio));
+    return embyPlaybackSources(audioTracks(audio));
   }
   if (!isObject(value) || (value.Type !== 'CollectionFolder' && value.Type !== 'UserView')) return value;
   const kind = String(value.CollectionType ?? '').toLowerCase();

@@ -101,9 +101,25 @@ test('hosted Emby Web saves accessible captions and selects an SDH track after a
     assert.equal(subtitle?.Language, 'por');
     assert.equal(subtitle?.IsHearingImpaired, true);
   };
-  verify((await response.json()).MediaSources[0]);
+  const negotiated = (await response.json()).MediaSources[0];
+  verify(negotiated);
+  assert.equal(negotiated.FullSubtitleStreamIndex, negotiated.DefaultSubtitleStreamIndex);
   const detail = '/emby/Users/' + fixture.userId + '/Items/' + movie;
   verify((await read(detail)).MediaSources[0]);
+  const path = '/Items/' + movie + '/PlaybackInfo?UserId=' + fixture.userId;
+  assert.equal(Object.hasOwn((await read(path)).MediaSources[0], 'FullSubtitleStreamIndex'), false);
+  const userSettings = async (value: object) => {
+    const saved = await fixture.administratorRequest('/emby' + account + '/Configuration/Partial', { method: 'POST', body: value });
+    assert.equal(saved.status, 204);
+    return (await read('/emby' + path)).MediaSources[0];
+  };
+  const forced = await userSettings({ SubtitleMode: 'OnlyForced' });
+  assert.equal(forced.DefaultSubtitleStreamIndex ?? -1, -1);
+  const alternative = forced.MediaStreams.find((track: Stream) => track.Type === 'Subtitle' && track.Index === forced.FullSubtitleStreamIndex);
+  assert.equal(alternative?.Language, 'por');
+  const disabled = await userSettings({ ShowSubtitlesOnSkipBack: false });
+  assert.equal(Object.hasOwn(disabled, 'FullSubtitleStreamIndex'), false);
+  assert.equal(disabled.DefaultSubtitleStreamIndex ?? -1, -1);
   await settled();
   await check();
 });

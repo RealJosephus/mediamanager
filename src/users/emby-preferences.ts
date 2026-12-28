@@ -15,6 +15,7 @@ export interface PlaybackPreferences {
   audioLanguages?: readonly string[];
   subtitleLanguages?: readonly string[];
   hearingImpaired?: boolean;
+  showSubtitlesOnSkipBack?: boolean;
 }
 
 const defaults: EmbyPreferences = {
@@ -65,6 +66,7 @@ export function playbackPreferences(config: object, settings: EmbyPreferences): 
     audioLanguages: list('AudioLanguagePreference', settings.AudioLanguages),
     subtitleLanguages: list('SubtitleLanguagePreference', settings.SubtitleLanguages),
     hearingImpaired: settings.PreferHearingImpaired && (fields.SubtitleMode === 'Always' || fields.SubtitleMode === always),
+    showSubtitlesOnSkipBack: settings.ShowSubtitlesOnSkipBack,
   };
 }
 
