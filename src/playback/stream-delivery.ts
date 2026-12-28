@@ -152,9 +152,12 @@ async function openRawMedia(storage: DeliveryStorage, path: string, options: Sto
     const { statusCode } = handle;
     if (statusCode === 416 && !hasMediaTransform(metadata) && matchesMediaValidator(validator, metadata)
       && confirmsEndOfMedia(options.rangeHeader, metadata)) {
-      // Storage error pages can contain the upstream address. Return only EOF.
-      return { statusCode, headers: { ...modeHeaders('server'), 'content-range': metadata.get('content-range')!,
-        'accept-ranges': 'bytes', 'content-length': '0' }, stream: [], close: () => handle.close() };
+      // Keep the verified file identity and length, never the storage error page.
+      const tag = metadata.get('etag'), modified = metadata.get('last-modified');
+      return { statusCode, entityTag: isEntityTag(tag) ? tag : undefined,
+        headers: { ...modeHeaders('server'), 'content-range': metadata.get('content-range')!,
+          ...(modified && { 'last-modified': modified }), 'accept-ranges': 'bytes', 'content-length': '0' },
+        stream: [], close: () => handle.close() };
     }
     if (statusCode !== 200 && statusCode !== 206) {
       throw httpError(statusCode >= 400 && statusCode <= 599 && statusCode !== 416 ? statusCode : 502,

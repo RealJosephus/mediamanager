@@ -309,10 +309,12 @@ export class HttpAdapter implements StorageAdapter {
       scope.progress();
       const statusCode = upstream.statusCode;
       if (statusCode === undefined) throw new StorageError('invalid-response', 'The HTTP source did not return a status code.');
-      if (statusCode >= 200 && statusCode < 300 && isTransformedResponse(upstream.headersDistinct)) {
+      const originalBytes = options.identityEncoding || options.range;
+      if ((statusCode >= 200 && statusCode < 300 || originalBytes && statusCode === 416)
+        && isTransformedResponse(upstream.headersDistinct)) {
         throw new StorageError('invalid-response', 'The HTTP source returned transformed media.');
       }
-      if ((options.identityEncoding || options.range) && (statusCode === 200 || statusCode === 206 || statusCode === 416)
+      if (originalBytes && (statusCode === 200 || statusCode === 206 || statusCode === 416)
         && !validMediaVersion(upstream.headersDistinct)) {
         throw new StorageError('invalid-response', 'The HTTP source returned ambiguous media validators.');
       }
@@ -320,8 +322,11 @@ export class HttpAdapter implements StorageAdapter {
         && (upstream.headers['content-encoding'] ?? 'identity').toLowerCase() !== 'identity') {
         throw new StorageError('invalid-response', 'The HTTP source encoded a raw byte response.');
       }
-      if (statusCode === 206 && (options.identityEncoding || options.range) && isMultipartResponse(upstream.headersDistinct['content-type'])) {
+      if (originalBytes && (statusCode === 200 || statusCode === 206) && isMultipartResponse(upstream.headersDistinct['content-type'])) {
         throw new StorageError('invalid-response', 'The HTTP source returned multiple parts for a single range.');
+      }
+      if (originalBytes && statusCode === 200 && upstream.headersDistinct['content-range'] !== undefined) {
+        throw new StorageError('invalid-response', 'The HTTP source included a range on a full response.');
       }
       const { body, wireDecoder } = decodeContent(upstream, upstream.headers['content-encoding'], scope);
       const contentLength = wireDecoder ? null : length(upstream.headers['content-length']);

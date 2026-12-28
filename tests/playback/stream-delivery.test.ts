@@ -54,12 +54,16 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
   const origin = await listen(t, createServer((request, response) => {
     requests.push([request.headers['user-agent'], request.headers.range, request.headers['if-range'], request.headers.authorization]);
     encodings.push(request.headers['accept-encoding']?.toString());
-    if (fault === 'eof' || fault === 'expired') {
-      response.writeHead(416, { 'Content-Range': 'bytes */' + bytes.length, ETag: fault === 'eof' ? '"current"' : '"expired"' });
+    if (['eof', 'empty', 'transformed-eof', 'expired'].includes(fault)) {
+      if (fault === 'transformed-eof') response.setHeader('X-Stream-Raw-Bytes', String(bytes.length));
+      response.writeHead(416, { 'Content-Range': 'bytes */' + (fault === 'empty' ? 0 : bytes.length),
+        'Last-Modified': 'Sun, 06 Nov 1994 08:49:37 GMT', ETag: fault === 'expired' ? '"expired"' : '"current"' });
       response.end('Private storage diagnostics');
       return;
     }
-    if (fault === 'full') {
+    if (['full', 'full-range', 'full-multipart'].includes(fault)) {
+      if (fault === 'full-range') response.setHeader('Content-Range', 'invalid');
+      if (fault === 'full-multipart') response.setHeader('Content-Type', ['video/x-matroska', 'multipart/mixed']);
       response.writeHead(200, { 'Content-Length': bytes.length, ETag: '"replacement"' }).end(bytes);
       return;
     }
@@ -148,7 +152,7 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
     const read = (range: string, version = '"current"') => fetch(app + '/media',
       { method, headers: { Range: range, 'If-Range': version } });
     const range = 'bytes=0-' + end;
-    for (fault of ['multipart', 'encoded', 'adapter', 'stripped', 'window', 'tracks', 'unknown-total']) {
+    for (fault of ['multipart', 'full-multipart', 'full-range', 'encoded', 'adapter', 'stripped', 'window', 'tracks', 'unknown-total']) {
       const rejected = await read(range);
       assert.equal(rejected.status, 502, method + ' ' + fault);
       assert.equal(rejected.headers.has('x-stream-strip-mode'), false);
@@ -174,8 +178,18 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
     const eof = await read(beyond);
     assert.equal(eof.status, 416);
     assert.equal(eof.headers.get('content-range'), 'bytes */' + bytes.length);
+    assert.equal(eof.headers.get('etag'), '"current"');
+    assert.equal(eof.headers.get('last-modified'), 'Sun, 06 Nov 1994 08:49:37 GMT');
     assert.equal(await eof.text(), '');
     assert.equal((await read('bytes=1-')).status, 502);
+    assert.equal((await read('bytes=-8192')).status, 502);
+    fault = 'empty';
+    const empty = await read('bytes=-8192');
+    assert.equal(empty.status, 416);
+    assert.equal(empty.headers.get('content-range'), 'bytes */0');
+    assert.equal(await empty.text(), '');
+    fault = 'transformed-eof';
+    assert.equal((await read(beyond)).status, 502);
     fault = 'expired';
     assert.equal((await read(beyond)).status, 502);
   }
