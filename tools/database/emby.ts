@@ -31,10 +31,10 @@ const usage = [
   'Usage:',
   'emby:inspect -- --source <stopped-Emby-programdata> [--accounts list [--compare-instance <MediaManager-instance> --schema <pg-schema> --postgres-url-env <variable>]]',
   'Use --accounts list only in a private terminal. It prints names, exchange GUIDs and active administrator markers. Review both lists before writing a users map.',
-  'emby:import -- --source <stopped-Emby-programdata> --output <new-MediaManager-instance> --schema <new-pg-schema> --postgres-url-env <variable> [--template <stopped-Jellyfin-instance>] [--mount-contract <json>] [--credits-end preserve|runtime] [--admin-user <Emby-name> --admin-password-env <variable>]',
+  'emby:import -- --source <stopped-Emby-programdata> --output <new-MediaManager-instance> --schema <new-pg-schema> --postgres-url-env <variable> [--template <stopped-Jellyfin-instance>] [--mount-contract <json>] [--credits-end preserve|runtime] [--admin-user <Emby-name> [--admin-password-env <variable>]]',
   'emby:export -- --source <MediaManager-instance> --output <new-Emby-programdata> --schema <pg-schema> --postgres-url-env <variable> [--template <stopped-Emby-programdata>]',
   'Both directions accept --identity-map <users/items GUID JSON>, --asset-roots <JSON array of {id,identityRoot,directory}>, --metadata-root <physical source metadata directory> and --template-metadata-root <physical template metadata directory>.',
-  'Importing accounts into an empty target requires --admin-user and --admin-password-env. The administrator name must uniquely match an Emby account, ignoring case.',
+  'For an empty target choose one unique --admin-user. An active administrator with canKeepPassword can use the original Emby login. To assign a new password, supply --admin-password-env.',
 ].join('\n');
 type ExchangeHooks = Pick<Parameters<typeof exchange>[0], 'afterDatabaseCommit' | 'adminVerifier'>;
 type Inspection = Awaited<ReturnType<typeof inspectEmby>> & { managerAccounts?: { id: string; name: string }[] };
@@ -95,14 +95,14 @@ export async function runEmby(command: string | undefined, argv: readonly string
     : ['--postgres-url', connectionString];
   const common = [...pgarg, '--schema', args['--schema']];
   const envKey = args['--admin-password-env'];
-  if (envKey && !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(envKey)) {
+  if (envKey !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(envKey)) {
     throw new Error('--admin-password-env must name one environment variable.');
   }
   const adminPassword = envKey && environment[envKey];
-  if (Boolean(args['--admin-user']) !== Boolean(adminPassword || adminVerifier) || adminVerifier && adminPassword ||
-    adminPassword && (!adminPassword.isWellFormed() || !clrTrim(adminPassword)))
+  if ((envKey || adminVerifier) && !args['--admin-user'] ||
+    envKey && (adminVerifier !== undefined || !adminPassword?.isWellFormed() || !clrTrim(adminPassword)))
     throw new Error(
-      'An administrator name and nonempty password environment variable must be supplied together',
+      'To assign a password, supply --admin-user and a nonempty password environment variable',
     );
   const contract = args['--mount-contract']
     ? (

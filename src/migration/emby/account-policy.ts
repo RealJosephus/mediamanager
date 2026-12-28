@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { decodeConfigurationXml } from '../../core/configuration-xml.js';
 import { failureProperty } from '../../core/operation-failure.js';
 import { readXml } from '../../core/xml.js';
-import { protectImportedPassword, transferablePassword } from '../../core/password.js';
+import { protectImportedPassword, supportsImportedPassword, transferablePassword } from '../../core/password.js';
 import { days, defaultPermissions, nativeGuid, permissionNames, preferenceNames, unratedItems, type UserPermission } from '../../users/native.js';
 import { subtitlePermissions, type SubtitlePermissions } from '../../users/subtitle-permissions.js';
 import { fromBlob, statement } from './format.js';
@@ -105,14 +105,19 @@ async function filePolicy(root: string, directory: string): Promise<Policy | und
   return policy;
 }
 
-async function localPassword(account: unknown, policy: Policy) {
-  const provider = policy.AuthenticationProviderId || failureProperty(account, 'AuthenticationProviderId');
-  if (provider && provider !== 'Emby.Server.Implementations.Library.DefaultAuthenticationProvider') return;
+function localCredential(account: unknown, policy: Policy) {
+  for (const provider of [policy.AuthenticationProviderId, failureProperty(account, 'AuthenticationProviderId')])
+    if (provider && provider !== 'Emby.Server.Implementations.Library.DefaultAuthenticationProvider') return;
   const encoded = failureProperty(account, 'Password');
   if (typeof encoded !== 'string') return;
-  if (transferablePassword(encoded)) return encoded;
-  if (!failureProperty(account, 'PasswordSalt') && !failureProperty(account, 'Salt'))
-    return protectImportedPassword(encoded);
+  if (transferablePassword(encoded)) return { encoded, legacy: false };
+  if (!failureProperty(account, 'PasswordSalt') && !failureProperty(account, 'Salt') && supportsImportedPassword(encoded))
+    return { encoded, legacy: true };
+}
+
+async function localPassword(account: unknown, policy: Policy) {
+  const credential = localCredential(account, policy);
+  return credential?.legacy ? protectImportedPassword(credential.encoded) : credential?.encoded;
 }
 
 interface AccountAccess {
@@ -141,11 +146,30 @@ async function sourcePolicy(root: string | undefined, account: unknown, guid: un
 
 // Only suggest a live administrator. A matching display name does not
 // establish an administrator role or override a lockout.
-export async function activeAdministrator(root: string, account: unknown, guid: unknown, ambiguous: ReadonlySet<string>) {
+function activeAdministrator(policy: Policy) {
+  return policy.IsAdministrator === true && policy.IsDisabled === false && !policy.LockedOutDate;
+}
+
+function canKeepLogin(policy: Policy) {
+  // The new local owner must be able to sign in on the setup device. A
+  // credential with extra restrictions must never bypass those restrictions.
+  const unrestricted = (key: string) => policy[key] == null || Array.isArray(policy[key]) && policy[key].length === 0;
+  return activeAdministrator(policy) && policy.EnableAllDevices !== false && unrestricted('AccessSchedules')
+    && unrestricted('RestrictedFeatures') && unrestricted('ExcludedSubFolders') && policy.EnableAllFolders !== false;
+}
+
+export async function administratorOptions(root: string, account: unknown, guid: unknown, ambiguous: ReadonlySet<string>) {
   try {
     const policy = await sourcePolicy(root, account, guid, ambiguous);
-    return policy.IsAdministrator === true && policy.IsDisabled === false && !policy.LockedOutDate;
-  } catch { return false; }
+    if (activeAdministrator(policy)) return { administrator: true as const,
+      ...canKeepLogin(policy) && localCredential(account, policy) && { canKeepPassword: true as const } };
+  } catch { /* An unknown policy cannot authorize an existing login. */ }
+  return {};
+}
+
+export async function ownerPassword(root: string, account: unknown, guid: unknown, ambiguous: ReadonlySet<string>) {
+  const policy = await sourcePolicy(root, account, guid, ambiguous);
+  if (canKeepLogin(policy)) return localPassword(account, policy);
 }
 
 // An explicitly selected owner gets the local playback capabilities of

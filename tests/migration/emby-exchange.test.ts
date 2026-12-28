@@ -227,6 +227,32 @@ test('resumed administrator imports verify the account identity and original pas
   await authenticatePassword('Alice', adminPassword, user);
 });
 
+test('a transferable local administrator keeps the Emby login across an interrupted publication', async t => {
+  const fixture = await exchangeFixture(t);
+  const put = fixture.emby.prepare('INSERT INTO accounts.LocalUsersv2 VALUES(?,?,?)');
+  const password = 'Original 本地 🎬', Password = createHash('sha1').update(password).digest('hex');
+  for (const [i, policy] of [
+    {}, { IsDisabled: true }, { IsAdministrator: false }, { LockedOutDate: 123 },
+    { AuthenticationProviderId: 'external' }, { EnableAllDevices: false }, { AccessSchedules: [{ DayOfWeek: 'Monday', StartHour: 1, EndHour: 2 }] },
+  ].entries()) put.run(i + 1, toBlob(exchangeId(i + 1)), JSON.stringify({
+    Name: 'Local' + i, Password, Policy: { IsDisabled: false, IsAdministrator: true, ...policy },
+  }));
+  const source = await stoppedEmby(fixture), output = path.join(fixture.directory, 'manager');
+  const args = { direction: 'import' as const, source, output, adminUser: 'local0' };
+  for (let index = 1; index <= 6; index++) {
+    await assert.rejects(exchange({ ...args, adminUser: 'local' + index }), /cannot be transferred/);
+    await assert.rejects(fs.stat(output), { code: 'ENOENT' });
+  }
+  await assert.rejects(exchange({ ...args, afterDatabaseCommit() { throw new Error('test interruption'); } }), /test interruption/);
+  await assert.rejects(exchange({ ...args, adminPassword: password }), /different inputs/);
+  await assert.rejects(exchange({ ...args, adminUser: 'local2' }), /different inputs/);
+  await exchange(args);
+  const user = withCatalog(output, 'jellyfin', db => db.prepare("SELECT Username,Password FROM Users WHERE Username='Local0'").get());
+  assert.ok(user);
+  assert.notEqual(user.Password, Password);
+  await authenticatePassword('Local0', password, user);
+});
+
 test('new accounts carry explicit Emby subtitle grants without acquiring native upload or administration', async t => {
   const fixture = await exchangeFixture(t);
   const put = fixture.emby.prepare('INSERT INTO accounts.LocalUsersv2 VALUES(?,?,?)');

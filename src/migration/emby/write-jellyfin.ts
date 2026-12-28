@@ -17,7 +17,7 @@ import { tableDefinition, quoteIdentifier as q } from '../../database/model.js';
 import { searchHistoryClient, searchHistoryKey } from '../../sessions/search-history.js';
 import { failureProperty } from '../../core/operation-failure.js';
 import { subtitlePermissionKinds } from '../../users/subtitle-permissions.js';
-import { ambiguousPolicyDirectories, importedAccount, ownerPermissions } from './account-policy.js';
+import { ambiguousPolicyDirectories, importedAccount, ownerPassword, ownerPermissions } from './account-policy.js';
 import { importedPreferences } from './account-preferences.js';
 import {
   itemTypes,
@@ -426,11 +426,19 @@ export async function writeJellyfin(database: WriterDatabase, changes: Iterable<
       const account: unknown = JSON.parse(String(row.data));
       if (equalsIgnoreCase(failureProperty(account, 'Name'), adminUser)) { adminId = id; matches++; }
     }
-    if (matches !== 1 || Boolean(adminPassword) === Boolean(adminVerifier) || adminVerifier && !transferablePassword(adminVerifier)) {
-      throw new Error(`--admin-user must select exactly one Emby account (matched ${matches}). Check the source account names, resolve any duplicates and supply --admin-password-env.`);
+    if (matches !== 1 || adminPassword !== undefined && (!adminPassword || adminVerifier !== undefined) ||
+      adminVerifier !== undefined && !transferablePassword(adminVerifier)) {
+      throw new Error(`--admin-user must select exactly one Emby account (matched ${matches}). Check the source account names and login choice.`);
     }
   }
-  const adminHash = adminPassword ? await createPasswordHash(adminPassword) : adminVerifier ?? null;
+  let adminHash = adminPassword ? await createPasswordHash(adminPassword) : adminVerifier;
+  if (adminId && !adminHash) {
+    const row = source.users.get(adminId);
+    ambiguousPolicies = ambiguousPolicyDirectories(source.users.values());
+    if (row && embyRoot)
+      adminHash = await ownerPassword(embyRoot, JSON.parse(String(row.data)), row.guid, ambiguousPolicies);
+    if (!adminHash) throw new Error('This Emby administrator login cannot be transferred. Choose an active local administrator or supply --admin-password-env.');
+  }
   const inaccessible = await createPasswordHash(randomBytes(48).toString('base64url'));
   const items = select(changes, (c): c is ExchangeChange & { value: NonNullable<ExchangeChange['value']> } =>
     c.key.startsWith('item/') && c.value !== null);

@@ -6,8 +6,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { createInstanceSeed, writeInitialSettings, type StartupPreferences } from '../instance-seed.js';
 import { decodeConfigurationXml } from '../../core/configuration-xml.js';
 import { readXml } from '../../core/xml.js';
-import { nativeGuid } from '../../users/native.js';
-import { parsePasswordHash, verifyPasswordHash } from '../../core/password.js';
+import { equalsIgnoreCase, nativeGuid } from '../../users/native.js';
+import { parsePasswordHash, pendingPasswordUpgrade, transferablePassword, verifyPasswordHash } from '../../core/password.js';
 import { failureProperty } from '../../core/operation-failure.js';
 import { embyCatalog, jellyfinCatalog } from './catalog.js';
 import { CatalogStore, CatalogOverlay, catalogList, catalogMap, catalogSet, concatenate, select } from './catalog-store.js';
@@ -15,7 +15,7 @@ import { changedRows } from './reconcile.js';
 import { activeSystemRoots, alignIdentities, translatedKey, translatedRows } from './identities.js';
 import type { IdentityMap } from './identity-map.js';
 import { writeJellyfin } from './write-jellyfin.js';
-import { activeAdministrator, ambiguousPolicyDirectories, exportedSubtitlePolicy } from './account-policy.js';
+import { administratorOptions, ambiguousPolicyDirectories, exportedSubtitlePolicy } from './account-policy.js';
 import { writeEmby } from './write-emby.js';
 import { openPublication } from './publication.js';
 import type { ExchangeDirection, PreparedPublication, PublicationInputHash } from './publication.js';
@@ -90,10 +90,13 @@ async function verifyPreparedAdministrator(location: string, pending: PreparedPu
   let account: NativeRow | undefined;
   const db = connect(location, 'jellyfin', true);
   try {
-    account = db.prepare('SELECT Password FROM Users WHERE Id=?').get(pending.createdAdminId);
+    account = db.prepare('SELECT Username,Password FROM Users WHERE Id=?').get(pending.createdAdminId);
   } finally { db.close(); }
-  if (!account?.Password || (verifier ? account.Password !== verifier :
-    !await verifyPasswordHash(parsePasswordHash(account.Password), password))) {
+  // With the original login, the request fingerprint binds the selected
+  // mode and user. The sealed target includes the randomly salted verifier.
+  if (!equalsIgnoreCase(account?.Username, username) || !account?.Password || (verifier ? account.Password !== verifier :
+    password !== undefined ? !await verifyPasswordHash(parsePasswordHash(account.Password), password) :
+    !transferablePassword(account.Password) && !pendingPasswordUpgrade(account.Password))) {
     throw new Error('The administrator password differs from the prepared migration');
   }
 }
@@ -232,7 +235,7 @@ export async function inspectEmby(root: string, includeAccounts = false) {
     const catalog = embyCatalog(db, id, (status, _kind, item, field, reason) => {
       if (isMarkerField(field) || field.startsWith('Chapters3.')) markerIssues.push({ status, item, field, reason });
     }, undefined, store);
-    const accounts: { id: string; name: string; administrator?: true }[] = [];
+    const accounts: { id: string; name: string; administrator?: true; canKeepPassword?: true }[] = [];
     if (includeAccounts) {
       // Reuse the identities chosen by the exchange, including the stable
       // fallback for older accounts without a native GUID. Never return the
@@ -241,8 +244,8 @@ export async function inspectEmby(root: string, includeAccounts = false) {
       for (const [userId, row] of catalog.users) {
         const name = catalog.rows.get('user/' + userId)?.Username;
         if (typeof name !== 'string' || !name) throw new Error('Emby account name is missing');
-        const administrator = await activeAdministrator(root, JSON.parse(String(row.data)), row.guid, ambiguous);
-        accounts.push({ id: userId, name, ...administrator && { administrator: true as const } });
+        const options = await administratorOptions(root, JSON.parse(String(row.data)), row.guid, ambiguous);
+        accounts.push({ id: userId, name, ...options });
       }
     }
     return {
@@ -319,6 +322,7 @@ export async function exchange({
     metadataRoot,
     templateMetadataRoot,
     adminUser,
+    adminLogin: adminUser ? adminPassword !== undefined ? 'new' : adminVerifier !== undefined ? 'current' : 'emby' : undefined,
     publicationKey,
     creditsEnd,
   });
@@ -434,7 +438,7 @@ export async function exchange({
         if (skipperTarget && skipperTarget !== 'unknown') projectSkipper(targetDb, skipperTarget, report);
         const targetView = getCatalog(targetType, targetDb, targetId, silent, store, sourceView.rows);
         if (targetType === 'jellyfin' && !targetView.users.size && sourceView.users.size && !adminUser) {
-          throw new Error('Importing accounts into an empty target requires --admin-user <Emby-name> and --admin-password-env <variable>.');
+          throw new Error('Importing accounts into an empty target requires --admin-user <Emby-name>.');
         }
         if (sourceType === 'jellyfin') await readJellyfinLibraryOptions(sourceView, captured);
         if (targetType === 'jellyfin') await readJellyfinLibraryOptions(targetView, target);

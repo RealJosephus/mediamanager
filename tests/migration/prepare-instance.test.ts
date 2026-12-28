@@ -200,7 +200,7 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   fixture.emby.exec('CREATE TABLE UserDataKeys2(Id INTEGER PRIMARY KEY, UserDataKey TEXT UNIQUE)');
   const users = fixture.emby.prepare('INSERT INTO accounts.LocalUsersv2 VALUES(?,?,?)');
   users.run(1, toBlob(exchangeId(1)), JSON.stringify({ Name: 'Viewer', Password: 'never print credentials' }));
-  users.run(2, toBlob(exchangeId(2)), JSON.stringify({ Name: 'Alice',
+  users.run(2, toBlob(exchangeId(2)), JSON.stringify({ Name: 'Alice', Password: createHash('sha1').update(randomUUID()).digest('hex'),
     Policy: { IsDisabled: false, IsAdministrator: true, EnableVideoPlaybackTranscoding: false } }));
   const readerPassword = randomUUID();
   const readerVerifier = await createPasswordHash(readerPassword);
@@ -246,20 +246,31 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
     assert.equal(attempt.restart, undefined);
   }
   for (const result of [await control.request('session', { ...approve, verifier: local.verifier }),
+    await control.request('session', { ...approve, useEmbyLogin: true }, local),
+    await control.request('session', { ...approve, keepOwner: false, useEmbyLogin: true, owner: exchangeId(3) }, local),
+    await control.request('session', { ...approve, keepOwner: false, useEmbyLogin: true, owner: exchangeId(4) }, local),
+    await control.request('session', { ...approve, keepOwner: false, useEmbyLogin: true, password: 'override' }, local),
     await control.request('session', { ...approve, owner: exchangeId(1) }, local),
     await control.request('session', { ...approve, password: 'override' }, local),
     await control.request('session', approve, { ...local, name: 'Different' })])
     assert.deepEqual(result.body, { problem: 'owner' });
-  const approval = await control.request('session', approve, local);
+  const original = await control.request('session', { ...approve, keepOwner: false, useEmbyLogin: true });
+  assert.ok(original.restart);
+  original.restart.cancel();
+  const refreshed = (await control.request('session', review, local)).body as { id: string };
+  const approval = await control.request('session', { ...approve, id: refreshed.id }, local);
   assert.ok(approval.restart);
   approval.restart.cancel();
   assert.equal(Object.hasOwn(await runEmby('inspect', inspect), 'embyAccounts'), false);
   const accounts = ['Viewer', 'Alice', 'Reader', 'Inactive', 'Local'].map((name, i) => ({ id: exchangeId(i + 1), name }));
   const inventory = await runEmby('inspect', [...inspect, '--accounts', 'list']);
-  const embyAccounts = accounts.map(account => account.name === 'Alice' ? { ...account, administrator: true } : account);
+  const embyAccounts = accounts.map(account => account.name === 'Alice' ? { ...account, administrator: true, canKeepPassword: true } : account);
   assert.deepEqual(inventory.embyAccounts, embyAccounts);
   assert.doesNotMatch(JSON.stringify(inventory), /never print credentials/);
   await assert.rejects(runEmby('inspect', [...inspect, '--compare-instance', instance, ...args]), /requires --accounts list/);
+  await assert.rejects(runEmby('import', ['--source', source, '--output', instance, ...args,
+    '--admin-user', 'Alice', '--admin-password-env', 'MM_NEW_PASSWORD'], { ...process.env, MM_NEW_PASSWORD: undefined }),
+    /nonempty password/);
   await assert.rejects(runEmby('import', ['--source', source, '--output', instance, ...args,
     '--admin-user', 'Alice', '--admin-password-env', 'MM_NEW_PASSWORD'], { ...process.env, MM_NEW_PASSWORD: '  ' }),
     /nonempty password/);

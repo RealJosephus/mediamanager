@@ -59,7 +59,7 @@ async function identity(filename: string) {
   if (!state.isFile()) reject('source');
   return [state.dev, state.ino, state.mtimeNs, state.ctimeNs, state.size].join('/');
 }
-type Accounts = { id: string; name: string; administrator?: true }[];
+type Accounts = { id: string; name: string; administrator?: true; canKeepPassword?: true }[];
 
 // Never turn a remotely supplied network share into a login attempt.
 // The operator may explicitly approve such roots in a host-side paths file.
@@ -193,8 +193,9 @@ export function reviewAccounts(plan: Plan, input: Input, keepOwner: boolean) {
   if (direction === 'from-emby' && embyAccounts.length) {
     const owner = embyAccounts.find(a => a.id === input.owner);
     if (!owner || embyAccounts.some(a => a !== owner && equalsIgnoreCase(a.name, owner.name))) reject('owner');
-    if (keepOwner) {
-      if (!owner.administrator || input.password !== undefined || input.repeat !== undefined) reject('owner');
+    if (keepOwner || input.useEmbyLogin === true) {
+      if (!owner.administrator || input.password !== undefined || input.repeat !== undefined ||
+        input.useEmbyLogin === true && (keepOwner || !owner.canKeepPassword)) reject('owner');
       return { owner: owner.name };
     }
     const secret = field(input.password);

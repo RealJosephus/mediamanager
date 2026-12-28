@@ -88,10 +88,18 @@ export const importedPasswordPrefix = '$' + DEFAULT_HASH_METHOD + '$iterations='
 export const pendingPasswordUpgrade = (value: unknown) =>
   typeof value === 'string' && value.startsWith(importedPasswordPrefix);
 
-export async function protectImportedPassword(value: string) {
+function legacyDigest(value: string) {
   if (!/^(?:[a-f\d]{40}|(?:[a-f\d]{2}-){19}[a-f\d]{2})$/i.test(value)) return;
   const digest = Buffer.from(value.replaceAll('-', ''), 'hex');
   if (timingSafeEqual(digest, createHash('sha1').digest())) return;
+  return digest;
+}
+
+export const supportsImportedPassword = (value: string) => legacyDigest(value) !== undefined;
+
+export async function protectImportedPassword(value: string) {
+  const digest = legacyDigest(value);
+  if (!digest) return;
   const salt = randomBytes(16);
   return serializePasswordHash({ id: DEFAULT_HASH_METHOD, salt,
     parameters: new Map([['iterations', String(DEFAULT_ITERATIONS)], [legacyParameter, 'sha1']]),
