@@ -118,8 +118,18 @@ test('Jellyfin Web searches a scanned film and its credits without widening a vi
   await setRating('TV-Y7', 0);
   await query('Web featur', false);
   const item = '/Items/' + film.Id;
-  for (const [path, method] of [[account + item, 'GET'], [item + '/PlaybackInfo', 'GET'], [item + '/File', 'HEAD']] as const) {
-    assert.equal((await userRequest(path, { method })).status, 404, path);
+  for (const [path, method] of [[account + item, 'GET'], [item + '/PlaybackInfo', 'GET'], [item + '/PlaybackInfo', 'POST'],
+    [item + '/File', 'GET'], [item + '/File', 'HEAD']] as const) {
+    const denied = await userRequest(path, { method, ...(method === 'POST' && { body: { UserId: user.Id } }) });
+    assert.equal(denied.status, 404, path);
+    assert.equal(denied.headers.get('Content-Range'), null);
+    assert.equal(denied.headers.get('Accept-Ranges'), null);
+    if (method === 'HEAD') assert.equal(await denied.text(), '');
+    else {
+      const { traceId, ...problem } = await denied.json();
+      assert.ok(traceId);
+      assert.deepEqual(problem, { type: 'https://tools.ietf.org/html/rfc9110#section-15.5.5', title: 'Not Found', status: 404 });
+    }
   }
   assert.equal((await fixture.administratorRequest(item)).status, 200);
   await setRating('TV-Y7-FV', 1);

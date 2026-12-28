@@ -161,6 +161,26 @@ test('CI-07: cross-user ownership, restricted library visibility, recording dele
   // SEC-3: Alice sees Public Movies, never Secret Library items via single item, subfolder filters, upcoming, recommendations, or counts.
   assert.equal((await aliceRequest(`/Users/${idKey(alice.Id)}/Items/${idKey(metadataMovieId)}`)).status, 200);
   assert.equal((await aliceRequest(`/Users/${idKey(alice.Id)}/Items/${idKey(secretMovieId)}`)).status, 404);
+  // Neither playback negotiation nor a range probe should distinguish an
+  // inaccessible movie from an item that never existed.
+  for (const id of [idKey(secretMovieId), 'd36afd817f1b4d2e82b113aa5a058e2a']) {
+    for (const [endpoint, method] of [['PlaybackInfo', 'GET'], ['PlaybackInfo', 'POST'], ['File', 'GET'], ['File', 'HEAD']]) {
+      const denied = await aliceRequest('/Items/' + id + '/' + endpoint, { method,
+        ...(endpoint === 'File' && { headers: { Range: 'bytes=0-7' } }),
+        ...(method === 'POST' && { body: { UserId: idKey(alice.Id) } }),
+      });
+      assert.equal(denied.status, 404);
+      for (const header of ['content-range', 'accept-ranges', 'etag', 'last-modified', 'location']) {
+        assert.equal(denied.headers.has(header), false);
+      }
+      if (method === 'HEAD') assert.equal(denied.bytes.length, 0);
+      else {
+        assert.equal(denied.body?.status, 404);
+        assert.equal(denied.body.title, 'Not Found');
+        assert.ok(!denied.bytes.toString().includes(id));
+      }
+    }
+  }
   const aliceFilters = await aliceRequest(`/Items/Filters?userId=${idKey(alice.Id)}&parentId=${idKey(secretSubfolderId)}`);
   assert.equal(aliceFilters.status, 200);
   assert.deepEqual(aliceFilters.body.Genres ?? [], []);

@@ -434,8 +434,19 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     return this.#hlsPlaylist(source, 'master', { ...stream, embyClient, QueryString: query.toString() });
   }
 
+  // MediaInfoController and LibraryController explicitly return NotFound
+  // for both absent and inaccessible items. Keep this boundary around the
+  // lookup only. Failures while opening the media have their own semantics.
+  async #controllerItem(itemId: ItemId, user: PlaybackUser) {
+    try { return await this.library.getItemRecord(itemId, { user }); }
+    catch (error) {
+      if (failureProperty(error, 'status') === 404) throw notFound();
+      throw error;
+    }
+  }
+
   async info(itemId: ItemId, { user, auth, posted = false, embyClient = false, remoteEndPoint, request, signal, ...options }: PlaybackInfoOptions) {
-    const item = await this.library.getItemRecord(itemId, { user });
+    const item = await this.#controllerItem(itemId, user);
     const selectedId = options.MediaSourceId?.trim() ? sourceIdKey(options.MediaSourceId) : undefined;
     let sources: PlaybackSourcePayload[];
     if (options.LiveStreamId?.trim()) {
@@ -586,7 +597,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
 
   async file(itemId: ItemId, { user, authenticated = Boolean(user), mediaSourceId, filename = false, playback = false, streamOptions,
     delivery, signal }: PlaybackFileOptions = {}) {
-    let item = await this.library.getItemRecord(itemId, { user });
+    let item = playback ? await this.library.getItemRecord(itemId, { user }) : await this.#controllerItem(itemId, user);
     if (playback && user && !user.Policy.EnableMediaPlayback) throw httpError(403, 'Media playback is not allowed.');
     const selected = mediaSourceId ? sourceIdKey(mediaSourceId) : idKey(item.Id);
     const version = selected !== idKey(item.Id);
