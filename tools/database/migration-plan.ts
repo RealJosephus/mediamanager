@@ -58,7 +58,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
   const direction = field(input.direction);
   if (!['create', 'from-jellyfin', 'to-jellyfin', 'from-emby', 'to-emby'].includes(direction)) reject('request');
   const inbound = direction.startsWith('from-'), emby = direction.endsWith('emby'), fresh = direction === 'create';
-  if (!fresh && input.stopped !== true) reject('stopped');
+  if (inbound && input.stopped !== true) reject('stopped');
   const workspace = await directory(args['--workspace'] ?? homedir());
   if (input.receiver === true) {
     const alias = args['--ssh-receiver'], instance = args['--instance'];
@@ -120,8 +120,10 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
     return { ...review, ...base, ...manifest, source: inbound ? review.paths.data : source, template: undefined, files,
       metadata: review.paths.metadata, command: [...command, '--expect-server-id', review.serverId, '--stopped', 'confirmed'] };
   }
-  const template = !inbound && !(await readEmbyImportManifest(source)) ? args['--template'] : undefined;
-  if (!inbound && !template && !(await readEmbyImportManifest(source))) reject('template');
+  const needsTemplate = !inbound && !await readEmbyImportManifest(source);
+  const template = needsTemplate ? args['--template'] : undefined;
+  if (needsTemplate && !template) reject('template');
+  if (template && input.stopped !== true) reject('stopped');
   const embyRoot = inbound ? source : template;
   const details = embyRoot ? await runEmby('inspect', ['--source', embyRoot, '--accounts', 'list',
     ...template ? ['--compare-instance', source, ...pg] : []], env) : undefined;
@@ -171,7 +173,7 @@ export async function reviewFolders(args: MigrationOptions, source: Input, saved
 }
 
 export async function executeMigration(args: MigrationOptions, original: Input, saved: Plan, input: Input, env: NodeJS.ProcessEnv) {
-  if (input.confirm !== true || input.stopped !== true || saved.metadataMode === 'reuse' && input.exclusive !== true)
+  if (input.confirm !== true || input.maintenance !== true || saved.metadataMode === 'reuse' && input.exclusive !== true)
     reject('confirm');
   const plan = await planMigration(args, original, env);
   if (generation(saved) !== generation(plan)) reject('changed');

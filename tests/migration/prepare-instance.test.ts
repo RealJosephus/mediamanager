@@ -106,6 +106,11 @@ test('migration review is bound to the operator and refuses replay, disconnectio
   assert.ok(!JSON.stringify(ready).includes(environment.MEDIAMANAGER_POSTGRES));
   const review = { action: 'review', direction: 'from-jellyfin', schema: 'setup', name: 'reviewed', compact: true };
   assert.equal((await request(review)).problem, 'stopped');
+  const automatic = await request({ action: 'review', direction: 'from-jellyfin', name: 'automatic', stopped: true });
+  assert.ok('schema' in automatic.plan && typeof automatic.plan.schema === 'string');
+  assert.match(automatic.plan.schema, /^media_[a-f0-9]{32}$/);
+  assert.equal(await exists(automatic.plan.output), false);
+  await request({ action: 'cancel', id: automatic.id });
   assert.equal((await request({ ...review, stopped: true, name: '../escape' })).problem, 'name');
   for (const [file, element] of [['system.xml', 'ServerConfiguration'], ['network.xml', 'NetworkConfiguration']]) {
     const config = path.join(root, 'config', file);
@@ -381,12 +386,13 @@ test('a new production instance completes startup and keeps its identity and acc
     assert.equal(status.instance, instance);
     assert.equal(status.schema, first);
     assert.ok(!JSON.stringify(status).includes(selected.MEDIAMANAGER_POSTGRES));
-    const review = { action: 'review', direction: 'to-jellyfin', name: 'Cold export', schema: first, stopped: true };
+    const review = { action: 'review', direction: 'to-jellyfin', name: 'Cold export' };
     const { id, plan } = await (await send(review, AccessToken)).json();
     assert.ok(id);
     assert.equal(plan.source, instance);
+    assert.equal(plan.schema, first);
     assert.equal(plan.command, undefined);
-    const execute = { action: 'execute', id, confirm: true, stopped: true };
+    const execute = { action: 'execute', id, confirm: true };
     assert.equal((await (await send(execute, AccessToken)).json()).problem, 'confirm');
     assert.equal(await exists(plan.output), false);
     listening = Promise.withResolvers<string>();

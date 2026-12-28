@@ -21,7 +21,7 @@ For a container on either side, use the paths visible inside that container and 
 
 Client shows counts by category. The detailed report in `.mediamanager-exchange/report.json` can contain private paths, identifiers and field values. Keep it with the protected server files. Check external references and missing files, restore mounts and resolve conflicting edits before a cutover. Keep the original data for fields that have no equivalent in the other product.
 
-On a fresh import, sign in with the password you chose for the owner. Other new accounts stay disabled. Set their passwords, check library and remote access, then enable each account individually. A managed installation can offer a switch with this follow-up pending only when it is the sole category left. The server verifies the selected owner is the only administrator and every other account is disabled, then checks again at the switch. Accepting the follow-up does not enable any accounts.
+On a fresh import, sign in with the password you chose for the owner. Review any accounts flagged for follow-up. A managed installation can offer a switch with account setup pending when it is the only remaining task. The server verifies the imported permissions again at the switch.
 
 ## An SSH receiver managed from Client
 

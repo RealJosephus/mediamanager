@@ -6,7 +6,7 @@ import { SqliteRecoveryRequired } from './cli-common.ts';
 import { ReceiverError, receiverName } from './ssh-receiver.ts';
 import { SchemaCompatibilityError } from '../../src/database/sqlite-schema.js';
 import type { ProductionEnvironment } from '../../src/production-target.js';
-import { directory, inside } from '../../src/migration/emby/files.js';
+import { directory, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
 import { describePlan, executeMigration, planMigration, ReviewError, reviewFolders } from './migration-plan.ts';
 import type { Input, Job } from './migration-plan.ts';
 
@@ -69,7 +69,11 @@ export function createMigrationService(environment: ProductionEnvironment, selec
       if (input.action === 'status') {
         if (task) return task.owner === owner ? { body: { id: task.id, direction: task.direction,
           activation: task.activation?.summary, ...task.result } } : problem('active');
-        return { body: { state: 'idle', schema, workspace: args['--workspace'], instance, receiver: args['--ssh-receiver'] } };
+        try {
+          const template = input.direction === 'to-emby' && !!args['--template'] && !await readEmbyImportManifest(instance);
+          return { body: { state: 'idle', schema, workspace: args['--workspace'], instance, receiver: args['--ssh-receiver'],
+            ...template && { template: true } } };
+        } catch { return problem('source'); }
       }
       if (input.action === 'acknowledge') {
         if (!task || task.result.state === 'running' || task.owner !== owner || input.id !== task.id) return problem('changed');
@@ -82,8 +86,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           return problem('changed');
         const activation = active.activation;
         if (input.confirm !== true || input.serverId !== activation.summary.serverId ||
-          activation.summary.remote && input.remote !== true ||
-          activation.summary.disabledAccounts && input.reviewAccounts !== true) return problem('confirm');
+          activation.summary.remote && input.remote !== true) return problem('confirm');
         let decided = false;
         busy = true;
         return { body: { id: active.id, state: 'switching' }, restart: {
@@ -110,8 +113,9 @@ export function createMigrationService(environment: ProductionEnvironment, selec
         if (input.action === 'review') {
           if (pending && pending.owner !== owner) return problem('active');
           pending = undefined;
-          const { direction, name, source, schema: target, compact, reuse, stopped, port } = input;
+          const { direction, name, source, compact, reuse, stopped, port } = input;
           const outbound = direction === 'to-jellyfin' || direction === 'to-emby';
+          const target = input.schema === undefined ? (outbound ? schema : 'media_' + randomUUID().replaceAll('-', '')) : input.schema;
           // A restart always returns to the current source. Never share
           // its live writable metadata with a second instance.
           if (outbound && (source || reuse || schema !== target)) return problem('source');
@@ -132,7 +136,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           const next = await reviewFolders(args, original, plan, input.paths, env);
           return reviewed(owner, next.input, next.plan);
         }
-        if (input.action !== 'execute' || input.confirm !== true || input.stopped !== true ||
+        if (input.action !== 'execute' || input.confirm !== true ||
           input.maintenance !== true || plan.metadataMode === 'reuse' && input.exclusive !== true ||
           original.receiver === true && input.transfer !== true) return problem('confirm');
         pending = undefined;
