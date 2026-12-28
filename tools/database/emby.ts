@@ -272,7 +272,11 @@ if (isCliEntry(import.meta)) {
     const argv = process.argv.slice(3);
     const secrets = collectConnectionSecrets(argv, process.env);
     try {
-      console.log(JSON.stringify(await runEmby(process.argv[2], argv), null, 2));
+      const result = await runEmby(process.argv[2], argv);
+      if ('loginAccountIds' in result) {
+        const { loginAccountIds: _private, ...summary } = result;
+        console.log(JSON.stringify(summary, null, 2));
+      } else console.log(JSON.stringify(result, null, 2));
     } catch (error) {
       console.error(redactMessage(error instanceof Error ? error.message : String(error), secrets));
       process.exitCode = 1;

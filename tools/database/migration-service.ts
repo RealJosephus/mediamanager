@@ -170,7 +170,9 @@ export function createMigrationService(environment: ProductionEnvironment, selec
             queued = async () => {
               try {
                 const receipt = await executeMigration(args, original, plan, input, env, verifier);
-                active.result = { state: 'done', receipt };
+                const visible: Record<string, unknown> = { ...receipt };
+                delete visible.loginAccountIds;
+                active.result = { state: 'done', receipt: visible };
                 if (selector && plan.direction.startsWith('from-')) {
                   const ownerId = plan.direction === 'from-emby' && typeof input.owner === 'string' ? input.owner : undefined;
                   active.activation = await planActivation(selector, env, receipt, args['--workspace'], ownerId).catch(() => undefined);

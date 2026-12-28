@@ -253,6 +253,7 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
     '--admin-user', 'Alice', '--admin-password-env', 'MM_NEW_PASSWORD'], { ...process.env, MM_NEW_PASSWORD: password });
   t.after(async () => dropPostgresTestDatabase(await PostgresDatabase.open({ connectionString: postgresTestConnectionString, schema })));
   assert.equal(imported.loginReviews, 1);
+  assert.deepEqual(imported.loginAccountIds, [exchangeId(1)]);
   assert.equal(imported.issueCounts['requires-action'], 1);
   assert.equal(imported.issues, 1);
   const outstanding = async () => {
@@ -273,7 +274,12 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   assert.equal(await planActivation(selector, env, { ...receipt, issues: 2 }, root, exchangeId(2)), undefined);
   assert.equal(await planActivation(selector, env, { ...receipt, conflicts: 1 }, root, exchangeId(2)), undefined);
   await assert.rejects(planActivation(selector, env, receipt, root, exchangeId(1)), /changed/);
-  assert.equal((await planActivation(selector, env, receipt, root, exchangeId(2)))?.summary.disabledAccounts, 1);
+  // The disabled source administrator must not stand in for the account
+  // that needs a new password. Check the actual reviewed identity.
+  await assert.rejects(planActivation(selector, env, { ...receipt, loginAccountIds: [exchangeId(3)] }, root, exchangeId(2)), /changed/);
+  const activation = await planActivation(selector, env, receipt, root, exchangeId(2));
+  assert.equal(activation?.summary.disabledAccounts, 1);
+  assert.deepEqual(activation?.summary.loginNames, ['Viewer']);
   const compare = (root: string) => runEmby('inspect', [...inspect, '--accounts', 'list', '--compare-instance', root, ...args]);
   const other = path.join(fixture.directory, 'different-instance');
   await mkdir(path.join(other, 'data/data'), { recursive: true });

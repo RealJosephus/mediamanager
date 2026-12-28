@@ -11,27 +11,31 @@ import type { MigrationActivation } from '../../src/http/migration-routes.js';
 import { ReviewError } from './migration-plan.ts';
 
 type Destination = { output: string; storage?: string; verified: boolean; ready?: boolean; schema?: string;
-  issues?: number; loginReviews?: number; conflicts?: number };
+  issues?: number; loginReviews?: number; loginAccountIds?: readonly string[]; conflicts?: number };
 
 // Check the owner and pending accounts without treating other working
 // logins or accounts deliberately disabled at the source as failures.
-async function checkAccounts(env: ProductionEnvironment, schema: string, serverId: string, owner: string, expected: number) {
+async function checkAccounts(env: ProductionEnvironment, schema: string, serverId: string, owner: string, pending: readonly string[]) {
   const connectionString = env.MEDIAMANAGER_POSTGRES;
   if (!connectionString) throw new ReviewError('changed');
   const db = await PostgresDatabase.open({ connectionString, schema, deferRuntimeSchemaInitialization: true });
   try {
     return await db.transaction(async session => {
       if ((await session.readInstanceBinding())?.serverId !== serverId) throw new ReviewError('changed');
-      const users = await session.rows('Users', { columns: ['Id'] });
+      const users = await session.rows('Users', { columns: ['Id', 'Username'] });
       const granted = async (permission: 'IsAdministrator' | 'IsDisabled') => new Set(
         (await session.rows('Permissions', { columns: ['UserId'],
           where: { Kind: permissionNames.indexOf(permission), Value: true } }))
           .map(row => nativeGuid('UserId' in row && row.UserId)));
       const admins = await granted('IsAdministrator'), disabled = await granted('IsDisabled');
-      const ids = users.map(user => nativeGuid('Id' in user && user.Id)).sort();
-      if (admins.size !== 1 || !admins.has(owner) || !ids.includes(owner) || disabled.size < expected || disabled.has(owner))
+      const names = new Map(users.map(user => {
+        if (!('Id' in user && 'Username' in user && typeof user.Username === 'string')) throw new ReviewError('changed');
+        return [nativeGuid(user.Id), user.Username] as const;
+      }));
+      if (admins.size !== 1 || !admins.has(owner) || !names.has(owner) || disabled.has(owner)
+        || pending.some(id => !names.has(id) || !disabled.has(id)))
         throw new ReviewError('changed');
-      return JSON.stringify([ids, [...disabled].sort()]);
+      return { ids: [...names.keys()].sort(), disabled: [...disabled].sort(), loginNames: pending.map(id => names.get(id)!) };
     }, { readOnly: true, isolation: 'repeatable-read' });
   } finally { await db.close(); }
 }
@@ -46,6 +50,8 @@ async function privateFile(file: string) {
 export async function planActivation(selector: string, env: ProductionEnvironment, result: Destination, workspace: string, owner?: string) {
   const disabledAccounts = owner && result.conflicts === 0 && result.issues === result.loginReviews &&
     result.loginReviews && result.loginReviews > 0 ? result.loginReviews : 0;
+  const pending = result.loginAccountIds ?? [];
+  if (pending.length !== disabledAccounts || new Set(pending).size !== pending.length) return;
   if ((!result.verified || result.issues || result.conflicts) && !disabledAccounts || result.ready === false || !result.schema) return;
   const output = await directory(result.output);
   if (!inside(workspace, output) || output === workspace) return;
@@ -59,12 +65,13 @@ export async function planActivation(selector: string, env: ProductionEnvironmen
     .concat(path.join(output, 'data/data/device.txt'), ...(result.storage ? [result.storage] : [])).map(privateFile));
   const captured = await generation();
   const settings = await inspectInstanceConfiguration(output);
-  const verifyAccounts = async () => owner ? checkAccounts(env, next.postgresSchema, settings.serverId, owner, disabledAccounts) : undefined;
+  const verifyAccounts = async () => owner ? checkAccounts(env, next.postgresSchema, settings.serverId, owner, pending) : undefined;
   const accounts = await verifyAccounts();
   const network = settings.networkConfiguration;
   if (!network || !Number.isInteger(network.InternalHttpPort) || !network.InternalHttpPort) return;
   const previous = path.join(path.dirname(selector), 'previous-' + randomUUID() + '.json');
   const summary = { previous, serverId: settings.serverId, serverName: settings.serverName, disabledAccounts,
+    ...accounts?.loginNames.length && { loginNames: accounts.loginNames },
     httpPort: network.InternalHttpPort, httpsPort: network.EnableHttps ? network.InternalHttpsPort : undefined,
     remote: network.EnableRemoteAccess !== false, baseUrl: network.BaseUrl || '' };
   return {
@@ -72,7 +79,7 @@ export async function planActivation(selector: string, env: ProductionEnvironmen
     async prepare(failed: () => void): Promise<MigrationActivation> {
       if (await privateFile(selector) !== selected || (await generation()).some((hash, i) => hash !== captured[i]))
         throw new ReviewError('changed');
-      if (await verifyAccounts() !== accounts) throw new ReviewError('changed');
+      if (JSON.stringify(await verifyAccounts()) !== JSON.stringify(accounts)) throw new ReviewError('changed');
       const staged = path.join(path.dirname(selector), '.' + randomUUID() + '.json');
       const provision = { ...env };
       for (const name of ['MEDIAMANAGER_INSTANCE', 'MEDIAMANAGER_STORAGE', 'MEDIAMANAGER_POSTGRES_SCHEMA']) delete provision[name];
