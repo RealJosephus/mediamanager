@@ -10,7 +10,7 @@ test('Jellyfin Web searches a scanned film and its credits without widening a vi
   let phase = 'prepare';
   const calls: Array<{ term: string; path: string; status: number; types: string }> = [];
   t.after(() => t.diagnostic(JSON.stringify({ phase, calls })));
-  const { fixture, client, signIn, check } = await administrator(t, undefined, 'search');
+  const { fixture, client, page: admin, signIn, check } = await administrator(t, undefined, 'search');
   const film = fixture.media?.item;
   assert.ok(film?.Id);
   const folders = await (await fixture.administratorRequest('/Library/VirtualFolders')).json();
@@ -28,6 +28,28 @@ test('Jellyfin Web searches a scanned film and its credits without widening a vi
   assert.equal(response.status, 200);
   const user = await response.json();
   const { page, userRequest } = await signIn(user.Name, password, user.Id);
+  const account = '/Users/' + user.Id;
+  const parental = client.origin + '/index.html#/dashboard/users/' + user.Id + '/parentalcontrol';
+  const form = admin.locator('form.userParentalControlForm');
+  const rating = form.locator('#selectMaxParentalRating');
+  async function setRating(label: string, subScore: number) {
+    phase = 'set parental rating ' + label;
+    await rating.selectOption({ label });
+    const [saved] = await Promise.all([
+      admin.waitForResponse(entry => entry.request().method() === 'POST' &&
+        new URL(entry.url()).pathname.toLowerCase() === (account + '/Policy').toLowerCase()),
+      form.locator('button[type="submit"]').click(),
+    ]);
+    assert.equal(saved.status(), 204);
+    const current = await fixture.administratorRequest(account);
+    assert.equal(current.status, 200);
+    for (const policy of [saved.request().postDataJSON(), (await current.json()).Policy]) {
+      assert.equal(policy.MaxParentalRating, 7);
+      assert.equal(policy.MaxParentalSubRating, subScore);
+    }
+    await admin.reload();
+    await rating.locator('option:checked').filter({ hasText: new RegExp('^' + label + '$', 'u') }).waitFor({ state: 'attached' });
+  }
   const lookup = (url: URL, name: string) => [...url.searchParams].find(([key]) => key.toLowerCase() === name)?.[1];
   page.on('response', entry => {
     const url = new URL(entry.url());
@@ -71,7 +93,7 @@ test('Jellyfin Web searches a scanned film and its credits without widening a vi
       }
     } else {
       await empty.waitFor();
-      assert.match(await empty.innerText(), /Web feat/u);
+      assert.ok((await empty.innerText()).includes(term));
       assert.equal(await results.locator('.card').count(), 0);
     }
   }
@@ -84,10 +106,27 @@ test('Jellyfin Web searches a scanned film and its credits without widening a vi
   assert.equal(direct.status, 200);
   const detail = await direct.json();
   assert.equal(detail.Name, film.Name);
+  assert.equal(detail.OfficialRating, 'TV-Y7-FV');
   assert.equal(detail.People[0].Name, 'Web feature lead');
   assert.equal(detail.Studios[0].Name, 'Web feature studio');
   phase = 'restore the library';
   await setExcluded(false);
+  await query('Web featu', true);
+  // Both choices have the same age score. Only the subscore changes. The
+  // signed-in viewer must observe each policy without replacing the session.
+  await admin.goto(parental);
+  await setRating('TV-Y7', 0);
+  await query('Web featur', false);
+  const item = '/Items/' + film.Id;
+  for (const [path, method] of [[account + item, 'GET'], [item + '/PlaybackInfo', 'GET'], [item + '/File', 'HEAD']] as const) {
+    assert.equal((await userRequest(path, { method })).status, 404, path);
+  }
+  assert.equal((await fixture.administratorRequest(item)).status, 200);
+  await setRating('TV-Y7-FV', 1);
+  const playback = await userRequest(item + '/PlaybackInfo');
+  assert.equal(playback.status, 200);
+  assert.ok((await playback.json()).MediaSources.some((source: { Id: string }) => source.Id === film.Id));
+  assert.equal((await userRequest(item + '/File', { method: 'HEAD' })).status, 200);
   await query('Web feature', true);
   phase = 'open search result';
   await results.locator('.card[data-id="' + film.Id + '"] .cardText a').first().click();

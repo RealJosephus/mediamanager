@@ -285,7 +285,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
       const filename = path.join(movieDirectory, 'Web feature (2026).mp4');
       const mediaPreparation = await prepareMovieMedia({ root: directory, filename, preparation, signal });
       const credits = populated === 'search'
-        ? '<actor><name>Web feature lead</name><role>Skipper</role></actor><studio>Web feature studio</studio>' : '';
+        ? '<mpaa>TV-Y7-FV</mpaa><actor><name>Web feature lead</name><role>Skipper</role></actor><studio>Web feature studio</studio>' : '';
       await writeFile(path.join(movieDirectory, 'movie.nfo'), '<movie><title>Web feature</title><year>2026</year><plot>Controlled media for the unmodified Web client.</plot><runtime>2</runtime>' + credits + '</movie>');
       await copyFile(new URL('../images/fixtures/processor/single.png', import.meta.url), path.join(movieDirectory, 'poster.png'));
       const files: Partial<Record<string, { bytes: number; sha256: string; }>> = {};
