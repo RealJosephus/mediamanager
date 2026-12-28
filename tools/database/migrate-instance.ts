@@ -10,7 +10,7 @@ import { inspectStoppedSqlite, parseNamedOptions, readExplicitPostgresSchema, re
   runDatabaseCli } from './cli-common.ts';
 import { exportJellyfinSqlite } from './export-jellyfin.ts';
 import { reconcileSkipperCopies } from './intro-skipper-data.ts';
-import { jellyfinLayout } from './jellyfin-layout.ts';
+import { checkUnusedMetadata, jellyfinLayout } from './jellyfin-layout.ts';
 import { planStorage } from './plan-storage.ts';
 import { importPreparedDatabase } from './prepare-instance.ts';
 
@@ -77,16 +77,18 @@ export async function migrateInstance(argv: readonly string[], environment = pro
   const database = returning ? undefined : (await inspectStoppedSqlite(sqlite)).before;
   const free = bundle && await statfs(path.dirname(bundle), { bigint: true });
   const available = free ? free.bavail * free.bsize : undefined;
+  const insufficientSpace = !!database && !compact && available !== undefined && available <= database.size;
   const receipt = {
     operation: returning ? 'return-to-jellyfin' : 'import-from-jellyfin', serverId, schema, paths, metadataMode,
     databaseMode: returning ? 'build-at-destination' : compact ? 'reserved-source' : 'independent-copy',
     databaseBytes: database?.size.toString(), availableBytes: available?.toString(),
+    ...insufficientSpace && { insufficientSpace: true },
     keepMetadataDirectory: metadataMode === 'reuse' ? paths.metadata : undefined,
     output: bundle, storage, pendingLogins: returning ? storage.pendingLogins : undefined,
   };
   if (!write) return { ...receipt, reviewOnly: true, verified: false } as const;
   if (!bundle || !variable || !schema) throw new Error(usage);
-  if (database && !compact && available !== undefined && available <= database.size)
+  if (insufficientSpace)
     throw new Error('Insufficient space for the main database copy. Review compact mode or choose another volume.');
 
   const target = path.join(bundle, 'instance'), stage = path.join(bundle, '.staging');
@@ -95,6 +97,7 @@ export async function migrateInstance(argv: readonly string[], environment = pro
     const exclude = new Set(roots.filter(other => root && other !== root && inside(root, other))
       .map(other => path.relative(root!, other).split(path.sep).join('/')));
     if (name === 'data') {
+      if (layout.unusedMetadata) exclude.add('metadata');
       for (const suffix of ['', '-wal', '-journal', '-shm'])
         exclude.add('data/jellyfin.db' + suffix);
     }
@@ -109,6 +112,7 @@ export async function migrateInstance(argv: readonly string[], environment = pro
       if (root) records.push([name, await inventory(root, { exclude })]);
     }
     if (sqliteDigest) records.push(['sqlite', sqliteDigest]);
+    if (layout.unusedMetadata) await checkUnusedMetadata(layout.unusedMetadata);
     return hash(records);
   };
 

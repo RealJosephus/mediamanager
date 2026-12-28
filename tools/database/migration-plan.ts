@@ -121,6 +121,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       ...flags(['--config', '--cache', '--log', '--metadata-root', '--mount-contract'])] : ['--return', source]),
       ...pg, '--metadata', metadata, ...storageFlags, '--output', output];
     const review = await migrateInstance(command, env, mappings(input));
+    if (review.insufficientSpace) reject('space');
     await checkStorageOutput(review.storage.folders);
     const files = [await identity(path.join(review.paths.config, 'system.xml')),
       await identity(path.join(review.paths.config, 'network.xml'))];

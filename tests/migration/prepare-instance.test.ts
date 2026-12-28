@@ -358,6 +358,15 @@ test('native directory discovery and compact reservations reject unsafe source o
   assert.equal(review.serverId, serverId);
   assert.equal(review.databaseMode, 'reserved-source');
   assert.equal(await exists(output), false);
+  const external = path.join(work, 'artwork'), unused = path.join(root, 'data/metadata');
+  await mkdir(external);
+  await writeFile(path.join(external, 'poster.jpg'), 'active');
+  assert.equal((await plan(output, '--metadata-root', external)).paths.metadata, external);
+  await writeFile(path.join(unused, 'poster.jpg'), 'other');
+  await assert.rejects(plan(output, '--metadata-root', external), /active and inactive metadata/);
+  assert.equal(await readFile(path.join(unused, 'poster.jpg'), 'utf8'), 'other');
+  assert.equal(await readFile(path.join(external, 'poster.jpg'), 'utf8'), 'active');
+  assert.equal(await exists(output), false);
   await assert.rejects(plan(work), /already exist/);
   await assert.rejects(plan(path.join(root, 'data', 'nested')), /overlaps/);
   await assert.rejects(plan(output, '--expect-server-id', randomUUID()), /identity changed/);
@@ -579,9 +588,15 @@ test('a new production instance completes startup and keeps its identity and acc
     await check(result.instancePath, next, false);
     assert.equal(await readFile(art, 'utf8'), 'original artwork');
     if (mode === 'compact') {
+      // Some installs retain an empty default folder after moving artwork.
+      // Returning to Jellyfin must copy the active artwork, never the stub.
+      await mkdir(path.join(result.instancePath, 'data/metadata'), { recursive: true });
       const restored = await migrateInstance(['--return', result.instancePath, ...pg(next), '--stopped', 'confirmed',
         '--output', path.join(work, 'after compact')]);
       assert.equal(restored.verified, true);
+      if (restored.reviewOnly) throw new Error('No returned server');
+      assert.equal(await readFile(path.join(restored.instancePath, 'data/metadata/poster.jpg'), 'utf8'), 'original artwork');
+      assert.equal(await exists(path.join(result.instancePath, 'data/metadata/poster.jpg')), false);
     }
   }
 });

@@ -1,4 +1,4 @@
-import { lstat, readFile, realpath } from 'node:fs/promises';
+import { lstat, opendir, readFile, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { readConfigurationFile } from '../../src/core/configuration-file.js';
@@ -32,6 +32,18 @@ export async function installationPaths(environment: NodeJS.ProcessEnv) {
     : ['/var/lib/jellyfin', '/config', path.join(homedir(), '.local/share/jellyfin'),
       ...(process.platform === 'darwin' ? [path.join(homedir(), 'Library/Application Support/jellyfin')] : [])];
   return options.filter((option): option is string => !!option).map(physical);
+}
+
+export class MetadataConflict extends Error {}
+
+// Changing Jellyfin's artwork path often leaves the previous directory
+// empty. Never merge its contents with the active tree or follow links.
+export async function checkUnusedMetadata(root: string) {
+  const entries = await opendir(await directory(root));
+  try {
+    if (await entries.read())
+      throw new MetadataConflict('Both active and inactive metadata directories exist. Preserve both in a state package before converting.');
+  } finally { await entries.close(); }
 }
 
 export async function jellyfinLayout(source: string, returning: boolean, args: Record<string, string | undefined>,
@@ -83,8 +95,9 @@ export async function jellyfinLayout(source: string, returning: boolean, args: R
     }
     if (root !== data && inside(path.dirname(sqlite), root)) throw new Error('A state directory overlaps the database.');
   }
-  if (metadata && path.relative(metadata, path.join(data, 'metadata')) && await exists(path.join(data, 'metadata')))
-    throw new Error('Both active and inactive metadata directories exist. Preserve both in a state package before converting.');
+  const fallback = path.join(data, 'metadata');
+  const unusedMetadata = metadata && path.relative(metadata, fallback) && await exists(fallback) ? fallback : undefined;
+  if (unusedMetadata) await checkUnusedMetadata(unusedMetadata);
   const metadataMode = args['--metadata'] ?? 'copy';
   if (!['copy', 'reuse'].includes(metadataMode)) throw new Error('Choose --metadata copy or --metadata reuse.');
   if (metadataMode === 'reuse' && !metadata) throw new Error('No existing metadata directory to reuse.');
@@ -95,5 +108,5 @@ export async function jellyfinLayout(source: string, returning: boolean, args: R
   const systemFile = path.join(config, 'system.xml');
   const xml = Object.keys(changes).length
     ? rebaseSystemConfiguration(await readFile(systemFile), changes, { allowNewMetadataPath: true }) : undefined;
-  return { paths, sqlite, serverId, roots, metadataMode, xml, parent };
+  return { paths, sqlite, serverId, roots, metadataMode, xml, parent, unusedMetadata };
 }
