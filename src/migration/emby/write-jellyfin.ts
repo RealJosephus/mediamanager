@@ -17,7 +17,7 @@ import { tableDefinition, quoteIdentifier as q } from '../../database/model.js';
 import { searchHistoryClient, searchHistoryKey } from '../../sessions/search-history.js';
 import { failureProperty } from '../../core/operation-failure.js';
 import { subtitlePermissionKinds } from '../../users/subtitle-permissions.js';
-import { ambiguousPolicyDirectories, importedAccount, ownerPassword, ownerPermissions } from './account-policy.js';
+import { administratorOptions, ambiguousPolicyDirectories, importedAccount, ownerPassword, ownerPermissions } from './account-policy.js';
 import { importedPreferences } from './account-preferences.js';
 import {
   itemTypes,
@@ -432,6 +432,18 @@ export async function writeJellyfin(database: WriterDatabase, changes: Iterable<
     }
   }
   let adminHash = adminPassword ? await createPasswordHash(adminPassword) : adminVerifier;
+  if (adminId && adminHash && embyRoot) {
+    const selected = source.users.get(adminId)!;
+    ambiguousPolicies = ambiguousPolicyDirectories(source.users.values());
+    const { administrator } = await administratorOptions(embyRoot, JSON.parse(String(selected.data)), selected.guid, ambiguousPolicies);
+    if (administrator === false || adminVerifier && !administrator) throw new Error('Choose an active Emby administrator.');
+    // Permit manual bootstrap of a catalog without role information only
+    // when it has no known active administrator.
+    if (!administrator) for (const row of source.users.values()) {
+      if ((await administratorOptions(embyRoot, JSON.parse(String(row.data)), row.guid, ambiguousPolicies)).administrator)
+        throw new Error('Choose an active Emby administrator.');
+    }
+  }
   if (adminId && !adminHash) {
     const row = source.users.get(adminId);
     ambiguousPolicies = ambiguousPolicyDirectories(source.users.values());

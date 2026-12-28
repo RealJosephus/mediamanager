@@ -263,6 +263,12 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   assert.equal(viewed.plan.currentOwner, exchangeId(2));
   assert.ok(!JSON.stringify(viewed).includes(local.verifier));
   const approve = { action: 'execute', id: viewed.id, confirm: true, maintenance: true, keepOwner: true, owner: exchangeId(2) };
+  for (const index of [1, 3, 4, 5]) {
+    const invalid = await control.request('session', { ...approve, keepOwner: false, owner: exchangeId(index),
+      password: 'override', repeat: 'override' }, local);
+    assert.deepEqual(invalid.body, { problem: 'owner' });
+    assert.equal(invalid.restart, undefined);
+  }
   for (const invalid of [{ password: 'a', repeat: 'b' }, { password: ' ', repeat: ' ' }, {}]) {
     const attempt = await control.request('session', { ...approve, keepOwner: false, ...invalid }, local);
     assert.deepEqual(attempt.body, { problem: 'password' });
@@ -287,7 +293,8 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   assert.equal(Object.hasOwn(await runEmby('inspect', inspect), 'embyAccounts'), false);
   const accounts = ['Viewer', 'Alice', 'Reader', 'Inactive', 'Local'].map((name, i) => ({ id: exchangeId(i + 1), name }));
   const inventory = await runEmby('inspect', [...inspect, '--accounts', 'list']);
-  const embyAccounts = accounts.map(account => account.name === 'Alice' ? { ...account, administrator: true, canKeepPassword: true } : account);
+  const embyAccounts = accounts.map(account => account.name === 'Alice' ? { ...account, administrator: true, canKeepPassword: true }
+    : account.name === 'Viewer' ? account : { ...account, administrator: false });
   assert.deepEqual(inventory.embyAccounts, embyAccounts);
   assert.doesNotMatch(JSON.stringify(inventory), /never print credentials/);
   await assert.rejects(runEmby('inspect', [...inspect, '--compare-instance', instance, ...args]), /requires --accounts list/);

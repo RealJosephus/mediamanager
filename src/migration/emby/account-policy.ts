@@ -150,6 +150,12 @@ function activeAdministrator(policy: Policy) {
   return policy.IsAdministrator === true && policy.IsDisabled === false && !policy.LockedOutDate;
 }
 
+// Older catalogs may have no role information. A manually assigned
+// password never overrides an explicit non-admin role, disable or lock.
+function excludedOwner(policy: Policy) {
+  return policy.IsAdministrator === false || policy.IsDisabled === true || !!policy.LockedOutDate;
+}
+
 function canKeepLogin(policy: Policy) {
   // The new local owner must be able to sign in on the setup device. A
   // credential with extra restrictions must never bypass those restrictions.
@@ -163,7 +169,8 @@ export async function administratorOptions(root: string, account: unknown, guid:
     const policy = await sourcePolicy(root, account, guid, ambiguous);
     if (activeAdministrator(policy)) return { administrator: true as const,
       ...canKeepLogin(policy) && localCredential(account, policy) && { canKeepPassword: true as const } };
-  } catch { /* An unknown policy cannot authorize an existing login. */ }
+    if (excludedOwner(policy)) return { administrator: false as const };
+  } catch { return { administrator: false as const }; }
   return {};
 }
 
@@ -177,7 +184,8 @@ export async function ownerPassword(root: string, account: unknown, guid: unknow
 // default grant set (it includes sharing, downloading and remote access).
 export async function ownerPermissions(root: string | undefined, account: unknown, guid: unknown, ambiguous: ReadonlySet<string>) {
   const permissions = new Set<UserPermission>(['IsAdministrator', 'EnableAllFolders']);
-  const policy: Policy = await sourcePolicy(root, account, guid, ambiguous).catch(() => ({}));
+  const policy = await sourcePolicy(root, account, guid, ambiguous);
+  if (excludedOwner(policy)) throw new Error('Choose an active Emby administrator. Assigning a password cannot change the account role or unlock it.');
   const defaults = defaultPermissions();
   for (const name of ['EnableMediaPlayback', 'EnablePlaybackRemuxing', 'EnableAudioPlaybackTranscoding',
     'EnableVideoPlaybackTranscoding', 'ForceRemoteSourceTranscoding'] as const) {

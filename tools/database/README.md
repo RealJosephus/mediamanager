@@ -25,6 +25,8 @@ If the database import finishes while a media volume is offline, restore the ori
 
 ## Reviewing Emby results
 
+Select an active Emby administrator for the first import. A new password cannot promote an ordinary user or unlock a disabled account. If an old catalog has no role information and no known active administrator, select an owner explicitly and assign a new password.
+
 Client shows counts by category. The detailed report in `.mediamanager-exchange/report.json` can contain private paths, identifiers and field values. Keep it with the protected server files. Check external references and missing files, restore mounts and resolve conflicting edits before a cutover. Keep the original data for fields that have no equivalent in the other product.
 
 On a fresh import, you can keep the administrator login you just created when its name matches one active Emby administrator exactly. You can also use an eligible administrator's original local Emby password or choose a new password. In the CLI, look for `canKeepPassword` in the private `emby:inspect -- --source <folder> --accounts list` result. Use `--admin-user Alice` to keep that login. Add `--admin-password-env MM_NEW_PASSWORD` to set a new password instead. For a first export to a template, Client preselects accounts only when both the name and ID match. Check each pairing, especially when two people have used the same name.

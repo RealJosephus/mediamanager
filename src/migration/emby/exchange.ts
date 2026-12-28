@@ -254,7 +254,7 @@ export async function inspectEmby(root: string, includeAccounts = false) {
     const catalog = embyCatalog(db, id, (status, _kind, item, field, reason) => {
       if (isMarkerField(field) || field.startsWith('Chapters3.')) markerIssues.push({ status, item, field, reason });
     }, undefined, store);
-    const accounts: { id: string; name: string; administrator?: true; canKeepPassword?: true }[] = [];
+    const accounts: { id: string; name: string; administrator?: boolean; canKeepPassword?: true }[] = [];
     if (includeAccounts) {
       // Reuse the identities chosen by the exchange, including the stable
       // fallback for older accounts without a native GUID. Never return the

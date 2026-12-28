@@ -264,6 +264,8 @@ test('a transferable local administrator keeps the Emby login across an interrup
   const args = { direction: 'import' as const, source, output, adminUser: 'local0' };
   for (let index = 1; index <= 6; index++) {
     await assert.rejects(exchange({ ...args, adminUser: 'local' + index }), /cannot be transferred/);
+    if (index <= 3) await assert.rejects(exchange({ ...args, adminUser: 'local' + index, adminPassword: 'new test password' }),
+      /active Emby administrator/);
     await assert.rejects(fs.stat(output), { code: 'ENOENT' });
   }
   await assert.rejects(exchange({ ...args, afterDatabaseCommit() { throw new Error('test interruption'); } }), /test interruption/);
@@ -283,7 +285,7 @@ test('new accounts carry explicit Emby subtitle grants without acquiring native 
   const alias = exchangeId(7).replaceAll('-', '');
   for (const [i, Name] of ['Owner', 'Modern', 'Legacy', 'Duplicates', 'Inline', 'FormerAdmin', 'Shared', alias].entries()) {
     put.run(i + 1, toBlob(exchangeId(i + 1)), JSON.stringify({ Name, UsesIdForConfigurationPath: Name === 'Modern' || Name === 'Shared',
-      Policy: { ...full, IsAdministrator: Name === 'FormerAdmin' } }));
+      Policy: { ...full, IsAdministrator: Name === 'FormerAdmin' || Name === 'Owner' } }));
   }
   const source = await stoppedEmby(fixture);
   const download = '<EnableSubtitleDownloading>true</EnableSubtitleDownloading>';
