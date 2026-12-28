@@ -174,7 +174,15 @@ export class HttpAdapter implements StorageAdapter {
       progress: () => arm(),
       own<Resource extends HttpResource>(resource: Resource): Resource {
         resource.on('error', ignoreError);
-        const closed = resource.closed ? Promise.resolve() : new Promise<void>(resolve => resource.once('close', resolve));
+        const closed = resource.closed ? Promise.resolve() : new Promise<void>(resolve => {
+          resource.once('close', resolve);
+          // A failed asynchronous createConnection callback reports an error
+          // without ever assigning a socket or emitting ClientRequest.close.
+          // Once a socket exists, still drain both it and the request.
+          if (resource instanceof http.ClientRequest) resource.once('error', () => {
+            if (!resource.socket) resolve();
+          });
+        });
         resources.add({ resource, closed });
         if (controller.signal.aborted) resource.destroy();
         return resource;

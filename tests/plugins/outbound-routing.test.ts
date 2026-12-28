@@ -251,7 +251,7 @@ test('approved DNS stays pinned through CONNECT and redirects and TLS are still 
   assert.equal(f.arrivals.length, 2);
 });
 
-test('installed HTTP storage, detached work and the HLS loopback bridge retain their server route', async t => {
+test('installed HTTP storage, detached work and the HLS loopback bridge retain their server route', { timeout: 45000 }, async t => {
   const f = await network(t);
   const store = await f.open('scoped');
   await store.save(f.manual);
@@ -311,8 +311,23 @@ test('installed HTTP storage, detached work and the HLS loopback bridge retain t
       assert.ok(f.arrivals.every(item => item.proxy === undefined));
       await store.save({ ...f.manual, Credentials: null });
       f.httpProxy.reject = true;
-      await assert.rejects(Promise.resolve(adapter.openRead(sourceUriPath(f.http + '/clip.mkv'), { signal: t.signal })));
-      assert.equal(f.httpProxy.requests.at(-1)?.auth, undefined);
+      const beforeRejection = f.arrivals.length;
+      for (const url of [f.http, f.https]) {
+        await assert.rejects(Promise.resolve(adapter.openRead(sourceUriPath(url + '/clip.mkv'), { signal: t.signal })),
+          { code: 'unavailable' });
+        assert.deepEqual(f.httpProxy.requests.at(-1), { target: new URL(url).host, auth: undefined });
+      }
+      f.httpProxy.reject = false;
+      f.httpProxy.hold = true;
+      const cancel = new AbortController();
+      const cancelled = assert.rejects(Promise.resolve(adapter.openRead(sourceUriPath(f.https + '/clip.mkv'),
+        { signal: AbortSignal.any([cancel.signal, t.signal]) })), { code: 'cancelled' });
+      const peer = await f.httpProxy.handshake.promise;
+      const closed = new Promise<void>(resolve => peer.once('close', () => resolve()));
+      cancel.abort();
+      await Promise.all([cancelled, closed]);
+      assert.equal(f.httpProxy.tunnels.size, 0);
+      assert.equal(f.arrivals.length, beforeRejection);
       await store.save({ Mode: 'direct' });
       const clip = await adapter.openRead(sourceUriPath(f.http + '/clip.mkv'), { signal: t.signal });
       assert.equal((await readStorageHandle(clip)).toString(), 'media');
