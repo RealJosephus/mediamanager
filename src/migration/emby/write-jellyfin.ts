@@ -48,7 +48,9 @@ import type { ExchangeChange, ExchangeReport, ExchangeRows, NamedRelation, Nativ
 type WriterDatabase = Pick<DatabaseSync, 'prepare' | 'exec'>;
 type JellyfinCatalog = ReturnType<typeof jellyfinCatalog>;
 export type EmbySource = Pick<ReturnType<typeof embyCatalog>, 'users'> & { rows: ExchangeRows };
+export type ReviewedAdministrator = { id: string; name: string };
 type WriteOptions = { store?: CatalogStore; embyRoot?: string; adminUser?: string; adminPassword?: string; creditsEnd?: 'preserve' | 'runtime';
+  freshServer?: boolean; reviewedAdministrators?: readonly ReviewedAdministrator[];
   folderId?: (value: string) => string;
   adminVerifier?: string;
   skipperTarget?: AttachedSkipperLayout; previousSource?: ExchangeRows; previousTarget?: ExchangeRows;
@@ -413,11 +415,13 @@ function refreshSeriesKeys(db: WriterDatabase, targetRows: ExchangeRows, sourceR
   }
 }
 export async function writeJellyfin(database: WriterDatabase, changes: Iterable<ExchangeChange>, catalog: JellyfinCatalog, source: EmbySource,
-  report: ExchangeReport, { embyRoot, adminUser, adminPassword, adminVerifier, creditsEnd, skipperTarget, previousSource, previousTarget, folderId = nativeGuid,
+  report: ExchangeReport, { embyRoot, adminUser, adminPassword, adminVerifier, freshServer, reviewedAdministrators,
+    creditsEnd, skipperTarget, previousSource, previousTarget, folderId = nativeGuid,
     retainRowBaseline, retainFieldBaseline, store }: WriteOptions = {}): Promise<string | null> {
   const db = withWriteStatements(database);
   const storedItemId: ResolveItemId = id => sqliteText(catalog.storedItemIds?.get(id) ?? id);
   const storedUserId = (id: string) => catalog.users.get(id)?.Id ?? id;
+  const expectedAdmins = reviewedAdministrators && new Map(reviewedAdministrators.map(a => [a.id, a.name]));
   let ambiguousPolicies: ReadonlySet<string> | undefined;
   let adminId: string | undefined, createdAdminId: string | null = null;
   if (adminUser != null) {
@@ -487,8 +491,12 @@ export async function writeJellyfin(database: WriterDatabase, changes: Iterable<
         const admin = id === adminId;
         ambiguousPolicies ??= ambiguousPolicyDirectories(source.users.values());
         const access = admin ? undefined : await importedAccount(embyRoot, original, account?.guid, id, report,
-          ambiguousPolicies, folderId);
+          ambiguousPolicies, folderId, freshServer === true && !catalog.users.size && !!adminId);
         const permissions = access?.permissions ?? await ownerPermissions(embyRoot, original, account?.guid, ambiguousPolicies);
+        if (expectedAdmins && permissions.has('IsAdministrator')) {
+          if (expectedAdmins.get(id) !== value.Username) throw new Error('Administrator identity changed since review.');
+          expectedAdmins.delete(id);
+        }
         const profile = await importedPreferences(embyRoot, original, account?.guid, id, report, ambiguousPolicies, folderId);
         const internal = writeStatement(db, 'SELECT COALESCE(MAX(InternalId),0)+1 AS next FROM Users').get()?.next;
         insert(db, 'Users', {
@@ -689,5 +697,6 @@ export async function writeJellyfin(database: WriterDatabase, changes: Iterable<
   });
   refreshHierarchy(db, effectiveChanges, catalog.rows, source.rows, storedItemId, report, store);
   refreshSeriesKeys(db, catalog.rows, source.rows, previousSource, previousTarget, storedItemId, store);
+  if (expectedAdmins?.size) throw new Error('Administrator access changed since review.');
   return createdAdminId;
 }

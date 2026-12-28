@@ -12,11 +12,13 @@ import type { MigrationActivation } from '../../src/http/migration-routes.js';
 import { ReviewError } from './migration-plan.ts';
 
 type Destination = { output: string; storage?: string; verified: boolean; ready?: boolean; schema?: string; restoredServerId?: string;
+  administratorIds?: readonly string[];
   issues?: number; loginReviews?: number; loginAccountIds?: readonly string[]; conflicts?: number; playbackNotes?: number };
 
 // Check the owner and pending accounts without treating other working
 // logins or accounts deliberately disabled at the source as failures.
-async function checkAccounts(env: ProductionEnvironment, schema: string, serverId: string, owner: string | undefined, pending: readonly string[]) {
+async function checkAccounts(env: ProductionEnvironment, schema: string, serverId: string, expected: readonly string[] | undefined,
+  pending: readonly string[]) {
   const connectionString = env.MEDIAMANAGER_POSTGRES;
   if (!connectionString) throw new ReviewError('changed');
   const db = await PostgresDatabase.open({ connectionString, schema, deferRuntimeSchemaInitialization: true });
@@ -34,7 +36,7 @@ async function checkAccounts(env: ProductionEnvironment, schema: string, serverI
         return [nativeGuid(user.Id), user.Username] as const;
       }));
       const active = [...admins].filter(id => names.has(id) && !disabled.has(id));
-      if (!active.length || owner && (admins.size !== 1 || !active.includes(owner))
+      if (!active.length || expected && (admins.size !== expected.length || expected.some(id => !active.includes(id)))
         || pending.some(id => !names.has(id) || !disabled.has(id) || admins.has(id)))
         throw new ReviewError('changed');
       return { ids: [...names.keys()].sort(), admins: [...admins].sort(), disabled: [...disabled].sort(),
@@ -55,6 +57,8 @@ export async function planActivation(selector: string, env: ProductionEnvironmen
   const disabledAccounts = result.loginReviews ?? 0, playbackNotes = result.playbackNotes ?? 0;
   const followUps = disabledAccounts + playbackNotes;
   const pending = result.loginAccountIds ?? [];
+  const expectedAdmins = owner ? result.administratorIds ?? [owner] : undefined;
+  if (owner && (!expectedAdmins?.includes(owner) || new Set(expectedAdmins).size !== expectedAdmins.length)) return;
   if (pending.length !== disabledAccounts || new Set(pending).size !== pending.length) return;
   if (!result.schema || result.ready === false || result.conflicts) return;
   if (followUps) {
@@ -75,7 +79,7 @@ export async function planActivation(selector: string, env: ProductionEnvironmen
   const settings = await inspectInstanceConfiguration(output);
   if (result.restoredServerId && (owner || result.restoredServerId !== settings.serverId)) return;
   const verifyAccounts = async () => owner || result.restoredServerId
-    ? checkAccounts(env, next.postgresSchema, settings.serverId, owner, pending) : undefined;
+    ? checkAccounts(env, next.postgresSchema, settings.serverId, expectedAdmins, pending) : undefined;
   const accounts = await verifyAccounts();
   const network = settings.networkConfiguration;
   if (!network || !Number.isInteger(network.InternalHttpPort) || !network.InternalHttpPort) return;

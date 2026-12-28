@@ -234,6 +234,10 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   users.run(5, toBlob(exchangeId(5)), JSON.stringify({ Name: 'Local', Password: createHash('sha1').update(readerPassword).digest('hex'),
     Configuration: { EnableNextEpisodeAutoPlay: false, PlayDefaultAudioTrack: false, EnableLocalPassword: true, IntroSkipMode: 'FutureMode' },
     Policy: { IsDisabled: false, IsAdministrator: false, EnableAllDevices: true, EnableAllFolders: false } }));
+  const secondPassword = randomUUID();
+  users.run(6, toBlob(exchangeId(6)), JSON.stringify({ Name: 'CoOwner', Password: await createPasswordHash(secondPassword),
+    Policy: { IsDisabled: false, IsAdministrator: true, EnableAllDevices: true, EnableAllFolders: true,
+      EnableMediaPlayback: true, EnableRemoteAccess: false } }));
   const source = await stoppedEmby(fixture), instance = path.join(fixture.directory, 'Imported');
   const reader = path.join(source, 'config/users', exchangeId(3).replaceAll('-', ''));
   await mkdir(reader, { recursive: true });
@@ -263,7 +267,7 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
     id: string; plan: { currentOwner?: string; embyAccounts: { name: string }[] };
   };
   assert.equal(viewed.plan.currentOwner, exchangeId(2));
-  assert.deepEqual(viewed.plan.embyAccounts.map(a => a.name), ['Alice']);
+  assert.deepEqual(viewed.plan.embyAccounts.map(a => a.name), ['Alice', 'CoOwner']);
   assert.ok(!JSON.stringify(viewed).includes(local.verifier));
   const approve = { action: 'execute', id: viewed.id, confirm: true, maintenance: true, keepOwner: true, owner: exchangeId(2) };
   for (const index of [1, 3, 4, 5]) {
@@ -294,9 +298,9 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   assert.ok(approval.restart);
   approval.restart.cancel();
   assert.equal(Object.hasOwn(await runEmby('inspect', inspect), 'embyAccounts'), false);
-  const accounts = ['Viewer', 'Alice', 'Reader', 'Inactive', 'Local'].map((name, i) => ({ id: exchangeId(i + 1), name }));
+  const accounts = ['Viewer', 'Alice', 'Reader', 'Inactive', 'Local', 'CoOwner'].map((name, i) => ({ id: exchangeId(i + 1), name }));
   const inventory = await runEmby('inspect', [...inspect, '--accounts', 'list']);
-  const embyAccounts = accounts.map(account => account.name === 'Alice' ? { ...account, administrator: true, canKeepPassword: true }
+  const embyAccounts = accounts.map(account => ['Alice', 'CoOwner'].includes(account.name) ? { ...account, administrator: true, canKeepPassword: true }
     : account.name === 'Viewer' ? account : { ...account, administrator: false });
   assert.deepEqual(inventory.embyAccounts, embyAccounts);
   assert.doesNotMatch(JSON.stringify(inventory), /never print credentials/);
@@ -330,7 +334,8 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
     MEDIAMANAGER_POSTGRES: postgresTestConnectionString };
   await writeFile(selector, JSON.stringify({ instancePath: previous, postgresSchema: 'prior',
     storageConfigurationPath: null, postgresUrlEnvironment: 'MEDIAMANAGER_POSTGRES' }));
-  const receipt = { ...imported, output: await realpath(instance), schema, verified: false, ready: true };
+  const receipt = { ...imported, output: await realpath(instance), schema, verified: false, ready: true,
+    administratorIds: [exchangeId(2), exchangeId(6)] };
   assert.equal(await planActivation(selector, env, receipt, root), undefined);
   assert.equal(await planActivation(selector, env, { ...receipt, issues: 3 }, root, exchangeId(2)), undefined);
   assert.equal(await planActivation(selector, env, { ...receipt, playbackNotes: 0 }, root, exchangeId(2)), undefined);
@@ -339,7 +344,9 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   const notesOnly = await planActivation(selector, env, { ...receipt, issues: 1, loginReviews: 0, loginAccountIds: [] }, root, exchangeId(2));
   assert.equal(notesOnly?.summary.disabledAccounts, 0);
   assert.equal(await planActivation(selector, env, { ...receipt, conflicts: 1 }, root, exchangeId(2)), undefined);
-  await assert.rejects(planActivation(selector, env, receipt, root, exchangeId(1)), /changed/);
+  assert.equal(await planActivation(selector, env, receipt, root, exchangeId(1)), undefined);
+  await assert.rejects(planActivation(selector, env, { ...receipt, administratorIds: [exchangeId(2)] }, root, exchangeId(2)), /changed/);
+  await assert.rejects(planActivation(selector, env, { ...receipt, administratorIds: [exchangeId(2), exchangeId(3)] }, root, exchangeId(2)), /changed/);
   // The disabled source administrator must not stand in for the account
   // that needs a new password. Check the actual reviewed identity.
   await assert.rejects(planActivation(selector, env, { ...receipt, loginAccountIds: [exchangeId(3)] }, root, exchangeId(2)), /changed/);
@@ -381,9 +388,14 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
     assert.equal(User.Policy.EnableRemoteAccess, false);
     assert.equal(User.Configuration.PlayDefaultAudioTrack, true);
     assert.equal(User.Configuration.EnableNextEpisodeAutoPlay, true);
-    const signIn = (Username: string) => fetch(base + '/Users/AuthenticateByName', { method: 'POST', signal: t.signal,
+    const signIn = (Username: string, Pw = readerPassword) => fetch(base + '/Users/AuthenticateByName', { method: 'POST', signal: t.signal,
       headers: { 'Content-Type': 'application/json', Authorization: 'MediaBrowser Client="Setup", Device="Isolated", DeviceId="reader", Version="1"' },
-      body: JSON.stringify({ Username, Pw: readerPassword }) });
+      body: JSON.stringify({ Username, Pw }) });
+    const coOwner = await signIn('CoOwner', secondPassword);
+    assert.equal(coOwner.status, 200);
+    const coPolicy = (await coOwner.json()).User.Policy;
+    assert.equal(coPolicy.IsAdministrator, true);
+    assert.equal(coPolicy.EnableRemoteAccess, false);
     const reply = await signIn('Reader');
     assert.equal(reply.status, 200);
     const { User: { Policy, Configuration }, AccessToken } = await reply.json();
@@ -424,7 +436,7 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   const exported = await runEmby('export', ['--source', instance, '--output', returned, ...args]);
   assert.doesNotMatch(await readFile(exported.report, 'utf8'), /Emby\.Server\.Implementations\.Playlists\.PlaylistsFolder/);
   assert.equal(await readFile(path.join(returned, path.relative(source, reader), 'config.xml'), 'utf8'), playbackSettings);
-  assert.equal((await runEmby('inspect', ['--source', returned])).counts.users, 5);
+  assert.equal((await runEmby('inspect', ['--source', returned])).counts.users, 6);
   const savedId = (await readFile(path.join(instance, 'data/data/device.txt'), 'utf8')).trim();
   const restore = await runEmby('inspect', ['--source', returned, '--accounts', 'list']);
   assert.equal(restore.restoredServerId, savedId);

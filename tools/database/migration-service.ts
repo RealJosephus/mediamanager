@@ -84,6 +84,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
     ownerId?: string) {
     const visible: Record<string, unknown> = { ...receipt };
     delete visible.loginAccountIds;
+    delete visible.administratorIds;
     active.result = { state: 'done', receipt: visible };
     if (!plan.direction.startsWith('from-')) return;
     if ('ready' in receipt && !receipt.ready && plan.storage?.folders.length) {

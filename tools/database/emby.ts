@@ -35,9 +35,10 @@ const usage = [
   'emby:export -- --source <MediaManager-instance> --output <new-Emby-programdata> --schema <pg-schema> --postgres-url-env <variable> [--template <stopped-Emby-programdata>]',
   'Both directions accept --identity-map <users/items GUID JSON>, --asset-roots <JSON array of {id,identityRoot,directory}>, --metadata-root <physical source metadata directory> and --template-metadata-root <physical template metadata directory>.',
   'For an empty target choose one unique --admin-user. An active administrator with canKeepPassword can use the original Emby login. To assign a new password, supply --admin-password-env.',
+  'On a fresh import, other active local administrators with transferable credentials and policies keep their roles and passwords.',
   'When --accounts list shows restoredServerId, omit the administrator options. The previous MediaManager logins will be restored.',
 ].join('\n');
-type ExchangeHooks = Pick<Parameters<typeof exchange>[0], 'afterDatabaseCommit' | 'adminVerifier'>;
+type ExchangeHooks = Pick<Parameters<typeof exchange>[0], 'afterDatabaseCommit' | 'adminVerifier' | 'reviewedAdministrators'>;
 type Inspection = Awaited<ReturnType<typeof inspectEmby>> & { managerAccounts?: { id: string; name: string }[] };
 
 async function inspectAccounts(argv: readonly string[], environment: NodeJS.ProcessEnv): Promise<Inspection> {
@@ -71,7 +72,7 @@ export function runEmby(command: 'import' | 'export', argv: readonly string[], e
 export function runEmby(command: string | undefined, argv: readonly string[], environment?: NodeJS.ProcessEnv, hooks?: ExchangeHooks):
   Promise<Inspection | Awaited<ReturnType<typeof exchange>>>;
 export async function runEmby(command: string | undefined, argv: readonly string[], environment = process.env,
-  { afterDatabaseCommit, adminVerifier }: ExchangeHooks = {}) {
+  { afterDatabaseCommit, adminVerifier, reviewedAdministrators }: ExchangeHooks = {}) {
   if (command === 'inspect') return inspectAccounts(argv, environment);
   if (command !== 'import' && command !== 'export') throw new Error(usage);
   const args = parseNamedOptions(argv, {
@@ -136,6 +137,7 @@ export async function runEmby(command: string | undefined, argv: readonly string
     adminUser: args['--admin-user'],
     adminPassword,
     adminVerifier,
+    reviewedAdministrators,
     creditsEnd,
     prepareSource:
       command === 'export'

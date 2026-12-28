@@ -342,8 +342,13 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
         await writeFile(mapping, JSON.stringify({ users }), { flag: 'wx', mode: 0o600 });
         command.push('--identity-map', mapping);
       }
-      const result = await runEmby(direction === 'from-emby' ? 'import' : 'export', command, variables, { adminVerifier });
+      const reviewedAdministrators = owner ? plan.embyAccounts
+        .filter(a => a.id === input.owner || a.administrator && a.canKeepPassword)
+        .map(({ id, name }) => ({ id, name })) : undefined;
+      const result = await runEmby(direction === 'from-emby' ? 'import' : 'export', command, variables,
+        { adminVerifier, reviewedAdministrators });
       receipt = { output: result.output, report: result.report, issues: result.issues, conflicts: result.conflicts,
+        administratorIds: reviewedAdministrators?.map(a => a.id),
         ...'restoredServerId' in plan && plan.restoredServerId && { restoredServerId: plan.restoredServerId },
         issueCounts: result.issueCounts, loginReviews: result.loginReviews, loginAccountIds: result.loginAccountIds,
         playbackNotes: result.playbackNotes,

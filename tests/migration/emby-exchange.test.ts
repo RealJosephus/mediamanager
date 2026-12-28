@@ -262,6 +262,11 @@ test('a transferable local administrator keeps the Emby login across an interrup
   }));
   const source = await stoppedEmby(fixture), output = path.join(fixture.directory, 'manager');
   const args = { direction: 'import' as const, source, output, adminUser: 'local0' };
+  for (const reviewedAdministrators of [[], [{ id: exchangeId(1), name: 'Different' }],
+    [{ id: exchangeId(1), name: 'Local0' }, { id: exchangeId(2), name: 'Local1' }]]) {
+    await assert.rejects(exchange({ ...args, reviewedAdministrators }), /changed since review/);
+    await assert.rejects(fs.stat(output), { code: 'ENOENT' });
+  }
   for (let index = 1; index <= 6; index++) {
     await assert.rejects(exchange({ ...args, adminUser: 'local' + index }), /cannot be transferred/);
     if (index <= 3) await assert.rejects(exchange({ ...args, adminUser: 'local' + index, adminPassword: 'new test password' }),

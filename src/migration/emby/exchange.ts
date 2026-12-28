@@ -14,7 +14,7 @@ import { CatalogStore, CatalogOverlay, catalogList, catalogMap, catalogSet, conc
 import { changedRows } from './reconcile.js';
 import { activeSystemRoots, alignIdentities, translatedKey, translatedRows } from './identities.js';
 import type { IdentityMap } from './identity-map.js';
-import { writeJellyfin } from './write-jellyfin.js';
+import { writeJellyfin, type ReviewedAdministrator } from './write-jellyfin.js';
 import { administratorOptions, ambiguousPolicyDirectories, exportedSubtitlePolicy } from './account-policy.js';
 import { isPlaybackPreference } from './account-preferences.js';
 import { writeEmby } from './write-emby.js';
@@ -78,6 +78,7 @@ interface ExchangeOptions {
   adminUser?: string;
   adminPassword?: string;
   adminVerifier?: string;
+  reviewedAdministrators?: readonly ReviewedAdministrator[];
   creditsEnd?: 'preserve' | 'runtime';
 }
 
@@ -323,6 +324,7 @@ export async function exchange({
   adminUser,
   adminPassword,
   adminVerifier,
+  reviewedAdministrators,
   creditsEnd = 'preserve',
 }: ExchangeOptions): Promise<ExchangeResult> {
   const sourceType = direction === 'import' ? 'emby' : 'jellyfin',
@@ -344,6 +346,7 @@ export async function exchange({
     metadataRoot,
     templateMetadataRoot,
     adminUser,
+    reviewedAdministrators,
     adminLogin: adminUser ? adminPassword !== undefined ? 'new' : adminVerifier !== undefined ? 'current' : 'emby' : undefined,
     publicationKey,
     creditsEnd,
@@ -603,6 +606,8 @@ export async function exchange({
               adminUser,
               adminPassword,
               adminVerifier,
+              freshServer: !seed,
+              reviewedAdministrators,
               creditsEnd,
               skipperTarget: skipperTarget || undefined,
               previousSource,

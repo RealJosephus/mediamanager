@@ -199,7 +199,7 @@ export async function ownerPermissions(root: string | undefined, account: unknow
 /** Read the stopped source before aliasing its ID or changing its login.
  * The native policy file supersedes the older inline policy. */
 export async function importedAccount(root: string | undefined, account: unknown, guid: unknown, id: string,
-  report: ExchangeReport, ambiguous: ReadonlySet<string>, folder: (value: string) => string): Promise<AccountAccess> {
+  report: ExchangeReport, ambiguous: ReadonlySet<string>, folder: (value: string) => string, freshServer = false): Promise<AccountAccess> {
   try {
     const policy = await sourcePolicy(root, account, guid, ambiguous);
     const access = restricted();
@@ -257,6 +257,10 @@ export async function importedAccount(root: string | undefined, account: unknown
     access.password = await localPassword(account, policy);
     if (!policy.IsDisabled && !policy.LockedOutDate) {
       if (access.password && policy.IsDisabled === false && policy.IsAdministrator === false) access.permissions.delete('IsDisabled');
+      else if (freshServer && access.password && canKeepLogin(policy)) {
+        access.permissions.add('IsAdministrator');
+        access.permissions.delete('IsDisabled');
+      }
       else report('requires-action', 'user', id, 'login', 'set a local password and review access before enabling this account');
     }
     return access;
