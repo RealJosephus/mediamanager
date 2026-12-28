@@ -241,7 +241,20 @@ test('only the authorized release source can update an enabled plugin across res
   assert.equal(host.configurationPages()[0], active);
   assert.equal((await manifestInfo()).autoUpdate, true);
   assert.equal((await request('POST', policy, review)).status, 409);
-  assert.equal((await request('POST', base + '/1.2.3/Disable')).status, 204);
+  const disable = base + '/1.2.3/Disable?installedDigest=' + review.installedDigest + '&enabled=true&installedSource=';
+  assert.equal((await request('POST', disable + 'none')).status, 409);
+  assert.equal((await request('POST', disable + review.source)).status, 400);
+  assert.equal((await request('POST', disable + review.source + '&installedAutoUpdate=')).status, 400);
+  assert.equal((await request('POST', disable + 'none&installedAutoUpdate=false')).status, 400);
+  assert.equal((await request('POST', disable + review.source + '&installedAutoUpdate=false')).status, 409);
+  assert.equal((await request('POST', disable + repositoryIdentity(feeds[1].Url) + '&installedAutoUpdate=true')).status, 409);
+  const directory = { path: path.join(primary, '1.2.3'), checksum: review.installedDigest, installedDigest: review.installedDigest,
+    enabled: true, installedSource: review.source, installedAutoUpdate: false };
+  assert.equal((await request('POST', '/Plugins/example/Update', { ...directory, installedDigest: undefined })).status, 400);
+  assert.equal((await request('POST', '/Plugins/example/Update', directory)).status, 409);
+  assert.equal(host.configurationPages()[0], active);
+  assert.equal((await manifestInfo()).autoUpdate, true);
+  assert.equal((await request('POST', disable + review.source + '&installedAutoUpdate=true')).status, 204);
   await run();
   assert.equal((await current()).Version, '1.2.3');
   assert.equal((await request('POST', base + '/1.2.3/Enable')).status, 204);
@@ -404,10 +417,12 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal(pkg.versions[0].version, '1.2.3');
   assert.equal(Object.hasOwn(pkg, 'NodePackage'), false);
   assert.equal(Object.hasOwn(pkg.versions[0], 'owner'), false);
+  assert.equal(Object.hasOwn(pkg.versions[0], 'source'), false);
   const [discovered] = await (await request('GET', '/Packages?includeNodeDetails=true')).json();
   assert.deepEqual(discovered.NodePackage, { id: 'example', retained: false });
   assert.equal(discovered.versions[0].name, pkg.name);
   assert.equal(discovered.versions[0].owner, pkg.owner);
+  assert.equal(discovered.versions[0].source, repositoryIdentity(feeds[0].Url));
   assert.equal((await request('GET', '/Packages?includeNodeDetails=true', undefined, 'viewer')).status, 403);
   assert.equal((await request('GET', '/Packages/other?assemblyGuid='+pkg.guid)).status, 200);
   assert.equal((await request('POST', '/Packages/Installed/Example?version=1.2.4')).status, 404);
@@ -485,6 +500,10 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.deepEqual(await edited.json(), { entry: edits[0].status === 204 ? 'first' : 'second' });
   assert.equal((await save(edited.headers.get('etag')!, { retained: true })).status, 204);
   const selection = '?installedDigest=' + detail.NodePackage.digest + '&enabled=true';
+  assert.equal((await request('POST', pinnedUpdate + '&installedSource=none')).status, 409);
+  assert.equal((await request('POST', pinnedUpdate + '&installedSource=' + detail.NodePackage.updates.source
+    + '&installedAutoUpdate=true')).status, 409);
+  assert.deepEqual(await activeKinds(), ['configurationPage']);
   assert.equal((await request('POST', base + '/1.2.3/Disable?enabled=true')).status, 400);
   assert.equal((await request('POST', base + '/1.2.3/Disable' + selection)).status, 204);
   assert.deepEqual(await activeKinds(), []);
@@ -556,7 +575,7 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   const previous = await request('GET', editor);
   const candidate = { ...manifest, version: '1.2.4', mediamanager: { ...manifest.mediamanager, targetAbi: '99.0.0' } };
   const replace = (checksum: string, enabled: boolean) => request('POST', '/Plugins/example/Update',
-    { ...source, checksum, installedDigest: review.digest, enabled });
+    { ...source, checksum, installedDigest: review.digest, enabled, installedSource: 'none' });
   await writeFile(path.join(source.path, 'package.json'), JSON.stringify(candidate));
   const incompatible = await (await inspect()).json();
   assert.equal(incompatible.compatible, false);

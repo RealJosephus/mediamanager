@@ -9,7 +9,7 @@ import { StorageError } from '../storage/errors.js';
 import { publicConfiguration } from '../storage/management.js';
 import type { PluginRepositoryConfiguration, ServerConfigurationStore, ServerConfigurationValues } from '../core/server-configuration-store.js';
 import type { PluginHost } from '../plugins/host.js';
-import { newerPluginReleases, type CatalogPackage } from '../plugins/repository.js';
+import { newerPluginReleases, type CatalogPackage, type InstalledSelection } from '../plugins/repository.js';
 import type { ParsedRequestBody } from './binding.js';
 import type { RouteContext, RouteParameters, RouteRegistrar } from './route-contracts.js';
 
@@ -76,15 +76,21 @@ function checksum(value: unknown) {
   return value;
 }
 
-function installedSelection(digest: unknown, enabled: unknown) {
+function installedSelection(digest: unknown, enabled: unknown, source?: unknown, automatic?: unknown): InstalledSelection {
   if (typeof enabled !== 'boolean') throw httpError(400, 'The installed plugin state is required.');
-  return { digest: checksum(digest), enabled };
+  const selected: InstalledSelection = { digest: checksum(digest), enabled };
+  if (source === undefined && automatic === undefined) return selected;
+  if (source === 'none' && automatic === undefined) return { ...selected, updates: null };
+  if (typeof automatic !== 'boolean') throw httpError(400, 'The reviewed automatic update setting is required.');
+  return { ...selected, updates: { source: checksum(source), enabled: automatic } };
 }
 
 function selectedInstallation({ query }: Pick<RouteContext, 'query'>) {
   const digest = queryValue(query, 'installedDigest'), enabled = queryValue(query, 'enabled');
-  if (digest === undefined && enabled === undefined) return;
-  return installedSelection(digest, booleanValue(enabled, 'enabled'));
+  const source = queryValue(query, 'installedSource'), automatic = queryValue(query, 'installedAutoUpdate');
+  if (digest === undefined && enabled === undefined && source === undefined && automatic === undefined) return;
+  if (automatic === '') throw httpError(400, 'The reviewed automatic update setting is required.');
+  return installedSelection(digest, booleanValue(enabled, 'enabled'), source, booleanValue(automatic, 'installedAutoUpdate'));
 }
 
 function protect<Context extends RouteContext>(handler: (context: Context) => unknown) {
@@ -285,11 +291,12 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
   }),body);
   add('POST','/Plugins/{pluginId}/Update',protect(async (context: PluginRouteContext<ParsedRequestBody>)=>{
     if(typeof context.body?.path!=='string' || !context.body.path.trim())throw httpError(400,'A plugin package directory is required.');
-    const { path, installedDigest, enabled } = context.body;
-    if (context.body.checksum === undefined && installedDigest === undefined && enabled === undefined)
+    const { path, installedDigest, enabled, installedSource, installedAutoUpdate } = context.body;
+    if (context.body.checksum === undefined && installedDigest === undefined && enabled === undefined
+      && installedSource === undefined && installedAutoUpdate === undefined)
       return plugins.update(context.params.pluginId, path);
     await plugins.update(context.params.pluginId, path, { checksum: checksum(context.body.checksum),
-      installed: installedSelection(installedDigest, enabled), serverVersion: services.serverVersion });
+      installed: installedSelection(installedDigest, enabled, installedSource, installedAutoUpdate), serverVersion: services.serverVersion });
     return noContent();
   }),body);
   const removePlugin = protect(async (context: PluginRouteContext)=>{

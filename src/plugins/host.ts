@@ -1374,6 +1374,10 @@ export class PluginHost {
   #checkSelection(record: InstalledPluginRecord, expected: InstalledSelection) {
     if (expected.digest !== record.package.digest || expected.enabled !== record.enabled)
       throw error(409, 'The installed plugin changed.');
+    if (expected.updates !== undefined && (expected.updates?.source !== record.updates?.source
+      || expected.updates?.enabled !== record.updates?.enabled)) {
+      throw error(409, 'The plugin update policy changed.');
+    }
     if (expected.automatic && (!record.enabled || !record.updates?.enabled
       || record.updates.source !== expected.automatic.source || !expected.automatic.admitted()))
       throw error(409, 'The automatic update is no longer authorized.');

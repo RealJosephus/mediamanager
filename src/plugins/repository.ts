@@ -25,6 +25,8 @@ type RepositoryLocation = PluginRepository & { Url: string };
 export type InstalledSelection = {
   digest: string;
   enabled: boolean;
+  /** null pins a directory installation with no repository grant. */
+  updates?: { source: string; enabled: boolean } | null;
   /** Internal recheck at activation after an unattended download. */
   automatic?: { source: string; admitted(): boolean };
 };
@@ -61,6 +63,7 @@ interface InstallationReceipt extends InstalledSelection {
 interface CatalogRelease {
   name?: string;
   owner?: string;
+  source?: string;
   version: string;
   VersionNumber: string;
   changelog: string;
@@ -356,7 +359,8 @@ export class PluginCatalog {
       packages.set(id, pkg);
       // Catalogs can describe the same plugin differently. Never attribute a
       // release from another repository to the first catalog's publisher.
-      pkg.versions.push(includeNodeDetails ? { ...version, name: info.name, owner: info.owner } : version);
+      pkg.versions.push(includeNodeDetails ? { ...version, name: info.name, owner: info.owner,
+        source: repositoryIdentity(version.repositoryUrl) } : version);
     }
     return [...packages.values()].map(pkg => ({ ...pkg, versions: pkg.versions.sort((a, b) => descending(a.version, b.version)) }));
   }
