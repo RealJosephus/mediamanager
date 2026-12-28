@@ -262,6 +262,32 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
     MEDIAMANAGER_MIGRATION_EMBY: source, MEDIAMANAGER_MIGRATION_WORKSPACE: fixture.directory });
   const local = { name: 'Alice', verifier: await createPasswordHash(password) };
   const review = { action: 'review', direction: 'from-emby', name: 'Automatic', stopped: true };
+  const setup = 'setup:' + randomUUID();
+  const status = { action: 'status', direction: review.direction };
+  assert.deepEqual((await control.request(setup, status)).body, { problem: 'changed' });
+  const welcome = (await control.request(setup, status, undefined, true)).body;
+  assert.ok(!('schema' in welcome) && !('receiver' in welcome) && !('instance' in welcome));
+  for (const extra of [{ direction: 'to-emby' }, { direction: 'create' }, { schema }, { receiver: true },
+    { port: '8010' }, { templateFolder: 'test' }, { password }, { users: { guest: 'new' } }]) {
+    assert.deepEqual((await control.request(setup, { ...review, ...extra })).body, { problem: 'request' });
+  }
+  for (const folder of [source, '../other'])
+    assert.deepEqual((await control.request(setup, { ...review, source: folder })).body, { problem: 'source' });
+  const start = (await control.request(setup, review)).body as { id: string;
+    plan: { originalLogins: boolean; embyAccounts: unknown[]; managerAccounts: unknown[] } };
+  assert.equal(start.plan.originalLogins, true);
+  assert.deepEqual(start.plan.embyAccounts, []);
+  assert.deepEqual(start.plan.managerAccounts, []);
+  assert.doesNotMatch(JSON.stringify(start), /Alice|CoOwner|Reader|Inactive/);
+  const automatic = { action: 'execute', direction: review.direction, id: start.id, confirm: true, maintenance: true };
+  for (const extra of [{ owner: exchangeId(2) }, { keepOwner: true }, { useEmbyLogin: true },
+    { password, repeat: password }, { verifier: local.verifier }, { users: {} }])
+    assert.deepEqual((await control.request(setup, { ...automatic, ...extra })).body, { problem: 'request' });
+  assert.deepEqual((await control.request('setup:another', automatic)).body, { problem: 'changed' });
+  const approved = await control.request(setup, automatic);
+  assert.ok(approved.restart);
+  approved.restart.cancel();
+  assert.deepEqual((await control.request(setup, automatic)).body, { problem: 'changed' });
   for (const name of ['Reader', 'Inactive', 'Viewer']) {
     const ordinary = (await control.request('session', review, { ...local, name })).body as { plan: { currentOwner?: string } };
     assert.equal(ordinary.plan.currentOwner, undefined);
@@ -618,8 +644,10 @@ test('a new production instance completes startup and keeps its identity and acc
     '<LocalNetworkAddresses><string>127.0.0.1</string></LocalNetworkAddresses><AutoDiscovery>false</AutoDiscovery></NetworkConfiguration>'));
   const password = randomUUID();
   async function check(root: string, name: string, setup: boolean) {
-    const running = await startProductionInstance({ environment: { ...process.env, MEDIAMANAGER_INSTANCE: root,
-      MEDIAMANAGER_POSTGRES: postgresTestConnectionString, MEDIAMANAGER_POSTGRES_SCHEMA: name } });
+    const environment = { ...process.env, MEDIAMANAGER_INSTANCE: root,
+      MEDIAMANAGER_POSTGRES: postgresTestConnectionString!, MEDIAMANAGER_POSTGRES_SCHEMA: name };
+    const running = await startProductionInstance({ environment, migration: createMigrationService(environment),
+      systemLifecycle: { closing: false, admit() { throw new Error('Unexpected restart'); } } });
     try {
       const base = 'http://127.0.0.1:' + running.networkHost.listeners.find(listener => listener.scheme === 'http')!.port;
       const get = (route: string) => fetch(base + route, { signal: t.signal });
@@ -630,10 +658,26 @@ test('a new production instance completes startup and keeps its identity and acc
       assert.equal(info.Id, prepared.serverId);
       assert.equal(info.StartupWizardCompleted, !setup);
       if (setup) {
+        const start = { action: 'status', startupServerId: info.Id, direction: 'from-jellyfin' };
+        const entry = '/Startup/Import';
+        assert.equal((await post('/System/Migrations', start)).status, 401);
+        assert.equal((await post(entry, { ...start, direction: 'to-jellyfin' })).status, 403);
+        assert.equal((await post(entry, { ...start, startupServerId: randomUUID() })).status, 403);
+        assert.equal((await post(entry + '?key=no', start)).status, 403);
+        const opened = await post(entry, start);
+        assert.equal(opened.status, 200);
+        assert.equal(opened.headers.get('cache-control'), 'no-store');
+        const { ticket, state } = await opened.json();
+        assert.equal(state, 'idle');
+        assert.match(ticket, /^[0-9a-f-]{36}$/);
+        assert.equal((await (await post(entry, { ...start, ticket })).json()).state, 'idle');
+        for (const stale of [{ ...start, ticket: randomUUID() }, { ...start, ticket, direction: 'from-emby' }])
+          assert.deepEqual(await (await post(entry, stale)).json(), { problem: 'changed' });
         const roots = await get('/Environment/Drives?purpose=library');
         assert.equal(roots.status, 200);
         assert.deepEqual(await roots.json(), [], 'Application storage is not a media collection');
         assert.equal((await get('/Startup/User')).status, 200);
+        assert.equal((await post(entry, { ...start, ticket })).status, 403);
         assert.equal((await post('/Startup/User', { Name: 'First Owner', Password: password })).status, 204);
         assert.equal((await post('/Startup/Complete')).status, 204);
       }
@@ -700,6 +744,8 @@ test('a new production instance completes startup and keeps its identity and acc
     assert.equal((await send({ action: 'status' })).status, 401);
     const { AccessToken } = await (await send({ Username: 'First Owner', Pw: password }, '', '/Users/AuthenticateByName')).json();
     assert.ok(AccessToken);
+    assert.equal((await send({ action: 'status', startupServerId: prepared.serverId, direction: 'from-emby' },
+      AccessToken, '/Startup/Import')).status, 403);
     const status = await (await send({ action: 'status' }, AccessToken)).json();
     assert.equal(status.instance, instance);
     assert.equal(status.schema, first);

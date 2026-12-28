@@ -3,7 +3,7 @@ import { lstat, open, readFile, realpath, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { inspectInstanceConfiguration } from '../../src/configuration.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
-import { nativeGuid, permissionNames } from '../../src/users/native.js';
+import { AUTHENTICATION_PROVIDER, equalsIgnoreCase, nativeGuid, permissionNames } from '../../src/users/native.js';
 import { directory, fileHash, inside } from '../../src/migration/emby/files.js';
 import { mediaFoldersUnchanged, type ReviewedMediaFolder } from '../../src/migration/library-storage-plan.js';
 import { canonicalProductionTarget, publishProductionTarget, resolveProductionEnvironment } from '../../src/production-target.js';
@@ -18,14 +18,14 @@ type Destination = { output: string; storage?: string; verified: boolean; ready?
 // Check the owner and pending accounts without treating other working
 // logins or accounts deliberately disabled at the source as failures.
 async function checkAccounts(env: ProductionEnvironment, schema: string, serverId: string, expected: readonly string[] | undefined,
-  pending: readonly string[]) {
+  pending: readonly string[], startup: boolean) {
   const connectionString = env.MEDIAMANAGER_POSTGRES;
   if (!connectionString) throw new ReviewError('changed');
   const db = await PostgresDatabase.open({ connectionString, schema, deferRuntimeSchemaInitialization: true });
   try {
     return await db.transaction(async session => {
       if ((await session.readInstanceBinding())?.serverId !== serverId) throw new ReviewError('changed');
-      const users = await session.rows('Users', { columns: ['Id', 'Username'] });
+      const users = await session.rows('Users', { columns: ['Id', 'Username', 'AuthenticationProviderId'] });
       const granted = async (permission: 'IsAdministrator' | 'IsDisabled') => new Set(
         (await session.rows('Permissions', { columns: ['UserId'],
           where: { Kind: permissionNames.indexOf(permission), Value: true } }))
@@ -36,6 +36,9 @@ async function checkAccounts(env: ProductionEnvironment, schema: string, serverI
         return [nativeGuid(user.Id), user.Username] as const;
       }));
       const active = [...admins].filter(id => names.has(id) && !disabled.has(id));
+      if (startup && !users.some(user => 'Id' in user && active.includes(nativeGuid(user.Id)) &&
+        'AuthenticationProviderId' in user && typeof user.AuthenticationProviderId === 'string' &&
+        equalsIgnoreCase(user.AuthenticationProviderId, AUTHENTICATION_PROVIDER))) throw new ReviewError('original-login');
       if (!active.length || expected && (admins.size !== expected.length || expected.some(id => !active.includes(id)))
         || pending.some(id => !names.has(id) || !disabled.has(id) || admins.has(id)))
         throw new ReviewError('changed');
@@ -52,8 +55,15 @@ async function privateFile(file: string) {
 
 /** Only an automatically managed installation may change its own selector.
  * All paths come from the completed job. No selector is accepted over HTTP. */
+// A first import must come up at sign-in even on a manually launched instance.
+export async function checkImportedLogin(env: ProductionEnvironment, result: Destination) {
+  const { configuration, serverId } = await inspectInstanceConfiguration(result.output);
+  if (!result.schema || configuration.IsStartupWizardCompleted !== true) throw new ReviewError('original-login');
+  await checkAccounts(env, result.schema, serverId, result.administratorIds, result.loginAccountIds ?? [], true);
+}
+
 export async function planActivation(selector: string, env: ProductionEnvironment, result: Destination, workspace: string,
-  owner?: string, media: readonly ReviewedMediaFolder[] = []) {
+  owner?: string, media: readonly ReviewedMediaFolder[] = [], startup = false) {
   const disabledAccounts = result.loginReviews ?? 0, playbackNotes = result.playbackNotes ?? 0;
   const followUps = disabledAccounts + playbackNotes;
   const pending = result.loginAccountIds ?? [];
@@ -78,14 +88,15 @@ export async function planActivation(selector: string, env: ProductionEnvironmen
   const captured = await generation();
   const settings = await inspectInstanceConfiguration(output);
   if (result.restoredServerId && (owner || result.restoredServerId !== settings.serverId)) return;
-  const verifyAccounts = async () => owner || result.restoredServerId
-    ? checkAccounts(env, next.postgresSchema, settings.serverId, expectedAdmins, pending) : undefined;
+  if (startup && settings.configuration.IsStartupWizardCompleted !== true) throw new ReviewError('original-login');
+  const verifyAccounts = async () => startup || owner || result.restoredServerId
+    ? checkAccounts(env, next.postgresSchema, settings.serverId, expectedAdmins, pending, startup) : undefined;
   const accounts = await verifyAccounts();
   const network = settings.networkConfiguration;
   if (!network || !Number.isInteger(network.InternalHttpPort) || !network.InternalHttpPort) return;
   const previous = path.join(path.dirname(selector), 'previous-' + randomUUID() + '.json');
   const summary = { previous, serverId: settings.serverId, serverName: settings.serverName, disabledAccounts,
-    ...accounts?.loginNames.length && { loginNames: accounts.loginNames },
+    ...!startup && accounts?.loginNames.length && { loginNames: accounts.loginNames },
     httpPort: network.InternalHttpPort, httpsPort: network.EnableHttps ? network.InternalHttpsPort : undefined,
     remote: network.EnableRemoteAccess !== false, baseUrl: network.BaseUrl || '' };
   // Catch a disconnected mount while the current server is still online.

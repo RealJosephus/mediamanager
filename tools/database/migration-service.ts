@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { LocalMigrationOwner, MigrationActivation, MigrationControl } from '../../src/http/migration-routes.js';
-import { planActivation } from './migration-switch.ts';
+import { checkImportedLogin, planActivation } from './migration-switch.ts';
 import { SqliteRecoveryRequired } from './cli-common.ts';
 import { MetadataConflict } from './jellyfin-layout.ts';
 import { MountedDatabaseError } from './migrate-instance.ts';
@@ -18,6 +18,12 @@ type Task = { id: string; owner: string; direction: string; result: Job; expires
   recheck?: () => Promise<boolean>;
   activation?: Awaited<ReturnType<typeof planActivation>> };
 const life = 15 * 60_000;
+const setupFields = new Map<string, string[]>([
+  ['status', []], ['review', ['name', 'source', 'installation', 'compact', 'reuse', 'stopped']],
+  ['folders', ['id', 'paths']], ['execute', ['id', 'confirm', 'maintenance', 'exclusive', 'allowEmpty']],
+  ['recheck', ['id', 'confirm']], ['cancel', ['id']], ['acknowledge', ['id']],
+  ['activate', ['id', 'confirm', 'serverId', 'remote']],
+]);
 
 // Suggest a destination without creating or reserving it. Review and
 // publication still check the chosen path independently.
@@ -66,6 +72,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
   if (!path.isAbsolute(args['--workspace'])) throw new Error('An absolute migration workspace is required.');
   let busy = false, pending: Review | undefined, task: Task | undefined;
   let queued: (() => Promise<MigrationActivation | void>) | undefined;
+  const setups = new Map<string, number>();
 
   function matchingOwner(plan: Plan, local?: LocalMigrationOwner) {
     if (plan.direction !== 'from-emby' || !local) return;
@@ -76,8 +83,12 @@ export function createMigrationService(environment: ProductionEnvironment, selec
     if (!input.receiver && (inside(instance!, plan.output) || inside(plan.output, instance!)) ||
       plan.direction.startsWith('from-') && (inside(instance!, plan.source) || inside(plan.source, instance!)))
       throw new ReviewError('overlap');
+    const setup = owner.startsWith('setup:');
+    if (setup && plan.direction === 'from-emby' && !('restoredServerId' in plan && plan.restoredServerId) &&
+      !plan.embyAccounts.some(a => a.administrator && a.canKeepPassword)) throw new ReviewError('original-login');
     pending = { id: randomUUID(), input, plan, owner, expires: Date.now() + life };
-    return { body: { id: pending.id, plan: { ...describePlan(plan), currentOwner: matchingOwner(plan, local) } } };
+    return { body: { id: pending.id, plan: { ...describePlan(plan), ...setup
+      ? { embyAccounts: [], managerAccounts: [], originalLogins: true } : { currentOwner: matchingOwner(plan, local) } } } };
   }
 
   async function complete(active: Task, original: Input, plan: Plan, receipt: Awaited<ReturnType<typeof executeMigration>>,
@@ -85,8 +96,17 @@ export function createMigrationService(environment: ProductionEnvironment, selec
     const visible: Record<string, unknown> = { ...receipt };
     delete visible.loginAccountIds;
     delete visible.administratorIds;
+    const startup = active.owner.startsWith('setup:');
+    if (startup) delete visible.loginNames;
     active.result = { state: 'done', receipt: visible };
     if (!plan.direction.startsWith('from-')) return;
+    if (startup) {
+      try { await checkImportedLogin(env, receipt); }
+      catch (error) {
+        active.result = { state: 'failed', receipt: visible, problem: issue(error) };
+        return;
+      }
+    }
     if ('ready' in receipt && !receipt.ready && plan.storage?.folders.length) {
       const retry = await storageRecovery(args, original, plan, receipt.output, env).catch(() => undefined);
       if (!retry) return;
@@ -97,13 +117,13 @@ export function createMigrationService(environment: ProductionEnvironment, selec
         delete visible.mediaReview;
         Object.assign(visible, { ready: true, storage: storage.storage });
         if (selector) active.activation = await planActivation(selector, env, { ...receipt, ready: true, storage: storage.storage },
-          args['--workspace'], ownerId, storage.folders).catch(() => undefined);
+          args['--workspace'], ownerId, storage.folders, startup).catch(() => undefined);
         active.recheck = undefined;
         return true;
       };
     } else if (selector) {
       active.activation = await planActivation(selector, env, receipt, args['--workspace'], ownerId,
-        plan.storage?.folders).catch(() => undefined);
+        plan.storage?.folders, startup).catch(() => undefined);
     }
   }
 
@@ -113,11 +133,29 @@ export function createMigrationService(environment: ProductionEnvironment, selec
       queued = undefined;
       if (run) return run();
     },
-    async request(owner, input, localOwner) {
+    async request(owner, input, localOwner, openSetup) {
       const problem = (problem: string) => ({ body: { problem } });
       if (busy) return problem('active');
       if (task && task.expires <= Date.now()) task = undefined;
       if (pending && pending.expires <= Date.now()) pending = undefined;
+      const setup = owner.startsWith('setup:');
+      if (setup) {
+        // The unclaimed wizard may import only. Never let it choose a
+        // database schema, change an account or address an SSH receiver.
+        const fields = typeof input.action === 'string' && setupFields.get(input.action);
+        if (!fields || input.direction !== 'from-jellyfin' && input.direction !== 'from-emby' ||
+          Object.keys(input).some(key => key !== 'action' && key !== 'direction' && !fields.includes(key)))
+          return problem('request');
+        for (const [key, until] of setups) if (until <= Date.now()) setups.delete(key);
+        if (!setups.has(owner) && task?.owner !== owner && !(openSetup && input.action === 'status')) return problem('changed');
+        if (task && task.owner !== owner) return problem('active');
+        if (!setups.has(owner) && setups.size >= 64 && task?.owner !== owner) return problem('active');
+        setups.set(owner, Date.now() + 2 * life);
+        if (input.action === 'review' && input.source && (typeof input.source !== 'string' ||
+          path.isAbsolute(input.source) || input.source.split(/[\\/]/u).some(part => !part || part === '..' || part === '.')))
+          return problem('source');
+        if (input.action === 'recheck') { input = { ...input }; delete input.direction; }
+      }
       if (input.action === 'status') {
         if (task) return task.owner === owner ? { body: { id: task.id, direction: task.direction,
           activation: task.activation?.summary, ...task.result } } : problem('active');
@@ -126,7 +164,8 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           const installations = input.direction === 'to-emby' && !template ? []
             : await installationChoices(args, input.direction, env).catch(() => []);
           const suggestedName = await suggestFolder(args['--workspace'], input.direction);
-          return { body: { state: 'idle', schema, workspace: args['--workspace'], instance, receiver: args['--ssh-receiver'],
+          return { body: { state: 'idle', workspace: args['--workspace'],
+            ...!setup && { schema, instance, receiver: args['--ssh-receiver'] },
             ...suggestedName && { suggestedName }, ...installations.length && { installations },
             ...template && { template: true, templatePath: args['--template'] } } };
         } catch { return problem('source'); }
@@ -147,6 +186,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
       if (input.action === 'acknowledge') {
         if (!task || task.result.state === 'running' || task.owner !== owner || input.id !== task.id) return problem('changed');
         task = undefined;
+        setups.delete(owner);
         return { body: { state: 'idle' } };
       }
       if (input.action === 'activate') {
@@ -208,6 +248,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
         const { input: original, plan, id } = pending;
         if (input.action === 'cancel') {
           pending = undefined;
+          setups.delete(owner);
           return { body: { state: 'idle' } };
         }
         if (input.action === 'folders') {
@@ -217,6 +258,13 @@ export function createMigrationService(environment: ProductionEnvironment, selec
         if (input.action !== 'execute' || input.confirm !== true ||
           input.maintenance !== true || plan.metadataMode === 'reuse' && input.exclusive !== true ||
           original.receiver === true && input.transfer !== true) return problem('confirm');
+        if (setup && plan.direction === 'from-emby' && plan.embyAccounts.length) {
+          // All supported administrators retain their original identities.
+          // The converter needs one of them to initialize the new instance.
+          const admin = plan.embyAccounts.find(a => a.administrator && a.canKeepPassword);
+          if (!admin) return problem('original-login');
+          input = { ...input, owner: admin.id, useEmbyLogin: true };
+        }
         // Client may select only its own matching login. Never accept a
         // password verifier from the wire or keep one in the review plan.
         const keepOwner = input.keepOwner === true;

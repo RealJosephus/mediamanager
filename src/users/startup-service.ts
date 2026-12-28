@@ -42,6 +42,7 @@ export class StartupService<User extends StartupUser> {
   #pending = new Set<Promise<unknown>>();
   #userTail: Promise<unknown> = Promise.resolve();
   #closed = false;
+  #importing = false;
   #closing?: Promise<void>;
 
   constructor(options: StartupOptions<User>) {
@@ -51,10 +52,28 @@ export class StartupService<User extends StartupUser> {
 
   #run<Result>(operation: () => Result | PromiseLike<Result>): Promise<Result> {
     if (this.#closed) return Promise.reject(domainError(503, 'Startup is closing.'));
+    if (this.#importing) return Promise.reject(domainError(503, 'Startup is busy.'));
     const pending = Promise.resolve().then(operation);
     this.#pending.add(pending);
     void pending.then(() => this.#pending.delete(pending), () => this.#pending.delete(pending));
     return pending;
+  }
+
+  // Unlike getUser(), this check must never seed a local account. Wait for
+  // prior wizard writes and keep competing setup requests out until the
+  // import request finishes or hands the instance to the restart owner.
+  async reserveImport() {
+    if (this.#closed || this.#importing) return;
+    this.#importing = true;
+    let held = false;
+    try {
+      await Promise.allSettled([...this.#pending]);
+      if (this.#closed) return;
+      const account = await this.users.getFirstUser();
+      if (this.#closed || account) return;
+      held = true;
+      return () => { this.#importing = false; };
+    } finally { if (!held) this.#importing = false; }
   }
 
   #store() {
