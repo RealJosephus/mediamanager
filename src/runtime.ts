@@ -1030,7 +1030,8 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
   rollback.push(libraryObservers.close);
   await plugins.bind('libraryObserver', libraryObservers.add);
   application = await createApplication({ ...services, outboundProxy, get configuration() { return currentConfiguration(); },
-    webClientUrl: environment?.MEDIAMANAGER_WEB_CLIENT_URL, onError });
+    webClientUrl: environment?.MEDIAMANAGER_WEB_CLIENT_URL,
+    webClientDirectory: environment?.MEDIAMANAGER_WEB_DIR, onError });
   rollback.push(async () => { application.beginClose(); await application.drainRequests(); });
   const webSockets = application.webSockets;
   if (webSockets) rollback.push(() => webSockets.close());

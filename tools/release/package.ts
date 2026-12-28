@@ -29,6 +29,27 @@ export async function cleanCandidate(root: string, generated: Set<unknown>, deli
   return true;
 }
 
+export async function includeWebClient(build: string, output: string) {
+  const { clientRevision, target, variant, members, build: evidence } = await json(path.join(build, 'build-manifest.json'));
+  if (target !== 'web' || variant !== 'pwa' || !/^[0-9a-f]{40}$/.test(clientRevision) || evidence?.commit !== clientRevision ||
+    !members?.['index.html'] || !members['manifest.webmanifest'] || !members['sw.js'] ||
+    !Object.keys(members).some(key => /^engine\/.+\/avplayer\/avplayer\.js$/.test(key)) ||
+    !Object.keys(members).some(key => /^engine\/.+\/decode\/.+\.wasm$/.test(key))) {
+    throw new Error('Expected the verified Web Client including its playback engine.');
+  }
+  const source = await realpath(path.join(build, 'dist'));
+  const rows = await tree(source);
+  if (rows.length !== Object.keys(members).length || rows.some(row => row.kind || !Object.hasOwn(members, row.path)
+    || row.bytes !== members[row.path].bytes || row.sha256 !== members[row.path].sha256))
+    throw new Error('Web Client files differ from the build manifest.');
+  const destination = path.join(output, 'web');
+  await mkdir(destination);
+  await copyRegular(source, destination, rows.map(row => row.path));
+  await verifyFiles(destination, rows);
+  await copyRegular(build, path.join(output, 'client-materials'), ['build-manifest.json']);
+  return { clientRevision, files: rows.length, sourceArtifact: 'mediamanager-client-web-pwa' };
+}
+
 export async function packageRelease(root: string, output: string) {
   root = await realpath(root); output = path.resolve(output);
   inside(path.join(root, '.test-output'), output);
@@ -45,6 +66,8 @@ export async function packageRelease(root: string, output: string) {
   try {
     await copyRegular(root, output, sourceFiles);
     await buildRuntime(root, { destination: output, tracked: sourceFiles });
+    if (!process.env.MEDIAMANAGER_WEB_BUILD) throw new Error('A verified Web Client build is required.');
+    const webClient = await includeWebClient(await realpath(process.env.MEDIAMANAGER_WEB_BUILD), output);
     const cache = path.join(work, 'cache');
     const npmVersion = await install(output, cache, path.join(work, 'config'));
     const releaseLock = await json(path.join(output, 'package-lock.json'));
@@ -110,7 +133,7 @@ export async function packageRelease(root: string, output: string) {
     if ((await gitCommand(['rev-parse', 'HEAD'], { cwd: root })).trim() !== commit
       || !await cleanCandidate(root, generated, output)) throw new Error('Candidate changed while packaging.');
     const manifest = {
-      candidate: { commit, tree: gitTree }, package: { name: pkg.name, version: pkg.version, license: pkg.license },
+      candidate: { commit, tree: gitTree }, webClient, package: { name: pkg.name, version: pkg.version, license: pkg.license },
       builtWith: { node: process.version, npm: npmVersion, platform: process.platform, architecture: process.arch,
         libc: (process.report.getReport() as { header: { glibcVersionRuntime?: string } }).header.glibcVersionRuntime ?? null },
       installation: { command: 'node tools/release/prepare.ts', productionOnly: true, lifecycleScripts: false,

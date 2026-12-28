@@ -9,9 +9,7 @@ import { createPostgresTestDatabase, dropPostgresTestDatabase, postgresTestConne
 
 const serverId = 'e5300000000000000000000000000001';
 
-export async function freshInstance(t: import('node:test').TestContext, { discovery = false, webClientUrl }: {
-  discovery?: boolean; webClientUrl?: string;
-} = {}) {
+export async function freshInstance(t: import('node:test').TestContext, { discovery = false }: { discovery?: boolean } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mediamanager-startup-runtime-'));
   await fs.mkdir(path.join(root, 'config')); await fs.mkdir(path.join(root, 'data/data'), { recursive: true });
   await fs.writeFile(path.join(root, 'data/data/device.txt'), serverId);
@@ -39,7 +37,6 @@ export async function freshInstance(t: import('node:test').TestContext, { discov
   });
   async function open() {
     state.runtime = await createRuntime({ database: state.database, ...await readInstanceConfiguration(root),
-      ...(webClientUrl && { environment: { MEDIAMANAGER_WEB_CLIENT_URL: webClientUrl } }),
       ...(discovery && { autoDiscoveryOptions: { host: '127.0.0.1', port: 0 } }), onError: error => state.errors.push(error) });
     await state.runtime.start();
     state.origin = `http://127.0.0.1:${state.runtime.networkHost.listeners.find((listener) => listener.scheme === 'http')!.port}`;

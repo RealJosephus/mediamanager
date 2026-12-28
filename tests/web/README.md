@@ -4,7 +4,7 @@ Run a focused test on the three CI platforms with the pinned Chromium build and 
 
 The server root redirects to `web/`. A browser navigation opens the first-run or sign-in page. API requests to `web` and `web/` receive the public discovery JSON from `GET System/Info/Public`. Both paths also accept HEAD. Hosted Emby clients use the independent discovery resources at `web/manifest.json`, `web/index.html`, and `web/strings/en-US.json`.
 
-To redirect directly to a separately hosted client, set `MEDIAMANAGER_WEB_CLIENT_URL` to its absolute HTTP or HTTPS entry URL before starting the server. For MediaManager Client you can instead set it to a trusted deployment such as `https://client.example/app/#add-source`. This exact fragment enables a link on the landing page. It passes the public server origin and base path in the fragment for the user to verify in the client. The configured URL must omit credentials and query parameters. The client must be able to reach the server from the browser.
+The installed server serves the Media Manager Client distribution from `web/`. For a source checkout, set `MEDIAMANAGER_WEB_DIR` to the absolute path of the built Client's `apps/web/dist` directory. Only use a trusted static distribution. The same browser test in the Client repository runs the first-run wizard against this origin and signs in again after a database round trip. To direct browsers to a separate client instead, set `MEDIAMANAGER_WEB_CLIENT_URL` to its absolute HTTP or HTTPS entry URL without credentials.
 
 ```sh
 gh workflow run ci.yml --ref main -f platform=all -f native_reference=true -f native_instance=true -f native_sqlite=true -f web_clients=true -f test_files=tests/web/jellyfin-backup.test.ts

@@ -139,6 +139,44 @@ test('the offline API reference uses the live route table and combines both logi
   }
 });
 
+test('a bundled Web client shares the API base, worker isolation and single-range delivery without exposing host files', async t => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'mm-web-')));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const webClientDirectory = path.join(root, 'dist');
+  await mkdir(path.join(webClientDirectory, 'assets'), { recursive: true });
+  const index = '<!doctype html><title>MediaManager</title><script src="./assets/test.js"></script>';
+  for (const [file, body] of Object.entries({ 'index.html': index, 'sw.js': 'self.skipWaiting()', 'manifest.webmanifest': '{}',
+    'assets/test.js': 'self.loaded = true;', 'assets/engine.wasm': '01234567', '.env': 'private' })) {
+    await writeFile(path.join(webClientDirectory, file), body);
+  }
+  const app = await createApplication(testDouble<import('../../src/http/application.js').ApplicationServices>({
+    webClientDirectory, baseUrl: '/media', configuration: { IsStartupWizardCompleted: false },
+    authentication: { authenticate: async () => ({}) },
+  }));
+  const server = createServer(app.handler);
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(async () => { app.beginClose(); await app.drainRequests(); await new Promise(resolve => server.close(resolve)); });
+  const base = 'http://127.0.0.1:' + listeningPort(server) + '/media/web/';
+  const page = await fetch(base + 'index.html');
+  assert.equal(await page.text(), index);
+  assert.equal(page.headers.get('cache-control'), 'no-cache');
+  assert.equal(page.headers.get('cross-origin-opener-policy'), 'same-origin');
+  assert.equal((await fetch(base, { headers: { Accept: 'application/json' } }).then(r => r.json())).StartupWizardCompleted, false);
+  const worker = await fetch(base + 'sw.js', { method: 'HEAD', headers: { 'User-Agent': 'Chrome/134' } });
+  assert.equal(worker.headers.get('cross-origin-embedder-policy'), 'credentialless');
+  assert.match(worker.headers.get('content-type')!, /javascript/);
+  assert.equal(await worker.text(), '');
+  const part = await fetch(base + 'assets/engine.wasm', { headers: { Range: 'bytes=3-5' } });
+  assert.equal(part.status, 206);
+  assert.equal(part.headers.get('content-type'), 'application/wasm');
+  assert.equal(await part.text(), '345');
+  assert.equal((await fetch(base + 'assets/engine.wasm', { headers: { Range: 'bytes=99-' } })).status, 416);
+  assert.equal((await fetch(base + 'index.html', { headers: { 'If-None-Match': page.headers.get('etag')! } })).status, 304);
+  for (const suffix of ['.env', 'assets/%2e%2e%5c.env', 'assets/%2F.env', 'assets/nothing.js', 'release.json'])
+    assert.equal((await fetch(base + suffix)).status, 404);
+  assert.equal((await fetch(base + 'sw.js', { method: 'POST' })).status, 405);
+});
+
 test('the configured Web entry redirects GET and HEAD only to the operator-supplied client URL', async t => {
   const client = 'https://web.example/client/index.html?theme=dark#login';
   const application = await createApplication(testDouble<NonNullable<import('../../src/http/application.js').ApplicationServices>>({ baseUrl: '/media', webClientUrl: client,
@@ -157,8 +195,7 @@ test('the configured Web entry redirects GET and HEAD only to the operator-suppl
       assert.equal(await response.text(), '');
     }
   }
-  for (const webClientUrl of ['relative/path', 'file:///local/index.html', 'https://name:password@web.example',
-    'https://web.example/client/?secret=private#add-source']) {
+  for (const webClientUrl of ['relative/path', 'file:///local/index.html', 'https://name:password@web.example']) {
     assert.throws(() => registerClientDiscoveryRoutes(() => {}, testDouble<NonNullable<Parameters<typeof registerClientDiscoveryRoutes>[1]>>({ webClientUrl })), /MEDIAMANAGER_WEB_CLIENT_URL/u);
   }
 });

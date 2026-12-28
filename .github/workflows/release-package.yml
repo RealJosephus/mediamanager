@@ -17,7 +17,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  web:
+    uses: RealJosephus/mediamanager-client/.github/workflows/client-release.yml@main
+    permissions:
+      contents: read
+
   package:
+    needs: web
     name: Package and install / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
@@ -45,7 +51,13 @@ jobs:
         run: node tools/ci/check-plugin-sdk.ts
       - name: Check delivery integrity behavior
         run: node --test tests/release/package.test.ts tests/release/rsvg-cargo-sources.test.ts tests/release/native-fallback-sources.test.ts tests/release/source-archive-stream.test.ts tests/release/skia-sources.test.ts tests/release/skia-dependency-sources.test.ts tests/release/canvas-cargo-sources.test.ts tests/release/rsvg-windows-sources.test.ts tests/release/rsvg-original-notices.test.ts tests/release/canvas-current-graphs.test.ts tests/release/native-aggregate-sources.test.ts tests/release/rsvg-posix-sources.test.ts tests/release/windows-native-build-inputs.test.ts tests/release/windows-native-aggregate-sources.test.ts tests/release/native-recombination-linux.test.ts
-      - name: Assemble this candidate with locked production distributions
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: mediamanager-server-web
+          path: ${{ runner.temp }}/server-web
+      - name: Assemble this candidate with the Web Client and production distributions
+        env:
+          MEDIAMANAGER_WEB_BUILD: ${{ runner.temp }}/server-web
         run: node tools/release/package.ts .test-output/release-package
       - name: Archive and relocate the actual delivery
         shell: pwsh

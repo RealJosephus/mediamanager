@@ -43,7 +43,18 @@ try {
   const body = await response.text();
   assert.equal(response.status, 200, body);
   assert.equal(body, 'Healthy');
-  const { candidate } = JSON.parse(await readFile(new URL('../../release.json', import.meta.url), 'utf8'));
+  const { candidate, webClient } = JSON.parse(await readFile(new URL('../../release.json', import.meta.url), 'utf8'));
+  const home = 'http://127.0.0.1:' + port + '/web/';
+  const index = await fetch(home + 'index.html');
+  assert.equal(await index.text(), await readFile(new URL('../../web/index.html', import.meta.url), 'utf8'));
+  assert.equal(index.headers.get('cross-origin-opener-policy'), 'same-origin');
+  const manifest = JSON.parse(await readFile(new URL('../../client-materials/build-manifest.json', import.meta.url), 'utf8'));
+  assert.equal(webClient.clientRevision, manifest.clientRevision);
+  const module = Object.keys(manifest.members).find(key => /^engine\/.+\/decode\/.+\.wasm$/.test(key));
+  assert.ok(module);
+  const wasm = await fetch(home + module);
+  assert.equal(wasm.headers.get('content-type'), 'application/wasm');
+  assert.equal((await wasm.arrayBuffer()).byteLength, manifest.members[module].bytes);
   assert.equal(candidate.commit, process.env.GITHUB_SHA);
   await writeFile(new URL('../../.test-output/health-receipt.json', import.meta.url),
     JSON.stringify({ candidate, platform: process.platform, status: response.status, body }) + '\n', { flag: 'wx' });
