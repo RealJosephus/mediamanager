@@ -8,7 +8,7 @@ import { clrTrim } from '../../src/metadata/whitespace.js';
 import { equalsIgnoreCase } from '../../src/users/native.js';
 import { localFolders, mediaFoldersUnchanged } from '../../src/migration/library-storage-plan.js';
 import { exchangeMetadataRoot } from '../../src/migration/emby/assets.js';
-import { directory, exists, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
+import { directory, exists, fileHash, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
 import { readExplicitPostgresSchema, readExplicitPostgresUrl } from './cli-common.ts';
 import { runEmby } from './emby.ts';
 import { jellyfinInstallations } from './jellyfin-layout.ts';
@@ -243,6 +243,45 @@ export function reviewEmptyFolders(plan: Plan, input: Input) {
     plan.storage.folders.some(folder => folder.status === 'empty') && input.allowEmpty !== true) reject('confirm');
 }
 
+// Check the newly imported database against the exact folders approved in
+// the review. A remount may change the filesystem ID only on explicit retry.
+async function publishStorage(args: MigrationOptions, original: Input, plan: Plan, output: string,
+  env: NodeJS.ProcessEnv, retry: boolean) {
+  const expected = plan.storage?.folders ?? [];
+  const byIdentity = new Map(expected.map(folder => [folder.identityRoot, folder]));
+  const storage = await planStorage(['--instance', output, '--schema', plan.schema, '--postgres-url-env', pgVariable,
+    ...['--paths', '--rclone-mounts'].flatMap(k => args[k] ? [k, args[k]] : []),
+    '--output', plan.output + '.storage.json'], env, mappings(original), {
+    accept: folders => folders.length === expected.length && folders.every(folder => {
+      const before = byIdentity.get(folder.identityRoot);
+      return before !== undefined && before.root === folder.root && (!before.rcloneMount || before.rcloneMount === folder.rcloneMount) &&
+        (folder.status === 'readable' || folder.status === 'empty' && before.status === 'empty' && before.ready && plan.storage?.ready === true) &&
+        (retry || before.directoryId === folder.directoryId && before.status === folder.status);
+    }),
+  });
+  return storage.output ? { storage: storage.output, folders: storage.folders } : undefined;
+}
+
+export async function storageRecovery(args: MigrationOptions, original: Input, plan: Plan, output: string, env: NodeJS.ProcessEnv) {
+  if (!plan.direction.startsWith('from-') || !plan.storage?.folders.length || plan.storage.unsupported ||
+    await exists(plan.output + '.storage.json')) return;
+  const instanceGeneration = async () => {
+    await directory(output);
+    const root = await lstat(output, { bigint: true });
+    const files = await Promise.all(['data/data/device.txt', 'config/system.xml', 'config/network.xml'].map(async name => {
+      const file = path.join(output, name);
+      await directory(path.dirname(file));
+      return [await identity(file), await fileHash(file)];
+    }));
+    return JSON.stringify([[root.dev, root.ino].join('/'), files]);
+  };
+  const saved = await instanceGeneration();
+  return async () => {
+    if (await instanceGeneration() !== saved || await exists(plan.output + '.storage.json')) reject('changed');
+    return publishStorage(args, original, plan, output, env, true);
+  };
+}
+
 export async function executeMigration(args: MigrationOptions, original: Input, saved: Plan, input: Input, env: NodeJS.ProcessEnv,
   adminVerifier?: string) {
   if (input.confirm !== true || input.maintenance !== true || saved.metadataMode === 'reuse' && input.exclusive !== true)
@@ -305,11 +344,9 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
   if (direction.startsWith('from-') && plan.storage?.folders.length) {
     try {
       if (!plan.storage.ready || !await mediaFoldersUnchanged(plan.storage.folders)) return { ...receipt, ready: false };
-      const storage = await planStorage(['--instance', receipt.output, '--schema', plan.schema, '--postgres-url-env', pgVariable,
-        ...['--paths', '--rclone-mounts'].flatMap(k => args[k] ? [k, args[k]] : []),
-        '--output', plan.output + '.storage.json'], env, mappings(original));
-      if (!storage.ready || !storage.output) return { ...receipt, ready: false };
-      return { ...receipt, storage: storage.output, ready: true };
+      const result = await publishStorage(args, original, plan, receipt.output, env, false);
+      if (!result) return { ...receipt, ready: false };
+      return { ...receipt, storage: result.storage, ready: true };
     } catch { return { ...receipt, ready: false }; }
   }
   return { ...receipt, ...mounts, ready: plan.storage?.ready === true &&

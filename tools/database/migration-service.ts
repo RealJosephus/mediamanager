@@ -9,12 +9,13 @@ import { ReceiverError, receiverName } from './ssh-receiver.ts';
 import { SchemaCompatibilityError } from '../../src/database/sqlite-schema.js';
 import type { ProductionEnvironment } from '../../src/production-target.js';
 import { directory, exists, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
-import { describePlan, executeMigration, installationChoices, planMigration, ReviewError, reviewAccounts, reviewEmptyFolders, reviewFolders } from './migration-plan.ts';
+import { describePlan, executeMigration, installationChoices, planMigration, ReviewError, reviewAccounts, reviewEmptyFolders, reviewFolders, storageRecovery } from './migration-plan.ts';
 import type { Input, Job } from './migration-plan.ts';
 
 type Plan = Awaited<ReturnType<typeof planMigration>>;
 type Review = { id: string; input: Input; plan: Plan; expires: number; owner: string };
 type Task = { id: string; owner: string; direction: string; result: Job; expires: number;
+  recheck?: () => Promise<boolean>;
   activation?: Awaited<ReturnType<typeof planActivation>> };
 const life = 15 * 60_000;
 
@@ -79,6 +80,32 @@ export function createMigrationService(environment: ProductionEnvironment, selec
     return { body: { id: pending.id, plan: { ...describePlan(plan), currentOwner: matchingOwner(plan, local) } } };
   }
 
+  async function complete(active: Task, original: Input, plan: Plan, receipt: Awaited<ReturnType<typeof executeMigration>>,
+    ownerId?: string) {
+    const visible: Record<string, unknown> = { ...receipt };
+    delete visible.loginAccountIds;
+    active.result = { state: 'done', receipt: visible };
+    if (!plan.direction.startsWith('from-')) return;
+    if ('ready' in receipt && !receipt.ready && plan.storage?.folders.length) {
+      const retry = await storageRecovery(args, original, plan, receipt.output, env).catch(() => undefined);
+      if (!retry) return;
+      visible.mediaReview = plan.storage.folders.map(folder => folder.root);
+      active.recheck = async () => {
+        const storage = await retry();
+        if (!storage) return false;
+        delete visible.mediaReview;
+        Object.assign(visible, { ready: true, storage: storage.storage });
+        if (selector) active.activation = await planActivation(selector, env, { ...receipt, ready: true, storage: storage.storage },
+          args['--workspace'], ownerId, storage.folders).catch(() => undefined);
+        active.recheck = undefined;
+        return true;
+      };
+    } else if (selector) {
+      active.activation = await planActivation(selector, env, receipt, args['--workspace'], ownerId,
+        plan.storage?.folders).catch(() => undefined);
+    }
+  }
+
   return {
     async beforeStart() {
       const run = queued;
@@ -86,10 +113,10 @@ export function createMigrationService(environment: ProductionEnvironment, selec
       if (run) return run();
     },
     async request(owner, input, localOwner) {
-      if (task && task.expires <= Date.now()) task = undefined;
-      if (pending && pending.expires <= Date.now()) pending = undefined;
       const problem = (problem: string) => ({ body: { problem } });
       if (busy) return problem('active');
+      if (task && task.expires <= Date.now()) task = undefined;
+      if (pending && pending.expires <= Date.now()) pending = undefined;
       if (input.action === 'status') {
         if (task) return task.owner === owner ? { body: { id: task.id, direction: task.direction,
           activation: task.activation?.summary, ...task.result } } : problem('active');
@@ -100,6 +127,19 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           return { body: { state: 'idle', schema, workspace: args['--workspace'], instance, receiver: args['--ssh-receiver'],
             ...suggestedName && { suggestedName }, ...installations.length && { installations }, ...template && { template: true } } };
         } catch { return problem('source'); }
+      }
+      if (input.action === 'recheck') {
+        const active = task;
+        if (!active?.recheck || active.owner !== owner || input.id !== active.id || active.result.state !== 'done')
+          return problem('changed');
+        if (input.confirm !== true || Object.keys(input).some(key => !['action', 'id', 'confirm'].includes(key)))
+          return problem('confirm');
+        busy = true;
+        try {
+          if (!await active.recheck()) return problem('mounts');
+          return { body: { id: active.id, direction: active.direction, activation: active.activation?.summary, ...active.result } };
+        } catch (error) { return problem(issue(error)); }
+        finally { active.expires = Date.now() + 2 * life; busy = false; }
       }
       if (input.action === 'acknowledge') {
         if (!task || task.result.state === 'running' || task.owner !== owner || input.id !== task.id) return problem('changed');
@@ -189,14 +229,8 @@ export function createMigrationService(environment: ProductionEnvironment, selec
             queued = async () => {
               try {
                 const receipt = await executeMigration(args, original, plan, input, env, verifier);
-                const visible: Record<string, unknown> = { ...receipt };
-                delete visible.loginAccountIds;
-                active.result = { state: 'done', receipt: visible };
-                if (selector && plan.direction.startsWith('from-')) {
-                  const ownerId = plan.direction === 'from-emby' && typeof input.owner === 'string' ? input.owner : undefined;
-                  active.activation = await planActivation(selector, env, receipt, args['--workspace'], ownerId,
-                    plan.storage?.folders).catch(() => undefined);
-                }
+                const ownerId = plan.direction === 'from-emby' && typeof input.owner === 'string' ? input.owner : undefined;
+                await complete(active, original, plan, receipt, ownerId);
               } catch (error) {
                 active.result = { state: 'failed', problem: issue(error) };
               } finally {

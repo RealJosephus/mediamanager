@@ -741,4 +741,51 @@ test('a new production instance completes startup and keeps its identity and acc
       assert.equal(await exists(path.join(result.instancePath, 'data/metadata/poster.jpg')), false);
     }
   }
+  // Recover a disconnected volume without touching the imported database
+  // again. No second cold restart, path replacement or silent empty mount.
+  const missing = path.join(work, 'late-volume'), late = path.join(run.instancePath, 'data/root/default/Late');
+  await mkdir(late, { recursive: true });
+  await writeFile(path.join(late, 'folder.mblink'), missing);
+  const targetSchema = schema();
+  const service = createMigrationService({ ...selected, MEDIAMANAGER_MIGRATION_WORKSPACE: work,
+    MEDIAMANAGER_MIGRATION_JELLYFIN: run.instancePath });
+  const request = async (input: Record<string, unknown>, owner = 'admin') => {
+    const response = await service.request(owner, input);
+    assert.equal(response.restart, undefined);
+    return response.body as { problem?: string; state: string; id: string;
+      receipt: { ready: boolean; output: string; schema: string; storage?: string; mediaReview?: string[] } };
+  };
+  const { id } = await request({ action: 'review', direction: 'from-jellyfin', name: 'retry', schema: targetSchema,
+    stopped: true, compact: true });
+  const startImport = await service.request('admin', { action: 'execute', id, maintenance: true, confirm: true });
+  assert.ok(startImport.restart);
+  startImport.restart.commit();
+  await service.beforeStart();
+  const status = await request({ action: 'status' });
+  assert.equal(status.state, 'done', status.problem);
+  await release(targetSchema);
+  assert.equal(status.receipt.ready, false);
+  assert.deepEqual(status.receipt.mediaReview, [missing]);
+  const destination = status.receipt.output;
+  const device = path.join(destination, 'data/data/device.txt'), before = await fileHash(device);
+  const recheck = { action: 'recheck', id, confirm: true };
+  assert.equal((await request(recheck, 'other')).problem, 'changed');
+  assert.equal((await request({ ...recheck, id: randomUUID() })).problem, 'changed');
+  assert.equal((await request({ ...recheck, paths: [currentMedia] })).problem, 'confirm');
+  assert.equal((await request(recheck)).problem, 'mounts');
+  await mkdir(missing);
+  assert.equal((await request(recheck)).problem, 'mounts');
+  await writeFile(path.join(missing, 'clip.mkv'), 'movie');
+  const recovered = await request(recheck);
+  assert.equal(recovered.id, id);
+  assert.equal(recovered.receipt.output, destination);
+  assert.equal(recovered.receipt.schema, targetSchema);
+  assert.equal(recovered.receipt.ready, true);
+  assert.equal(recovered.receipt.mediaReview, undefined);
+  assert.ok(recovered.receipt.storage);
+  const { instances } = JSON.parse(await readFile(recovered.receipt.storage, 'utf8'));
+  assert.deepEqual(instances[0].config, { root: missing, writable: false });
+  assert.equal(await fileHash(device), before);
+  assert.equal((await request(recheck)).problem, 'changed');
+  assert.equal(await fileHash(file), original);
 });

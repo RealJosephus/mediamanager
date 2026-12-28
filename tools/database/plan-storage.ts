@@ -27,8 +27,9 @@ An empty directory or a whole drive requires an explicit path mapping.
 No server, remote, mount or existing file is changed.
 `;
 
+type StorageReview = Awaited<ReturnType<typeof planLocalMedia>>;
 export async function planStorage(argv: readonly string[], environment = process.env, reviewed = new Map<string, string>(),
-  { returningToJellyfin = false } = {}) {
+  { returningToJellyfin = false, accept }: { returningToJellyfin?: boolean; accept?: (rows: StorageReview['folders']) => boolean } = {}) {
   const args = parseNamedOptions(argv, { optional: ['--instance', '--schema', '--postgres-url-env', '--jellyfin-data',
     '--emby', '--paths', '--rclone-mounts', '--output'] });
   const instance = args['--instance'], jellyfin = args['--jellyfin-data'], emby = args['--emby'];
@@ -63,7 +64,7 @@ export async function planStorage(argv: readonly string[], environment = process
   }
   const { definition, ...review } = await planLocalMedia(programData, contract, overrides, mounts ? mounts.value : undefined, configuredPath);
   if (output && !path.isAbsolute(output)) throw new Error('Use an absolute storage configuration filename.');
-  if (output && review.ready && review.folders.length) {
+  if (output && review.ready && review.folders.length && (!accept || accept(review.folders))) {
     await writeFile(output, JSON.stringify(definition, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
     return { ...review, output, ...pendingLogins && { pendingLogins } };
   }

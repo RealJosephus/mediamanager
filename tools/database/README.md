@@ -21,6 +21,8 @@ Before returning, compare each current folder with the original library path. Th
 
 An empty media directory may be a disconnected mount. Restore it and review again, or confirm that it should be empty. A changed directory identity or a newly empty folder during transfer prevents switching to the new server. Recheck the mount as the service account before starting a scan.
 
+If the database import finishes while a media volume is offline, restore the original mount at the reviewed path. Select **Recheck media folders** on the result page. This only checks the approved paths and creates missing read-only storage settings. The imported database stays in place. Switching still requires your approval. The operation is available to the same administrator while the result is open, for 30 minutes after the last check. For a different mapping or a closed result, use `instance:storage` on the imported instance.
+
 ## Reviewing Emby results
 
 Client shows counts by category. The detailed report in `.mediamanager-exchange/report.json` can contain private paths, identifiers and field values. Keep it with the protected server files. Check external references and missing files, restore mounts and resolve conflicting edits before a cutover. Keep the original data for fields that have no equivalent in the other product.
