@@ -67,15 +67,20 @@ test('Jellyfin Web uses a viewer’s saved audio priority and regional Smart sub
       assert.equal(stored[key], value, key + ' persisted');
     }
   };
+  const setCheckbox = async (input: Locator, value: boolean) => {
+    // The Web component draws its own label over the native checkbox.
+    if (await input.isChecked() !== value) await input.locator('..').locator('.checkboxLabel').click();
+    assert.equal(await input.isChecked(), value);
+  };
   const setAudio = async (preferDefault: boolean) => {
     await page.goto(preferences);
     await page.locator('a.lnkPlaybackPreferences:visible').click();
     const form = page.locator('form:has(#selectAudioLanguage):visible');
     await form.locator('#selectAudioLanguage option[value="pt-br"]').waitFor({ state: 'attached' });
     await form.locator('#selectAudioLanguage').selectOption('pt-br');
-    await form.locator('.chkPlayDefaultAudioTrack').setChecked(preferDefault);
-    await form.locator('.chkRememberAudioSelections').uncheck();
-    await form.locator('.chkRememberSubtitleSelections').uncheck();
+    await setCheckbox(form.locator('.chkPlayDefaultAudioTrack'), preferDefault);
+    await setCheckbox(form.locator('.chkRememberAudioSelections'), false);
+    await setCheckbox(form.locator('.chkRememberSubtitleSelections'), false);
     await save(form, { AudioLanguagePreference: 'pt-br', PlayDefaultAudioTrack: preferDefault,
       RememberAudioSelections: false, RememberSubtitleSelections: false });
   };
