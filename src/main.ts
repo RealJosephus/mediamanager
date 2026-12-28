@@ -153,7 +153,9 @@ export async function startProductionInstance({ environment = process.env, args 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   // A published target selects the next process. Runtime restarts keep this
   // process's captured instance, database and storage selection.
-  const environment = resolveProductionEnvironment(process.env);
+  const startup: { serverSelection(env: ProductionEnvironment): Promise<ProductionEnvironment> } =
+    await import(new URL('../tools/database/first-start.ts', import.meta.url).href);
+  const environment = startup.serverSelection(process.env);
   let migration: MigrationControl | undefined;
   const lifecycle = new SystemLifecycle<RunningProductionInstance>({
     async start(ownership) {

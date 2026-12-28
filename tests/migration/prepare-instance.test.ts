@@ -10,6 +10,7 @@ import { PostgresDatabase } from '../../src/database/postgres.js';
 import { startProductionInstance } from '../../src/main.js';
 import { SystemLifecycle } from '../../src/system/lifecycle.js';
 import { createMigrationService } from '../../tools/database/migration-service.ts';
+import { serverSelection } from '../../tools/database/first-start.ts';
 import { toBlob } from '../../src/migration/emby/format.js';
 import { exists, fileHash } from '../../src/migration/emby/files.js';
 import { createInstanceSeed, writeInitialSettings } from '../../src/migration/instance-seed.js';
@@ -22,6 +23,33 @@ import { dropPostgresTestDatabase, postgresTestConnectionString } from '../datab
 import { exchangeFixture, exchangeId, stoppedEmby } from './emby-exchange-fixture.ts';
 
 export const requiredValidationServices = ['postgres'];
+
+test('first start prepares one server, keeps credentials out of its selector and rejects ambiguous restarts', {
+  skip: !postgresTestConnectionString, timeout: 90000,
+}, async t => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'mm-first-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const env = { MEDIAMANAGER_DATA_DIR: root, MEDIAMANAGER_HTTP_PORT: '8177', MEDIAMANAGER_POSTGRES: postgresTestConnectionString! };
+  await assert.rejects(serverSelection({ ...env, MEDIAMANAGER_DATA_DIR: '.' }), /absolute/);
+  const explicit = await serverSelection({ ...env, MEDIAMANAGER_INSTANCE: path.join(root, 'existing') });
+  assert.equal(explicit.MEDIAMANAGER_POSTGRES_SCHEMA, undefined);
+  assert.equal(await exists(path.join(root, 'server')), false);
+  const first = await serverSelection(env);
+  const schema = first.MEDIAMANAGER_POSTGRES_SCHEMA!;
+  t.after(async () => dropPostgresTestDatabase(await PostgresDatabase.open({ connectionString: env.MEDIAMANAGER_POSTGRES, schema })));
+  assert.equal(first.MEDIAMANAGER_INSTANCE, path.join(root, 'server'));
+  const selector = path.join(root, 'current.json');
+  const content = await readFile(selector, 'utf8');
+  assert.ok(!content.includes(env.MEDIAMANAGER_POSTGRES));
+  assert.equal(JSON.parse(content).postgresSchema, schema);
+  const network = await readFile(path.join(root, 'server/config/network.xml'), 'utf8');
+  assert.match(network, /<InternalHttpPort>8177<\/InternalHttpPort>/);
+  const again = await serverSelection({ ...env, MEDIAMANAGER_HTTP_PORT: '8188' });
+  assert.deepEqual(again.MEDIAMANAGER_POSTGRES_SCHEMA, schema);
+  assert.equal(await readFile(selector, 'utf8'), content);
+  await rm(selector);
+  await assert.rejects(serverSelection(env), /without current.json/);
+});
 
 test('migration review is bound to the operator and refuses replay, disconnection and source drift', async t => {
   const workspace = await realpath(await mkdtemp(path.join(tmpdir(), 'mm-review-')));
