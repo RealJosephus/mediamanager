@@ -39,7 +39,7 @@ async function checkAccounts(env: ProductionEnvironment, schema: string, serverI
       if (!active.length || expected && (admins.size !== expected.length || expected.some(id => !active.includes(id)))
         || pending.some(id => !names.has(id) || !disabled.has(id) || admins.has(id)))
         throw new ReviewError('changed');
-      return { ids: [...names.keys()].sort(), admins: [...admins].sort(), disabled: [...disabled].sort(),
+      return { ids: [...names.keys()].sort(), admins: [...admins].sort().map(id => [id, names.get(id)]), disabled: [...disabled].sort(),
         loginNames: pending.map(id => names.get(id)!) };
     }, { readOnly: true, isolation: 'repeatable-read' });
   } finally { await db.close(); }
@@ -88,13 +88,18 @@ export async function planActivation(selector: string, env: ProductionEnvironmen
     ...accounts?.loginNames.length && { loginNames: accounts.loginNames },
     httpPort: network.InternalHttpPort, httpsPort: network.EnableHttps ? network.InternalHttpsPort : undefined,
     remote: network.EnableRemoteAccess !== false, baseUrl: network.BaseUrl || '' };
+  // Catch a disconnected mount while the current server is still online.
+  // Check again after it drains in case the files changed in the meantime.
+  const verify = async () => {
+    if (await privateFile(selector) !== selected || (await generation()).some((hash, i) => hash !== captured[i]))
+      throw new ReviewError('changed');
+    if (JSON.stringify(await verifyAccounts()) !== JSON.stringify(accounts)) throw new ReviewError('changed');
+    if (!await mediaFoldersUnchanged(media)) throw new ReviewError('mounts');
+  };
   return {
-    summary,
+    summary, verify,
     async prepare(failed: () => void): Promise<MigrationActivation> {
-      if (await privateFile(selector) !== selected || (await generation()).some((hash, i) => hash !== captured[i]))
-        throw new ReviewError('changed');
-      if (JSON.stringify(await verifyAccounts()) !== JSON.stringify(accounts) || !await mediaFoldersUnchanged(media))
-        throw new ReviewError('changed');
+      await verify();
       const staged = path.join(path.dirname(selector), '.' + randomUUID() + '.json');
       const provision = { ...env };
       for (const name of ['MEDIAMANAGER_INSTANCE', 'MEDIAMANAGER_STORAGE', 'MEDIAMANAGER_POSTGRES_SCHEMA']) delete provision[name];

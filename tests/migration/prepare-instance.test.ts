@@ -63,6 +63,7 @@ test('first start prepares one server, keeps credentials out of its selector and
   assert.ok(stale);
   const configuration = path.join(output, 'config/system.xml');
   await writeFile(configuration, (await readFile(configuration, 'utf8')).replace('MediaManager', 'Replacement'));
+  await assert.rejects(stale.verify(), /changed/);
   await assert.rejects(stale.prepare(() => {}), /changed/);
   const proposal = await planActivation(selector, first, receipt, root);
   assert.ok(proposal);
@@ -810,9 +811,16 @@ test('a new production instance completes startup and keeps its identity and acc
   const missing = path.join(work, 'late-volume'), late = path.join(run.instancePath, 'data/root/default/Late');
   await mkdir(late, { recursive: true });
   await writeFile(path.join(late, 'folder.mblink'), missing);
+  // The earlier test used an ephemeral listener. Managed cutovers require
+  // a fixed port in the imported instance, even when testing without a listener.
+  await writeFile(path.join(run.instancePath, 'config/network.xml'), settings);
+  const selector = path.join(work, 'current.json');
+  const originalSelection = JSON.stringify({ instancePath: instance, postgresSchema: first,
+    postgresUrlEnvironment: 'MEDIAMANAGER_POSTGRES', storageConfigurationPath: null });
+  await writeFile(selector, originalSelection, { flag: 'wx' });
   const targetSchema = schema();
   const service = createMigrationService({ ...selected, MEDIAMANAGER_MIGRATION_WORKSPACE: work,
-    MEDIAMANAGER_MIGRATION_JELLYFIN: run.instancePath });
+    MEDIAMANAGER_MIGRATION_JELLYFIN: run.instancePath }, selector);
   const request = async (input: Record<string, unknown>, owner = 'admin') => {
     const response = await service.request(owner, input);
     assert.equal(response.restart, undefined);
@@ -851,5 +859,21 @@ test('a new production instance completes startup and keeps its identity and acc
   assert.deepEqual(instances[0].config, { root: missing, writable: false });
   assert.equal(await fileHash(device), before);
   assert.equal((await request(recheck)).problem, 'changed');
+  const activate = { action: 'activate', id, confirm: true, serverId: prepared.serverId };
+  const clip = path.join(missing, 'clip.mkv');
+  await rm(clip);
+  assert.equal((await request(activate)).problem, 'mounts');
+  assert.equal((await request({ action: 'status' })).receipt.output, destination);
+  await writeFile(clip, 'movie');
+  const retry = await service.request('admin', activate);
+  assert.ok(retry.restart);
+  retry.restart.commit();
+  // A second disconnect after the response must still prevent the switch.
+  await rm(clip);
+  assert.equal(await service.beforeStart(), undefined);
+  const failed = await request({ action: 'status' });
+  assert.equal(failed.problem, 'startup');
+  assert.equal(failed.receipt.output, destination);
+  assert.equal(await readFile(selector, 'utf8'), originalSelection);
   assert.equal(await fileHash(file), original);
 });

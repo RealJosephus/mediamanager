@@ -156,15 +156,23 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           activation.summary.remote && input.remote !== true) return problem('confirm');
         let decided = false;
         busy = true;
+        try { await activation.verify(); }
+        catch (error) {
+          active.expires = Date.now() + 2 * life;
+          busy = false;
+          return problem(issue(error));
+        }
         return { body: { id: active.id, state: 'switching' }, restart: {
           cancel() { if (!decided) { decided = true; busy = false; } },
           commit() {
             if (decided) return;
             decided = true;
             active.activation = undefined;
+            const receipt = active.result.receipt;
             active.result = { state: 'running' };
             const failed = () => {
-              active.result = { state: 'failed', problem: 'startup' };
+              active.result = { state: 'failed', problem: 'startup', receipt };
+              active.expires = Date.now() + 2 * life;
               busy = false;
             };
             queued = async () => {
