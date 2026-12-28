@@ -394,8 +394,8 @@ export function subtitleProfile(source: NegotiationSource, stream: NegotiationSt
       if (method === 'External' && vobSubMksProfile(entry, stream)) return { Method: method, Format: get(entry, 'Format') };
       // A file pair is not an MKS input. An unrestricted DVDSub profile
       // can receive one losslessly remuxed language from the pair.
-      if (isVobSubIndex(stream)) {
-        if (method === 'External' && !get(entry, 'Container') && isVobSubFormat(get(entry, 'Format'))
+      if (externalFile && isVobSubFormat(stream.Codec)) {
+        if (isVobSubIndex(stream) && method === 'External' && !get(entry, 'Container') && isVobSubFormat(get(entry, 'Format'))
           && options.CanExtractSubtitle?.(stream, 'mks')) return { Method: method, Format: get(entry, 'Format') };
         continue;
       }
@@ -555,8 +555,8 @@ export function negotiateSource<Source extends NegotiationSource>(source: Source
       ...options, PlayMethod: transcode ? 'Transcode' : 'DirectPlay', TranscodingSubProtocol: transcode?.protocol });
     stream.DeliveryMethod = delivery.Method;
     if (delivery.Method === 'External') {
-      // VobSub/DVDSub is negotiated by codec name but delivered as a Matroska
-      // subtitle container; a codec-named URL cannot be served by the route.
+      // VobSub/DVDSub URLs use the negotiated codec name even though
+      // their payload is a Matroska subtitle container.
       const credential = options.AccessToken ? `?${mediaTokenParameter(options.embyClient)}=${encodeURIComponent(options.AccessToken)}` : '';
       stream.DeliveryUrl = `/Videos/${guid(item.Id).toLowerCase()}/${source.Id}/Subtitles/${stream.Index}/0/Stream.${delivery.Format}${credential}`;
       stream.IsExternalUrl = false;

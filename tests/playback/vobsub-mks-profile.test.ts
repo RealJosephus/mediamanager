@@ -39,6 +39,10 @@ test('an unrestricted external DVDSub profile requires a working pair extractor 
     assert.equal(subtitleProfile(source, stream, profile, source.Container, { PlayMethod, CanExtractSubtitle: () => false }).Method, 'Encode');
     assert.equal(subtitleProfile(source, stream, mksProfile('dvdsub'), source.Container, { PlayMethod,
       CanExtractSubtitle: () => true }).Method, 'Encode');
+    for (const Path of ['/library/film.sub', 'https://storage.invalid/movie.idx', 'https://storage.invalid/movie.idx?rev=1', undefined]) {
+      assert.equal(subtitleProfile(source, { ...stream, Path }, profile, source.Container, { PlayMethod,
+        CanExtractSubtitle: () => true }).Method, 'Encode');
+    }
   }
 });
 

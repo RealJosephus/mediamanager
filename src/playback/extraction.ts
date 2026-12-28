@@ -388,7 +388,7 @@ export class ExtractionService {
     operation: ExtractionOperation, signal: AbortSignal, reportCleanupFailure: ReportCleanupFailure): Promise<ExtractionResult> {
     // Native subtitle extraction reads the selected disc files as consecutive bytes.
     const lease = disc ? await leaseDiscInput(this.bridge, disc, this.mediaEncoder, { signal, expiresInMs: null, concatProtocol: true })
-      : await this.bridge.lease(virtualPath, { signal, version, vobSub: companion,
+      : await this.bridge.lease(virtualPath, { signal, version, vobSub: companion && { path: companion.path, version: companion.version },
         expiresInMs: operation.kind === 'subtitle' ? null : this.timeoutMs + 1000 });
     let extracted: ExtractionResult | undefined;
     const errors: unknown[] = [];
