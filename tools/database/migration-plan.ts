@@ -227,7 +227,7 @@ export function reviewAccounts(plan: Plan, input: Input, keepOwner: boolean) {
 
 export function describePlan({ command: _command, files: _files, ...publicPlan }: Plan) {
   const storage = publicPlan.storage;
-  return { ...publicPlan, ...plan.direction === 'from-emby' && { embyAccounts: ownerChoices(plan.embyAccounts) },
+  return { ...publicPlan, ...publicPlan.direction === 'from-emby' && { embyAccounts: ownerChoices(publicPlan.embyAccounts) },
     storage: storage && { folders: storage.folders.map(({ directoryId: _private, ...folder }) => folder), ready: storage.ready,
     unsupported: storage.unsupported } };
 }
