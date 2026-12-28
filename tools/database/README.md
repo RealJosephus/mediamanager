@@ -21,7 +21,11 @@ For a container on either side, use the paths visible inside that container and 
 
 Client shows counts by category. The detailed report in `.mediamanager-exchange/report.json` can contain private paths, identifiers and field values. Keep it with the protected server files. Check external references and missing files, restore mounts and resolve conflicting edits before a cutover. Keep the original data for fields that have no equivalent in the other product.
 
-On a fresh import, sign in with the password you chose for the owner. Review any accounts flagged for follow-up. A managed installation can offer a switch with account setup pending when it is the only remaining task. The server verifies the imported permissions again at the switch.
+On a fresh import, Client offers to keep your current MediaManager login when it matches one active Emby administrator by exact name. Otherwise, choose the owner and set a password. For a first export to a template, Client preselects accounts only when both the name and ID match. Check each pairing, especially when two people have used the same name.
+
+An enabled local user can continue with the same password when both the credential and access rules can be transferred. Disabled and locked accounts stay restricted. External sign-in, unknown credentials, extra administrators and unsupported access rules need individual review. No ordinary account receives administrator rights automatically. A managed installation can offer a switch with login setup pending when it is the only remaining task. The server verifies the imported permissions again at the switch.
+
+Sign in to MediaManager once with an older Emby local password to upgrade it before exporting to Jellyfin. If the export reports pending logins, those users will need a password reset on Jellyfin. Returning to the original Emby installation preserves its own credentials. Accounts created only in MediaManager have no original Emby login and require setup on Emby.
 
 ## An SSH receiver managed from Client
 

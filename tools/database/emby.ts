@@ -9,6 +9,7 @@ import { companionFiles } from '../../src/migration/intro-skipper.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { readServerIdentity } from '../../src/core/server-identity.js';
 import { nativeGuid } from '../../src/users/native.js';
+import { clrTrim } from '../../src/metadata/whitespace.js';
 import { embyLibraryMounts, savedMounts } from '../../src/migration/emby/mounts.js';
 import { readIdentityOverrides } from '../../src/migration/emby/identity-map.js';
 import { assetRoots } from '../../src/migration/emby/assets.js';
@@ -29,7 +30,7 @@ import {
 const usage = [
   'Usage:',
   'emby:inspect -- --source <stopped-Emby-programdata> [--accounts list [--compare-instance <MediaManager-instance> --schema <pg-schema> --postgres-url-env <variable>]]',
-  'Use --accounts list only in a private terminal. It prints names and exchange GUIDs. Review both lists before writing a users map.',
+  'Use --accounts list only in a private terminal. It prints names, exchange GUIDs and active administrator markers. Review both lists before writing a users map.',
   'emby:import -- --source <stopped-Emby-programdata> --output <new-MediaManager-instance> --schema <new-pg-schema> --postgres-url-env <variable> [--template <stopped-Jellyfin-instance>] [--mount-contract <json>] [--credits-end preserve|runtime] [--admin-user <Emby-name> --admin-password-env <variable>]',
   'emby:export -- --source <MediaManager-instance> --output <new-Emby-programdata> --schema <pg-schema> --postgres-url-env <variable> [--template <stopped-Emby-programdata>]',
   'Both directions accept --identity-map <users/items GUID JSON>, --asset-roots <JSON array of {id,identityRoot,directory}>, --metadata-root <physical source metadata directory> and --template-metadata-root <physical template metadata directory>.',
@@ -98,7 +99,8 @@ export async function runEmby(command: string | undefined, argv: readonly string
     throw new Error('--admin-password-env must name one environment variable.');
   }
   const adminPassword = envKey && environment[envKey];
-  if (Boolean(args['--admin-user']) !== Boolean(adminPassword || adminVerifier) || adminVerifier && adminPassword)
+  if (Boolean(args['--admin-user']) !== Boolean(adminPassword || adminVerifier) || adminVerifier && adminPassword ||
+    adminPassword && (!adminPassword.isWellFormed() || !clrTrim(adminPassword)))
     throw new Error(
       'An administrator name and nonempty password environment variable must be supplied together',
     );

@@ -7,7 +7,7 @@ import { ReceiverError, receiverName } from './ssh-receiver.ts';
 import { SchemaCompatibilityError } from '../../src/database/sqlite-schema.js';
 import type { ProductionEnvironment } from '../../src/production-target.js';
 import { directory, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
-import { describePlan, executeMigration, planMigration, ReviewError, reviewFolders } from './migration-plan.ts';
+import { describePlan, executeMigration, planMigration, ReviewError, reviewAccounts, reviewFolders } from './migration-plan.ts';
 import type { Input, Job } from './migration-plan.ts';
 
 type Plan = Awaited<ReturnType<typeof planMigration>>;
@@ -147,8 +147,8 @@ export function createMigrationService(environment: ProductionEnvironment, selec
         // Client may select only its own matching login. Never accept a
         // password verifier from the wire or keep one in the review plan.
         const keepOwner = input.keepOwner === true;
-        if (keepOwner && (!localOwner || !input.owner || matchingOwner(plan, localOwner) !== input.owner ||
-          input.password !== undefined || input.repeat !== undefined)) return problem('owner');
+        if (keepOwner && (!localOwner || !input.owner || matchingOwner(plan, localOwner) !== input.owner)) return problem('owner');
+        reviewAccounts(plan, input, keepOwner);
         const verifier = keepOwner ? localOwner?.verifier : undefined;
         pending = undefined;
         const active: Task = { id, owner, direction: plan.direction, result: { state: 'running' }, expires: Infinity };

@@ -113,6 +113,12 @@ test('migration review is bound to the operator and refuses replay, disconnectio
   assert.equal(await exists(automatic.plan.output), false);
   await request({ action: 'cancel', id: automatic.id });
   assert.equal((await request({ ...review, stopped: true, name: '../escape' })).problem, 'name');
+  const shortName = { ...review, stopped: true, name: '库' };
+  const shortPlan = await request(shortName);
+  assert.equal(shortPlan.plan.output, path.join(workspace, '库'));
+  await request({ action: 'cancel', id: shortPlan.id });
+  await writeFile(shortPlan.plan.output + '.storage.json', '{}');
+  assert.equal((await request(shortName)).problem, 'exists');
   for (const [file, element] of [['system.xml', 'ServerConfiguration'], ['network.xml', 'NetworkConfiguration']]) {
     const config = path.join(root, 'config', file);
     const previous = await readFile(config);
@@ -219,6 +225,11 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   assert.equal(viewed.plan.currentOwner, exchangeId(2));
   assert.ok(!JSON.stringify(viewed).includes(local.verifier));
   const approve = { action: 'execute', id: viewed.id, confirm: true, maintenance: true, keepOwner: true, owner: exchangeId(2) };
+  for (const invalid of [{ password: 'a', repeat: 'b' }, { password: ' ', repeat: ' ' }, {}]) {
+    const attempt = await control.request('session', { ...approve, keepOwner: false, ...invalid }, local);
+    assert.deepEqual(attempt.body, { problem: 'password' });
+    assert.equal(attempt.restart, undefined);
+  }
   for (const result of [await control.request('session', { ...approve, verifier: local.verifier }),
     await control.request('session', { ...approve, owner: exchangeId(1) }, local),
     await control.request('session', { ...approve, password: 'override' }, local),
@@ -234,6 +245,10 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   assert.deepEqual(inventory.embyAccounts, embyAccounts);
   assert.doesNotMatch(JSON.stringify(inventory), /never print credentials/);
   await assert.rejects(runEmby('inspect', [...inspect, '--compare-instance', instance, ...args]), /requires --accounts list/);
+  await assert.rejects(runEmby('import', ['--source', source, '--output', instance, ...args,
+    '--admin-user', 'Alice', '--admin-password-env', 'MM_NEW_PASSWORD'], { ...process.env, MM_NEW_PASSWORD: '  ' }),
+    /nonempty password/);
+  assert.equal(await exists(instance), false);
   const imported = await runEmby('import', ['--source', source, '--output', instance, ...args,
     '--admin-user', 'Alice', '--admin-password-env', 'MM_NEW_PASSWORD'], { ...process.env, MM_NEW_PASSWORD: password });
   t.after(async () => dropPostgresTestDatabase(await PostgresDatabase.open({ connectionString: postgresTestConnectionString, schema })));

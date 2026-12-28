@@ -4,6 +4,8 @@ import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { readServerIdentity } from '../../src/core/server-identity.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
+import { clrTrim } from '../../src/metadata/whitespace.js';
+import { equalsIgnoreCase } from '../../src/users/native.js';
 import { localFolders } from '../../src/migration/library-storage-plan.js';
 import { exchangeMetadataRoot } from '../../src/migration/emby/assets.js';
 import { directory, exists, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
@@ -77,10 +79,13 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       files: [await identity(path.join(source, 'data/data/device.txt'))] };
   }
   const name = field(input.name);
-  if (!/^[\p{Letter}\p{Number}][\p{Letter}\p{Number} _-]{0,62}[\p{Letter}\p{Number}_-]$/u.test(name)
+  if (!/^[\p{Letter}\p{Number}](?:[\p{Letter}\p{Number} _-]{0,62}[\p{Letter}\p{Number}_-])?$/u.test(name)
     || /^(?:nul|aux|con|prn|com\d|lpt\d)$/iu.test(name)) reject('name');
   const output = path.join(workspace, name);
   if (await exists(output)) reject('exists');
+  async function checkStorageOutput(folders: readonly unknown[]) {
+    if (inbound && folders.length && await exists(output + '.storage.json')) reject('exists');
+  }
   const schema = readExplicitPostgresSchema({ '--schema': field(input.schema) });
   readExplicitPostgresUrl({ '--postgres-url-env': pgVariable }, env);
   if (!inbound && !fresh && env.MEDIAMANAGER_POSTGRES_SCHEMA && schema !== env.MEDIAMANAGER_POSTGRES_SCHEMA)
@@ -116,6 +121,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       ...flags(['--config', '--cache', '--log', '--metadata-root', '--mount-contract'])] : ['--return', source]),
       ...pg, '--metadata', metadata, ...storageFlags, '--output', output];
     const review = await migrateInstance(command, env, mappings(input));
+    await checkStorageOutput(review.storage.folders);
     const files = [await identity(path.join(review.paths.config, 'system.xml')),
       await identity(path.join(review.paths.config, 'network.xml'))];
     if (inbound) files.push(await identity(path.join(review.paths.data, 'data/jellyfin.db')));
@@ -137,6 +143,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
   const metadata = await exchangeMetadataRoot(source, inbound ? 'emby' : 'jellyfin', args['--metadata-root']);
   if (inside(metadata, output) || inside(output, metadata)) reject('overlap');
   const storage = await planStorage([...(inbound ? ['--emby', source] : ['--instance', source, ...pg]), ...storageFlags], env, mappings(input));
+  await checkStorageOutput(storage.folders);
   for (const folder of storage.folders) {
     if ((folder.status === 'readable' || folder.status === 'empty') &&
       [source, metadata, output, ...template ? [template] : []].some(root => inside(folder.root, root) || inside(root, folder.root)))
@@ -151,6 +158,35 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
 }
 
 type Plan = Awaited<ReturnType<typeof planMigration>>;
+
+// Reject an incomplete submission before taking a live server offline.
+// Check the same choices again against the cold inventory before writing.
+export function reviewAccounts(plan: Plan, input: Input, keepOwner: boolean) {
+  const { direction, embyAccounts, managerAccounts } = plan;
+  if (direction === 'from-emby' && embyAccounts.length) {
+    const owner = embyAccounts.find(a => a.id === input.owner);
+    if (!owner || embyAccounts.some(a => a !== owner && equalsIgnoreCase(a.name, owner.name))) reject('owner');
+    if (keepOwner) {
+      if (!owner.administrator || input.password !== undefined || input.repeat !== undefined) reject('owner');
+      return { owner: owner.name };
+    }
+    const secret = field(input.password);
+    if (!secret.isWellFormed() || !clrTrim(secret) || secret !== input.repeat) reject('password');
+    return { owner: owner.name, secret };
+  }
+  if (plan.template) {
+    const users: Record<string, string> = {};
+    const remaining = new Set(embyAccounts.map(a => a.id));
+    for (const account of managerAccounts) {
+      const selected = record(input.users) && input.users[account.id];
+      if (typeof selected !== 'string' || !remaining.delete(selected)) reject('accounts');
+      users[account.id] = selected;
+    }
+    return { users };
+  }
+  return {};
+}
+
 export function describePlan({ command: _command, files: _files, ...publicPlan }: Plan) {
   const storage = publicPlan.storage;
   return { ...publicPlan, storage: storage && { folders: storage.folders, ready: storage.ready,
@@ -180,7 +216,7 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
     reject('confirm');
   const plan = await planMigration(args, original, env);
   if (generation(saved) !== generation(plan)) reject('changed');
-  const { direction, command, embyAccounts, managerAccounts } = plan;
+  const { direction, command } = plan;
   if ('receiver' in plan && plan.receiver) {
     if (input.transfer !== true) reject('confirm');
     const connectionString = readExplicitPostgresUrl({ '--postgres-url-env': pgVariable }, env);
@@ -206,25 +242,13 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
     const variables = { ...env };
     let scratch: string | undefined;
     try {
-      if (direction === 'from-emby' && embyAccounts.length) {
-        const owner = embyAccounts.find(a => a.id === input.owner);
-        const secret = field(input.password);
-        if (!owner) reject('owner');
-        command.push('--admin-user', owner.name);
-        if (!adminVerifier) {
-          if (!secret || secret !== input.repeat) reject('owner');
-          variables.MM_EXCHANGE_PASSWORD = secret;
-          command.push('--admin-password-env', 'MM_EXCHANGE_PASSWORD');
-        }
+      const { owner, secret, users } = reviewAccounts(plan, input, !!adminVerifier);
+      if (owner) command.push('--admin-user', owner);
+      if (secret) {
+        variables.MM_EXCHANGE_PASSWORD = secret;
+        command.push('--admin-password-env', 'MM_EXCHANGE_PASSWORD');
       }
-      if (plan.template) {
-        const users: Record<string, string> = {};
-        for (const account of managerAccounts) {
-          const selected = record(input.users) && input.users[account.id];
-          if (typeof selected !== 'string' || Object.values(users).includes(selected)
-            || !embyAccounts.some(a => a.id === selected)) reject('accounts');
-          users[account.id] = selected;
-        }
+      if (users) {
         scratch = await mkdtemp(path.join(tmpdir(), 'mm-map-'));
         const mapping = path.join(scratch, randomUUID() + '.json');
         await writeFile(mapping, JSON.stringify({ users }), { flag: 'wx', mode: 0o600 });
