@@ -463,6 +463,11 @@ async function playback(origin: string | URL | undefined, authorization: string,
     assert.equal(playlist.status, 200, playlist.bytes.toString()); report.playlist = playlist.bytes.toString();
     if (event) assert.match((report.playlist as string), /#EXT-X-PLAYLIST-TYPE:EVENT/u);
     mediaUrl = new URL(linesWithUris((report.playlist as string))[0], variant);
+    // Keep the original negotiated manifests. Exercise the encoder's enum
+    // parsing on the segment request that actually creates the job.
+    if (scenario === 'scale') mediaUrl.searchParams.set('TranscodeReasons', String((1 << 28) | (1 << 8) | 2));
+    if (scenario === 'burn') mediaUrl.searchParams.set('TranscodeReasons', 'SubtitleCodecNotSupported,Unknown');
+    if (scenario === 'hls') mediaUrl.searchParams.set('TranscodeReasons', 'AudioCodecNotSupported, ContainerNotSupported,AudioCodecNotSupported');
   }
   const media = await request(mediaUrl, remote);
   assert.equal(media.status, 200, media.bytes.subarray(0, 150).toString());
@@ -485,6 +490,9 @@ async function playback(origin: string | URL | undefined, authorization: string,
     assert.ok(fixtureValue(report, "transcodingInfo"));
     assert.equal(fixtureValue(report, "transcodingInfo", "IsAudioDirect"), !adaptive && (scaled || externalAudio));
     assert.equal(fixtureValue(report, "transcodingInfo", "IsVideoDirect"), !scaled);
+    if (scenario === 'scale') assert.deepEqual(fixtureValue(report, 'transcodingInfo', 'TranscodeReasons'), ['VideoCodecNotSupported', 'VideoResolutionNotSupported']);
+    if (scenario === 'burn') assert.deepEqual(fixtureValue(report, 'transcodingInfo', 'TranscodeReasons'), []);
+    if (scenario === 'hls') assert.deepEqual(fixtureValue(report, 'transcodingInfo', 'TranscodeReasons'), ['ContainerNotSupported', 'AudioCodecNotSupported']);
   }
   const stop = '/Videos/ActiveEncodings?' + new URLSearchParams({ deviceId, playSessionId: info.PlaySessionId });
   report.stop = (await request(stop, { method: 'DELETE' })).status;

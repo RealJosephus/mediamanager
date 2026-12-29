@@ -6,6 +6,7 @@ import { videoColorRange } from '../library/media-streams.js';
 import { applySubtitleIndexDefaults, hasStreamType, mediaStreams, requireSourceValue } from '../media-execution/input.js';
 import { isExternalSubtitleFallback, isSamiSidecar, isVobSubFormat, isVobSubIndex, subtitleExtractionFormat, subtitleInputFormat } from './subtitle-source.js';
 import { supportsSubtitleTextConversion } from './subtitles.js';
+import { reasons, transcodeReasonNames } from './transcode-reasons.js';
 import type { PlaybackStream, RemuxPlaybackSource } from '../media-execution/streaming.js';
 import type { HlsOptions } from './hls.js';
 import type { NativeMediaAttachment } from './live-stream-info.js';
@@ -186,12 +187,6 @@ export function originalContainers(source: Pick<NegotiationSource, 'Path' | 'Con
   return formats;
 }
 
-const reasonNames = ['ContainerNotSupported', 'VideoCodecNotSupported', 'AudioCodecNotSupported', 'SubtitleCodecNotSupported', 'AudioIsExternal', 'SecondaryAudioNotSupported',
-  'VideoProfileNotSupported', 'VideoLevelNotSupported', 'VideoResolutionNotSupported', 'VideoBitDepthNotSupported', 'VideoFramerateNotSupported', 'RefFramesNotSupported',
-  'AnamorphicVideoNotSupported', 'InterlacedVideoNotSupported', 'AudioChannelsNotSupported', 'AudioProfileNotSupported', 'AudioSampleRateNotSupported', 'AudioBitDepthNotSupported',
-  'ContainerBitrateExceedsLimit', 'VideoBitrateNotSupported', 'AudioBitrateNotSupported', 'UnknownVideoStreamInfo', 'UnknownAudioStreamInfo', 'DirectPlayError',
-  'VideoRangeTypeNotSupported', 'VideoCodecTagNotSupported', 'StreamCountExceedsLimit', 'VideoRotationNotSupported'];
-const reasons = Object.fromEntries(reasonNames.map((name, index) => [name, 1 << index]));
 const conditionReasons: Readonly<Record<string, string | undefined>> = { ExtendedVideoSubType: 'VideoRangeTypeNotSupported',
   AudioBitrate: 'AudioBitrateNotSupported', AudioChannels: 'AudioChannelsNotSupported', AudioProfile: 'AudioProfileNotSupported',
   AudioSampleRate: 'AudioSampleRateNotSupported', Height: 'VideoResolutionNotSupported', Width: 'VideoResolutionNotSupported', IsAnamorphic: 'AnamorphicVideoNotSupported',
@@ -453,7 +448,7 @@ export function negotiateSource<Source extends NegotiationSource>(source: Source
   for (const entry of streams) {
     const stream = requireSourceValue(entry, 'Type');
     const failures = directPlayStreamErrors(source, stream, profile, stream.Type === 'Video' ? videoProfiles : profiles, video, options);
-    stream.DirectPlayErrors = reasonNames.filter(name => failures & reasons[name]);
+    stream.DirectPlayErrors = transcodeReasonNames(failures);
     stream.SupportsDirectPlay = failures === 0;
   }
   const audioStreams = streams.filter(stream => hasStreamType(stream, 'Audio'));
@@ -546,7 +541,7 @@ export function negotiateSource<Source extends NegotiationSource>(source: Source
     mask = transcode.mask;
   }
   if (chosen) delete source.TranscodeReasons;
-  else Object.defineProperty(source, 'TranscodeReasons', { value: reasonNames.filter(name => mask & reasons[name]), enumerable: false, configurable: true, writable: true });
+  else Object.defineProperty(source, 'TranscodeReasons', { value: transcodeReasonNames(mask), enumerable: false, configurable: true, writable: true });
   if (chosen?.audio) audio = chosen.audio;
   source.DefaultAudioStreamIndex = video ? audio?.Index : undefined;
   source.DefaultSubtitleStreamIndex = video ? subtitleIndex : undefined;
@@ -715,7 +710,7 @@ function selectTranscode<Source extends NegotiationSource>(source: Source, item:
       && delivery.Method !== 'External') append('SubtitleMethod', delivery.Method);
     if (subtitle && delivery.Method === 'Embed') append('SubtitleCodec', delivery.Format);
     if (!audioDirect) for (const [name, value] of projected.StreamOptions) append(name, String(value).replaceAll(' ', ''));
-    append('TranscodeReasons', audioDirect ? 'ContainerNotSupported' : reasonNames.filter(name => mask & reasons[name]).join(','));
+    append('TranscodeReasons', audioDirect ? 'ContainerNotSupported' : transcodeReasonNames(mask).join(','));
     if (options.AllowVideoStreamCopy === false) append('allowVideoStreamCopy', 'false');
     if (options.AllowAudioStreamCopy === false) append('allowAudioStreamCopy', 'false');
     if (options.AlwaysBurnInSubtitleWhenTranscoding) append('alwaysBurnInSubtitleWhenTranscoding', 'true');

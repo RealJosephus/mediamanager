@@ -1,4 +1,5 @@
 import { withNativeFloats } from '../core/json.js';
+import { reasons, transcodeReasonMask, transcodeReasonNames } from './transcode-reasons.js';
 
 export interface TranscodeSession {
   DeviceId?: string | null;
@@ -54,8 +55,8 @@ export function transcodingInfo(plan: TranscodeOutput, options: { TranscodeReaso
   hardwareAccelerationType?: string | null, fallbackBitrate?: number | null) {
   const video = plan.videoOutput;
   const audio = plan.audioOutput;
-  const reasons = new Set(options.TranscodeReasons?.split(',').filter(Boolean) ?? []);
-  if (audio?.copyRefusedByCodec && video) reasons.add('AudioCodecNotSupported');
+  let mask = transcodeReasonMask(options.TranscodeReasons);
+  if (audio?.copyRefusedByCodec && video) mask |= reasons.AudioCodecNotSupported;
   return withNativeFloats({
     AudioCodec: audio?.codec, VideoCodec: video?.codec, Container: plan.container,
     IsVideoDirect: video?.encoder === 'copy', IsAudioDirect: audio?.encoder === 'copy',
@@ -63,7 +64,7 @@ export function transcodingInfo(plan: TranscodeOutput, options: { TranscodeReaso
     ...(progress?.Framerate != null ? { Framerate: progress.Framerate } : {}),
     ...(progress?.CompletionPercentage != null ? { CompletionPercentage: progress.CompletionPercentage } : {}),
     Width: video?.width, Height: video?.height, AudioChannels: audio?.channels,
-    HardwareAccelerationType: hardwareAccelerationType ?? 'none', TranscodeReasons: [...reasons],
+    HardwareAccelerationType: hardwareAccelerationType ?? 'none', TranscodeReasons: transcodeReasonNames(mask),
   }, ['Framerate']);
 }
 

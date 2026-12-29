@@ -23,6 +23,22 @@ import oracle from './fixtures/hls-oracle.json' with { type: 'json' };
 
 async function eventually<Result>(condition: () => Result) { for (let index = 0; index < 300; index++) { if (await condition()) return; await delay(10); } assert.fail('The asynchronous operation did not finish.'); }
 
+test('diagnostics parse signed Int32 flags or case-sensitive reason lists and merge audio copy failures', () => {
+  const describe = (TranscodeReasons?: string | null, refused = false) => transcodingInfo(
+    { videoOutput: { encoder: 'copy' }, audioOutput: { copyRefusedByCodec: refused } }, { TranscodeReasons }).TranscodeReasons;
+  assert.deepEqual(describe(' VideoRotationNotSupported,\u0085ContainerNotSupported, ContainerNotSupported  ', true),
+    ['ContainerNotSupported', 'AudioCodecNotSupported', 'VideoRotationNotSupported']);
+  assert.deepEqual(describe('  +0005\t', true), ['ContainerNotSupported', 'AudioCodecNotSupported']);
+  assert.deepEqual(describe(String((1 << 29) | (1 << 26) | (1 << 8))), ['VideoResolutionNotSupported', 'StreamCountExceedsLimit']);
+  assert.deepEqual(describe('-2147483647'), ['ContainerNotSupported']);
+  assert.equal(describe('-1').length, 28);
+  for (const invalid of [null, undefined, '', '0', '2147483649', '-2147483649', '0x3', '1,4', 'audiocodecnotsupported',
+    'VideoLevelNotSupported,', 'Unknown,ContainerNotSupported', 'ContainerNotSupported,constructor', '__proto__']) {
+    assert.deepEqual(describe(invalid), [], String(invalid));
+    assert.deepEqual(describe(invalid, true), ['AudioCodecNotSupported'], String(invalid));
+  }
+});
+
 test('playback activity, diagnostics, keepalive and stop stay with the viewer on a shared device', async () => {
   const jobs = new TranscodeJobs(), calls: string[] = [];
   const start = (owner: string, label: string) => {
