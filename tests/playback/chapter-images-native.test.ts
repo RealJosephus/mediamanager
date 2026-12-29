@@ -10,8 +10,10 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { readInstanceConfiguration } from '../../src/configuration.js';
+import { md5Guid } from '../../src/core/identity.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { SqliteDatabase } from '../../src/database/sqlite.js';
+import { dateTicks } from '../../src/library/records.js';
 import { exportCurrentSqlite, transferDatabase } from '../../src/migration/database-transfer.js';
 import { chapterImagesTaskId } from '../../src/tasks/chapter-images-task.js';
 import { trickplayImagesTaskId, trickplayMoveImagesTaskId } from '../../src/tasks/trickplay-images-task.js';
@@ -113,6 +115,7 @@ test('chapter images and trickplay regenerate, move, and round-trip through Nati
     authorization = `MediaBrowser Client="Chapter image fixture", Device="Isolated", DeviceId="fixture-oracle", Version="1", Token="${current.accessToken}"`;
     evidence.reference = current.preparation;
     evidence.bindings = await current.sourceBindings(['Emby.Server.Implementations/Chapters/ChapterManager.cs',
+      'Jellyfin.Server.Implementations/Item/ChapterRepository.cs', 'src/Jellyfin.Drawing/ImageProcessor.cs',
       'Emby.Server.Implementations/ScheduledTasks/Tasks/ChapterImagesTask.cs', 'MediaBrowser.MediaEncoding/Encoder/MediaEncoder.cs',
       'Jellyfin.Api/Helpers/DynamicHlsHelper.cs', 'Jellyfin.Server.Implementations/Trickplay/TrickplayManager.cs']);
     await cp(current.sourceRoot, referenceRoot, { recursive: true }); await current.prepareClone(referenceRoot, port);
@@ -142,6 +145,24 @@ test('chapter images and trickplay regenerate, move, and round-trip through Nati
     const item = (await request('/Items?IncludeItemTypes=Movie&Recursive=true&Fields=Path')).Items.find((value: { Path: string }) => value.Path === filename);
     assert.ok(item, 'Native indexed the designated video bytes.');
     const imageRoute = `/Items/${item.Id}/Images/Chapter/0`;
+    const readChapter = async (api: ReturnType<typeof requestAt>, storedPath: string | null, extracted: boolean) => {
+      const list = await api(`/Items?Ids=${item.Id}&Recursive=true&Fields=Chapters&EnableImages=false`);
+      const [movie] = fixtureRows(list, 'Items');
+      assert.equal(movie.Id, item.Id);
+      const chapters = fixtureRows(movie, 'Chapters');
+      assert.equal(chapters.length, 1);
+      const [chapter] = chapters;
+      assert.equal(chapter.Name, 'At half a second');
+      assert.equal(chapter.StartPositionTicks, 5000000);
+      if (extracted) {
+        const tag = fixtureString(chapter, 'ImageTag');
+        assert.match(tag, /^[0-9a-f]{32}$/u);
+        assert.equal(tag, md5Guid(`${storedPath ?? ''}${dateTicks(chapter.ImageDateModified)}`));
+      } else {
+        assert.equal(chapter.ImageTag, undefined);
+      }
+      return chapter.ImageTag;
+    };
     const trickplayRoute = `/Videos/${item.Id}/Trickplay/320/`;
     type RequestMedia = (route: string, init?: RequestInit) => Promise<unknown>;
     const binary = async (request: RequestMedia, route: string) => {
@@ -235,7 +256,9 @@ test('chapter images and trickplay regenerate, move, and round-trip through Nati
     };
     const sqlite = new SqliteDatabase(sqlitePath, { requireMigrationHistory: true });
     database = await createPostgresTestDatabase(null, 'chapter_images');
+    let storedPath: string | null;
     try {
+      storedPath = sqlite.rows('BaseItems', { where: { Id: itemId } })[0].Path;
       sqlite.transaction(() => {
         sqlite.deleteWhere('Chapters', { ItemId: itemId });
         sqlite.insert('Chapters', { ItemId: itemId, ChapterIndex: 0, StartPositionTicks: 5000000n, Name: 'At half a second', ImagePath: null, ImageDateModified: null });
@@ -244,7 +267,9 @@ test('chapter images and trickplay regenerate, move, and round-trip through Nati
         instanceBinding: { serverId: configuration.serverId, originIdentityDigest: sha256(await readFile(sqlitePath)) } });
     } finally { sqlite.close(); }
     await startNative('native-chapters');
+    await readChapter(request, storedPath, false);
     evidence.native.task = await execute(request, chapterImagesTaskId);
+    await readChapter(request, storedPath, true);
     const nativeImage = await request(imageRoute);
     evidence.native.image = { type: nativeImage.type, bytes: nativeImage.bytes.length, sha256: sha256(nativeImage.bytes) };
     const chapterStore = new SqliteDatabase(sqlitePath, { readOnly: true, requireMigrationHistory: true });
@@ -277,7 +302,10 @@ test('chapter images and trickplay regenerate, move, and round-trip through Nati
       onError: error => ((evidence.diagnostics ??= []) as unknown[]).push(output.publicError(error).message) });
     const playbackOrigin = 'http://127.0.0.1:' + runtime.networkHost.listeners.find(entry => entry.scheme === 'http')!.port;
     const nodeRequest = requestAt(playbackOrigin);
+    const nodePath = (await database.rows('BaseItems', { where: { Id: itemId } }))[0].Path;
+    await readChapter(nodeRequest, nodePath, false);
     evidence.node.task = await execute(nodeRequest, chapterImagesTaskId);
+    await readChapter(nodeRequest, nodePath, true);
     const nodeImage = await nodeRequest(imageRoute);
     evidence.node.image = { type: nodeImage.type, bytes: nodeImage.bytes.length, sha256: sha256(nodeImage.bytes) };
     [evidence.node.chapter] = await database.rows('Chapters', { where: { ItemId: itemId } });

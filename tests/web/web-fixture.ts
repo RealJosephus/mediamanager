@@ -149,7 +149,7 @@ export async function serveWebClient(root: string) {
 }
 
 export type WebLibrary = boolean | EncoderMovie | 'photos' | 'collections' | 'recommendations' | 'similarity' | 'series' | 'concert' | 'album' | 'lyrics' | 'books' | 'spoken' | 'wma'
-  | 'captions' | 'search' | 'track-preferences' | 'accessible-tracks' | 'styled-captions' | 'extras' | 'stack' | 'stack-editions';
+  | 'captions' | 'search' | 'track-preferences' | 'accessible-tracks' | 'styled-captions' | 'extras' | 'stack' | 'stack-editions' | 'chapters';
 
 /** Import the current native database, then use the production entry and public APIs. */
 export async function createWebServerFixture({ populated = false, audioFixture, resumePlayback = false, timeline = false,
@@ -297,16 +297,27 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
       const movieDirectory = path.join(mediaRoot, 'Web feature (2026)');
       await mkdir(movieDirectory, { recursive: true });
       const styled = populated === 'styled-captions';
-      const original = path.join(styled || stack ? directory : movieDirectory, 'Web feature (2026).mp4');
+      const chapters = populated === 'chapters';
+      const original = path.join(styled || stack || chapters ? directory : movieDirectory, 'Web feature (2026).mp4');
       const stackName = populated === 'stack-editions' ? 'Web feature (2026) - Director' : 'Web feature (2026)';
       const encoder = populated === 'video-transcode' || populated === 'audio-transcode' || populated === 'remux';
       const filename = populated === 'remux' ? path.join(movieDirectory, 'Web feature (2026).flv')
         : styled || populated === 'audio-transcode' ? path.join(movieDirectory, 'Web feature (2026).mkv')
-        : stack ? path.join(movieDirectory, stackName + ' cd1.mp4') : original;
+        : stack ? path.join(movieDirectory, stackName + ' cd1.mp4')
+        : chapters ? path.join(movieDirectory, path.basename(original)) : original;
       const mediaPreparation = encoder ? await prepareEncoderMovie(populated, filename, preparation, signal)
         : await prepareMovieMedia({ root: directory, filename: original, preparation, signal,
           alternateAudio: populated === 'track-preferences' || populated === 'accessible-tracks' });
       let font: WebMedia['font'];
+      if (chapters) {
+        const metadata = path.join(directory, 'scenes.ffmeta');
+        await writeFile(metadata, [';FFMETADATA1', ...['Harbour lights', 'Open water', 'Landfall'].flatMap((title, index) => [
+          '[CHAPTER]', 'TIMEBASE=1/1000', 'START=' + index * 30000, 'END=' + (index + 1) * 30000, 'title=' + title,
+        ]), ''].join('\n'));
+        await runMediaTool('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error', '-n', '-i', original,
+          '-f', 'ffmetadata', '-i', metadata, '-map', '0:v:0', '-map', '0:a:0', '-map_chapters', '1',
+          '-c', 'copy', '-movflags', '+faststart', filename], mediaPreparation.commands, signal);
+      }
       if (styled) {
         const { family, regular: input } = captionTypeface();
         const bytes = await readFile(input);
@@ -476,6 +487,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
       assert.equal((await administratorRequest(`/Library/VirtualFolders?name=${encodeURIComponent(media.libraryName)}&collectionType=${collectionType}&refreshLibrary=false`, {
         method: 'POST', body: { LibraryOptions: { PathInfos: [{ Path: mediaRoot }], EnableRealtimeMonitor: false,
           ...timeline && { EnableTrickplayImageExtraction: true, ExtractTrickplayImagesDuringLibraryScan: false },
+          ...populated === 'chapters' && { EnableChapterImageExtraction: true, ExtractChapterImagesDuringLibraryScan: true },
           EnableInternetProviders: false, PreferredMetadataLanguage: 'en-US' } }
       })).status, 204);
       const scan = await refreshLibrary();

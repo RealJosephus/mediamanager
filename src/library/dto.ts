@@ -313,7 +313,8 @@ export async function prefetchPostgresDtoRelations(items: readonly DtoItem[], st
     projected.filter(item => VIDEO_TYPES.has(item.Type)).map(item => item.Id),
     ItemId => state.db.rows('TrickplayInfos', { whereIn: { ItemId }, orderBy: [{ column: 'ItemId' }, { column: 'Width' }] }));
   if (fields.has('chapters')) await prefetchRelationRows(state, 'chapterRowsByItem', projected.map(item => item.Id),
-    ItemId => state.db.rows('Chapters', { whereIn: { ItemId }, orderBy: [{ column: 'ItemId' }, { column: 'ChapterIndex' }] }));
+    ItemId => state.db.rows('Chapters', { whereIn: { ItemId },
+      orderBy: [{ column: 'ItemId' }, { column: 'StartPositionTicks' }, { column: 'ChapterIndex' }] }));
   if (fields.has('settings')) await prefetchRelationRows(state, 'metadataFieldRowsByItem', projected.map(item => item.Id),
     ItemId => state.db.rows('BaseItemMetadataFields', { whereIn: { ItemId }, orderBy: [{ column: 'ItemId' }, { column: 'Id' }] }));
 
@@ -970,10 +971,18 @@ export async function projectItem<State extends ScopedDtoState<State>>(item: Dto
       dto.Trickplay = new Map(rows.length ? [[dtoId(item.Id), new Map(rows.map(({ ItemId, ...row }) => [String(row.Width), row]))]] : []);
     }
   }
-  if (has('Chapters')) dto.Chapters = (await relationRows(state, item, 'chapterRowsByItem',
-    ItemId => state.db.rows('Chapters', { where: { ItemId } }))).map(row => ({
-    StartPositionTicks: row.StartPositionTicks, Name: row.Name, ImagePath: row.ImagePath, ImageDateModified: dateText(row.ImageDateModified ?? MIN_DATE),
-  }));
+  if (has('Chapters')) {
+    // ChapterRepository uses the stored base item path even when Path is omitted or substituted in the DTO.
+    const basePath = repositoryValue(item, 'Path') ?? '';
+    const chapters = await relationRows(state, item, 'chapterRowsByItem', ItemId => state.db.rows('Chapters', {
+      where: { ItemId }, orderBy: [{ column: 'StartPositionTicks' }, { column: 'ChapterIndex' }],
+    }));
+    dto.Chapters = chapters.map(row => ({
+      StartPositionTicks: row.StartPositionTicks, Name: row.Name, ImagePath: row.ImagePath,
+      ImageDateModified: dateText(row.ImageDateModified ?? MIN_DATE),
+      ImageTag: row.ImagePath ? md5Guid(`${basePath}${dateTicks(row.ImageDateModified)}`) : undefined,
+    }));
+  }
   if (has('LocalTrailerCount') || has('SpecialFeatureCount')) {
     const owner = { Id: item.Id, NativeType: item.NativeType, PrimaryVersionId: item.PrimaryVersionId ?? null };
     const counts = (await prefetchOwnedExtraCounts([owner], state)).get(ownedExtraCountKey(owner));

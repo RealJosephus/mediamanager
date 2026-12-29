@@ -1,4 +1,4 @@
-import { fixtureObject, fixtureValue, requireFixture } from '../helpers/required-fixture.ts';
+import { fixtureObject, fixtureRows, fixtureValue, requireFixture } from '../helpers/required-fixture.ts';
 
 import type { PostgresQueryArguments } from '../../src/database/postgres-contracts.js';
 
@@ -9,6 +9,7 @@ import { attachLibraryNavigation, closeLibraryNavigation } from './navigation-fi
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { md5Guid } from '../../src/core/identity.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { createPostgresTestDatabase } from '../database/postgres-fixture.ts';
 import { DomainStore } from '../../src/database/domain-store.js';
@@ -281,8 +282,13 @@ test('real PostgreSQL item DTO pages batch every requested relation independentl
     await db.insert('MediaSegments', { ...empty('MediaSegments'), Id: syntheticId(1000 + index),
       ItemId: itemId });
     await db.insert('TrickplayInfos', { ...empty('TrickplayInfos'), ItemId: itemId, Width: 320 });
+    // Imported chapter indices can differ from presentation order.
     await db.insert('Chapters', { ...empty('Chapters'), ItemId: itemId, ChapterIndex: 0,
-      Name: `Chapter ${index}` });
+      Name: 'End', StartPositionTicks: 200000000n, ImagePath: '' });
+    await db.insert('Chapters', { ...empty('Chapters'), ItemId: itemId, ChapterIndex: 1,
+      Name: 'Start', StartPositionTicks: 0n, ImagePath: 'start.jpg', ImageDateModified: null });
+    await db.insert('Chapters', { ...empty('Chapters'), ItemId: itemId, ChapterIndex: 2,
+      Name: 'Middle', StartPositionTicks: 100000000n, ImagePath: 'middle.jpg', ImageDateModified: '1970-01-01 00:00:00.1234567' });
     await db.insert('BaseItemMetadataFields', { ...empty('BaseItemMetadataFields'), ItemId: itemId, Id: 0 });
   }
   const folderIds: Array<string> = [];
@@ -337,6 +343,10 @@ test('real PostgreSQL item DTO pages batch every requested relation independentl
     assert.equal(attachment.FileName, attachmentName(index));
     assert.equal(Object.hasOwn(attachment, 'Filename'), false);
     assert.equal(Object.hasOwn(attachment, 'ItemId'), false);
+    const storedPath = `C:\\media\\batch-${index}.mkv`;
+    assert.deepEqual(fixtureRows(movie, 'Chapters').map(row => [row.Name, row.ImageTag]), [
+      ['Start', md5Guid(storedPath + '0')], ['Middle', md5Guid(storedPath + '621355968001234567')], ['End', undefined],
+    ]);
   }
   assert.equal(captured.filter(text => /FROM "MediaStreamInfos"/u.test(text)).length, 1);
   assert.equal(captured.filter(text => /FROM "AttachmentStreamInfos"/u.test(text)).length, 1);
@@ -365,6 +375,14 @@ test('real PostgreSQL item DTO pages batch every requested relation independentl
     EnableUserData: 'false', Fields: 'ChildCount', IncludeItemTypes: 'Folder',
   }, { user });
   db.queryHook = null;
+  const state = await library.load(db, null, { baseRows: await db.rows('BaseItems', { where: { Id: movieIds[0] } }), includeUserData: false });
+  try {
+    const entity = state.byId.get(idKey(movieIds[0]))!;
+    entity.Path = '/expanded/batch-0.mkv';
+    const direct = await projectItem(entity, state, null, dtoOptions({ fields: ['Chapters'], enableimages: false, enableuserdata: false }), options);
+    const batched = result.Items.find(row => idKey(fixtureValue(row, 'Id')) === idKey(movieIds[0]));
+    assert.deepEqual(direct.Chapters, fixtureValue(batched, 'Chapters'));
+  } finally { await state.dispose({ session: db }); }
   assert.deepEqual(folders.Items.map(item => (item as ObservationVariants<typeof item>).ChildCount), [1, 2, 3]);
   assert.equal(childCountQueries.length, 1,
     'one grouped PostgreSQL count must serve every folder on the DTO page');
