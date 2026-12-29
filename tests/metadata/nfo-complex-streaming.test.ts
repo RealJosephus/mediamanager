@@ -6,7 +6,29 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { parseNfo, parseNfoAsync } from '../../plugins/nfo/parser.js';
+import { readXmlSteps } from '../../plugins/nfo/xml-stream.js';
+import * as xml from '@mediamanager/plugin-sdk/core/xml-stream';
 import { observeComparison } from '../comparison-observations.ts';
+
+test('only the NFO package interprets movie fields in the shared XML token stream', () => {
+  const document = '<movie><ratings><rating name="audience"><value>8.5</value></rating></ratings>'
+    + '<set><name>Harbour &amp; Sea</name></set><fileinfo><streamdetails>'
+    + '<video><width>1920</width></video><subtitle><language>eng</language></subtitle>'
+    + '</streamdetails></fileinfo></movie>';
+  assert.equal('readXmlSteps' in xml, false);
+  assert.equal('readLocalXmlSteps' in xml, false);
+  const cursor = new xml.XmlTokenCursor(document);
+  const start = cursor.readToken();
+  assert.ok(start.type === 'start');
+  assert.deepEqual(cursor.readNode(start).children.map(child => child.name), ['ratings', 'set', 'fileinfo']);
+  const steps = [...readXmlSteps(document, { streamMovieSet: true })];
+  assert.deepEqual(steps.filter(step => step.type !== 'start'), [
+    { type: 'rating', name: 'audience', value: '8.5' },
+    { type: 'set-name', value: 'Harbour & Sea' },
+    { type: 'video-field', name: 'width', value: '1920' },
+    { type: 'subtitle-language' },
+  ]);
+});
 
 const root = new URL('./fixtures/nfo-complex-streaming/', import.meta.url);
 const [input, native, provenance] = await Promise.all(
