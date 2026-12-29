@@ -605,6 +605,15 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
       mediaBinding(filename: string) {
         return binding(owner, mediaFileSystem.resolve(filename));
       },
+      isCurrentMedia(filename: string) {
+        // A retained operation can outlive a reconfiguration. New readers
+        // must resolve the same object in the published namespace.
+        if (closed || !current) return false;
+        if (owner === current) return true;
+        try {
+          return binding(owner, mediaFileSystem.resolve(filename)) === binding(current, current.mediaFileSystem.resolve(filename));
+        } catch { return false; }
+      },
       close: retain(owner.users),
     };
   };

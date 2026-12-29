@@ -42,6 +42,7 @@ type DvrStorage = {
   fileSystem: DvrFiles;
   mediaFileSystem: DvrFiles;
   mediaBinding?(filename: string): string;
+  isCurrentMedia?(filename: string): boolean;
   isCurrent?(): boolean;
   close?(): Work<void>;
 };
@@ -274,11 +275,15 @@ export class LiveTvDvr {
     return paths;
   }
 
+  #canOpenCapture(job: PendingJob) {
+    return job.writing && !job.controller.signal.aborted && !this.#lifetime.signal.aborted
+      && !!job.publication && job.storage?.isCurrentMedia?.(job.publication.path) !== false;
+  }
+
   #activeCapture(id: string, job: PendingJob) {
     // A staged writer owns the spool, not a file which may appear at its
     // preferred destination before publication chooses the final name.
-    if (!job.writing || !job.publication?.fileIdentity || !job.channel
-      || job.controller.signal.aborted || this.#lifetime.signal.aborted) return;
+    if (!job.publication?.fileIdentity || !job.channel || !this.#canOpenCapture(job)) return;
     const timer = this.#timers.get(id);
     if (timer?.Status === 'InProgress') return { timer, channel: job.channel };
   }
@@ -897,7 +902,7 @@ export class LiveTvDvr {
     const signal = AbortSignal.any([stop, this.#lifetime.signal]);
     signal.throwIfAborted();
     const missing = () => libraryError(404, 'The active recording was not found.');
-    if (!job.writing || job.controller.signal.aborted || !job.storage || !job.publication) throw missing();
+    if (!job.storage || !job.publication || !this.#canOpenCapture(job)) throw missing();
     const completion = Promise.withResolvers<void>();
     job.readers.add(completion.promise);
     let handle: FileHandle | undefined, closing: Promise<void> | undefined;
@@ -916,7 +921,7 @@ export class LiveTvDvr {
         handle = await job.storage.fileSystem.open(job.readPath!, 'r');
       }
       signal.throwIfAborted();
-      if (job.controller.signal.aborted || !job.writing) throw missing();
+      if (!this.#canOpenCapture(job)) throw missing();
       const file = handle;
       async function* read() {
         const buffer = Buffer.allocUnsafe(65536);
@@ -942,7 +947,7 @@ export class LiveTvDvr {
 
   streamFile(id: string) {
     const job = this.#jobs.get(key(id));
-    if (!job?.writing) return null;
+    if (!job || !this.#canOpenCapture(job)) return null;
     return BinaryResult.stream(async (request, response) => {
       const abort = new AbortController(), signal = AbortSignal.any([abort.signal, this.#lifetime.signal]);
       const stop = () => abort.abort();

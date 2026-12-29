@@ -446,7 +446,9 @@ test('DVR reserves another name if a local capture was replaced while stopped', 
 });
 
 test('DVR writes a playable TS and a sidecar through independent configured bindings', { timeout: 20000 }, async t => {
-  const fixture = await recordingFixture(t, { local: true, stream: async function* () { yield footage; } });
+  const active = Promise.withResolvers<string>(), finish = Promise.withResolvers<void>();
+  const fixture = await recordingFixture(t, { local: true, beforeClose: finish.resolve,
+    stream: async function* () { yield footage; await finish.promise; } });
   const { root, recordingRoot } = fixture;
   const media = path.join(root, 'media-backend'), metadata = path.join(root, 'metadata-backend');
   await mkdir(media); await mkdir(metadata);
@@ -470,7 +472,36 @@ test('DVR writes a playable TS and a sidecar through independent configured bind
   Object.assign(dvr, { fileSystem: storage.fileSystem, mediaFileSystem: storage.mediaFileSystem, retainStorage: storage.retainGeneration,
     saveAssets: <Options extends object>(options: Options) => saveRecordingAssets(testDouble<NonNullable<import('../../src/library/live-tv-recording-assets.js').RecordingAssetOptions>>({ ...options, library: dvr.library, recordingNfo: recordingProviders() })) });
   (dvr.configuration as WritableTestDouble<typeof dvr.configuration>).getConfiguration = async () => ({ RecordingPath: recordingRoot, SaveRecordingNFO: true });
-  await dvr.start(); await completed;
+  (dvr as WritableTestDouble<typeof dvr>).queueRecordingRefresh = active.resolve;
+  await dvr.start();
+  const target = await active.promise;
+  const input = dvr.recordingInput({ Path: target });
+  assert.ok(input && input.current());
+  const admitted = await input.probeRead({ signal: t.signal });
+  try {
+    const original = storage.configuration(), next = storage.configuration();
+    const replacement = path.join(root, 'new-media');
+    await mkdir(replacement);
+    next.instances.find(entry => entry.id === 'media')!.config.root = replacement;
+    await storage.configure(next);
+    assert.deepEqual(dvr.activeRecordingPaths(), []);
+    assert.equal(dvr.activeRecordingInfo({ Path: target }), undefined);
+    assert.equal(dvr.streamFile(fixture.timer.Id), null);
+    assert.equal(input.current(), false);
+    assert.equal(input.stream(), null);
+    await assert.rejects(async () => input.openRead({ signal: t.signal }), { status: 404 });
+    await assert.rejects(async () => input.probeRead({ signal: t.signal }), { status: 404 });
+    assert.ok(admitted.stream);
+    assert.deepEqual(await buffer(Readable.from(admitted.stream)), footage);
+    await storage.configure(original);
+    assert.equal(input.current(), true);
+    assert.deepEqual(dvr.activeRecordingPaths(), [target]);
+    await assert.rejects(readFile(path.join(replacement, path.relative(recordingRoot, target))), { code: 'ENOENT' });
+  } finally {
+    await admitted.close();
+    finish.resolve();
+  }
+  await completed;
   const identity = fixture.timer.RecordingPath;
   const relative = path.relative(recordingRoot, identity!), sidecar = relative.replace(/\.ts$/u, '.nfo');
   assert.deepEqual(await readFile(path.join(media, relative)), footage);
