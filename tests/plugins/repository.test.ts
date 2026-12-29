@@ -154,6 +154,7 @@ test('a package can publish a typed editor without publishing settings values or
   assert.ok(!Object.hasOwn(ordinary, 'NodePackage'));
   const [row] = await (await request('GET', details)).json();
   assert.deepEqual(row.NodePackage.settings, fields);
+  assert.deepEqual(row.NodePackage.overriddenSettings, []);
   assert.doesNotMatch(JSON.stringify(row), /initial-secret|module-private/);
   const endpoint = '/Plugins/' + ordinary.Id + '/Configuration';
   assert.equal((await request('GET', endpoint, undefined, 'viewer')).status, 403);
@@ -179,6 +180,8 @@ test('a package can publish a typed editor without publishing settings values or
   assert.deepEqual(host.get('preferences').configuration, overrides);
   assert.deepEqual(await (await request('GET', endpoint)).json(), { ...defaults, ...overrides });
   assert.doesNotMatch(await (await request('GET', details)).text(), /replacement|privateExtension/);
+  const installed = async () => (await (await request('GET', details)).json())[0].NodePackage;
+  assert.deepEqual((await installed()).overriddenSettings, ['Active', 'Pass', 'Sites', 'Origins', 'Folders', 'HistoryOwner']);
   assert.equal((await save({ Limit: 3 })).status, 412);
   await writeEntry({ Limit: 1 });
   await assert.rejects(host.install(directory, { update: true }), /Missing active plugin setting/);
@@ -189,12 +192,33 @@ test('a package can publish a typed editor without publishing settings values or
   assert.equal((await request('GET', endpoint, undefined, 'admin', { 'If-Match': restored.headers.get('etag')! })).status, 412);
   const updated = { ...defaults, ...overrides, Limit: 5 };
   assert.deepEqual(await (await request('GET', endpoint)).json(), updated);
+  // An explicit value equal to today's default stays pinned until removed.
+  const edit = (value: object, version: Response) => request('POST', endpoint, value, 'admin', { 'If-Match': version.headers.get('etag')! });
+  const pinned = { ...updated, Pass: defaults.Pass };
+  assert.equal((await edit(pinned, await request('GET', endpoint))).status, 204);
+  const beforeReset = await request('GET', endpoint);
+  assert.deepEqual(await beforeReset.json(), pinned);
+  assert.ok((await installed()).overriddenSettings.includes('Pass'));
+  const reset: Record<string, unknown> = { ...pinned };
+  delete reset.Pass;
+  assert.equal((await edit(reset, beforeReset)).status, 204);
+  assert.deepEqual(await (await request('GET', endpoint)).json(), pinned);
+  assert.equal((await edit(pinned, beforeReset)).status, 412);
+  assert.deepEqual((await installed()).overriddenSettings, ['Active', 'Sites', 'Origins', 'Folders', 'HistoryOwner']);
+  const retained: Record<string, unknown> = { ...overrides };
+  delete retained.Pass;
+  assert.deepEqual(host.get('preferences').configuration, retained);
+  await writeEntry({ ...defaults, Limit: 5, Pass: 'new-default' });
+  await host.install(directory, { update: true });
+  const effective = { ...updated, Pass: 'new-default' };
+  assert.deepEqual(await (await request('GET', endpoint)).json(), effective);
   await host.setEnabled('preferences', false);
-  assert.deepEqual(await (await request('GET', endpoint)).json(), overrides);
+  assert.ok(!Object.hasOwn(await installed(), 'overriddenSettings'));
+  assert.deepEqual(await (await request('GET', endpoint)).json(), retained);
   await host.setEnabled('preferences', true);
   const restarted = await reopen();
-  assert.deepEqual(restarted.configurationSnapshot('preferences').configuration, updated);
-  assert.deepEqual(restarted.get('preferences').configuration, overrides);
+  assert.deepEqual(restarted.configurationSnapshot('preferences').configuration, effective);
+  assert.deepEqual(restarted.get('preferences').configuration, retained);
 });
 
 test('the effective repository list governs package identity, tied releases and the bundled update grant', async t => {

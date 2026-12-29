@@ -1265,6 +1265,9 @@ export class PluginHost {
         ...(includeNodeDetails && { NodePackage: { id, version: record.package.manifest.version, digest: record.package.digest, enabled: record.enabled,
           extensions: this.#summary(id, record).extensions.sort(),
           ...(record.updates && { updates: { ...record.updates, address: updateAddress(repositories, record.updates.source) } }),
+          ...(settings && record.configurationKey === undefined && this.#active.get(id)?.scope.admitted && {
+            overriddenSettings: settings.filter(field => Object.hasOwn(fields(record.configuration), field.id)).map(field => field.id),
+          }),
           ...(settings && { settings: structuredClone(settings) }) } }) };
     }).sort((a, b) => Number(callMember(a.Name,'localeCompare',[b.Name])));
   }
