@@ -13,6 +13,7 @@ import { parseInvariantDate } from '../core/invariant-date-parse.js';
 import { failureProperty } from '../core/operation-failure.js';
 import { validateClientCapabilitiesDto } from './client-capabilities-binding.js';
 import { bindSessionsQuery } from './session-management-binding.js';
+import { playbackJobOwner } from './session-control-routes.js';
 import { embyPlaybackDuration, embyPlaybackReport, embyQueuePosition, playerSession, readPlayerQueue } from './session-queue-protocol.js';
 import { bindDevicesUserId, requiredDeviceId, deviceIds, validateDeviceOptionsBody } from './device-binding.js';
 import { bindUserDataBody } from './user-data-binding.js';
@@ -128,7 +129,7 @@ export interface DomainRouteServices {
   sessions: Pick<SessionService, 'logActivity' | 'getSessions' | 'reportCapabilities' | 'addUser' | 'removeUser'
     | 'playbackStart' | 'playbackProgress' | 'playbackStopped' | 'sendMessageToUserSessions'>;
   userData: Pick<UserDataService, 'get' | 'update' | 'setFavorite' | 'setLikes' | 'setPlayed' | 'clearTrackSelections'>;
-  hls?: { stop(deviceId: string | null, sessionId: string): unknown };
+  hls?: { stop(deviceId: string | null, sessionId: string, owner: ReturnType<typeof playbackJobOwner>): unknown };
   metadata?: NonNullable<Parameters<typeof refreshItemDetail>[1]>['metadata'];
   configuration: Pick<ServerConfigurationValues, 'IsStartupWizardCompleted'>;
   onError?(error: unknown): unknown;
@@ -1320,7 +1321,9 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   for (const [suffix, method] of [['', 'playbackStart'], ['/Progress', 'playbackProgress'], ['/Stopped', 'playbackStopped']] as const) {
     add('POST', `/Sessions/Playing${suffix}`, async context => {
       const playSessionId = member(context.body, 'PlaySessionId');
-      if (method === 'playbackStopped' && typeof playSessionId === 'string' && playSessionId.trim()) await hls?.stop(context.auth.DeviceId, playSessionId);
+      if (method === 'playbackStopped' && typeof playSessionId === 'string' && playSessionId.trim()) {
+        await hls?.stop(context.auth.DeviceId, playSessionId, playbackJobOwner(context));
+      }
       if (context.embyClient && method !== 'playbackStopped') {
         const report = embyPlaybackReport(context.body);
         await sessions[method](await currentSession(context), report, {

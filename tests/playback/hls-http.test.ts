@@ -275,6 +275,21 @@ test('native HLS manifest semantics, reader delivery, copy packets, seek and tas
     let processCount = processes.length;
     const shared = await fetch(otherUrl, { headers: otherHeaders }); assert.equal(shared.status, 200); await shared.arrayBuffer();
     assert.equal(processes.length, processCount, 'Native HLS cache identity is shared between authorized users.');
+    const otherReport = { ItemId: id, MediaSourceId: id, PlaySessionId: sessionId, PlayMethod: 'Transcode', PositionTicks: 10000000 };
+    const otherPlaying = await fetch(origin + '/Sessions/Playing', { method: 'POST', headers: otherHeaders, body: JSON.stringify(otherReport) });
+    assert.equal(otherPlaying.status, 204);
+    const otherSessions = await (await fetch(origin + '/Sessions', { headers: otherHeaders })).json();
+    const otherPlayback = otherSessions.find((session: { DeviceId: string }) => session.DeviceId === 'other-device');
+    assert.equal(otherPlayback.PlayState.PlayMethod, 'DirectPlay');
+    assert.equal(otherPlayback.TranscodingInfo, undefined);
+    for (const [route, method] of [['/Sessions/Playing/Stopped', 'POST'], ['/PlayingItems/' + id + '?playSessionId=' + sessionId, 'DELETE'],
+      ['/emby/Users/' + other.Id + '/PlayingItems/' + id + '?playSessionId=' + sessionId, 'DELETE']] as const) {
+      const response = await fetch(origin + route, { method, headers: otherHeaders,
+        ...(method === 'POST' ? { body: JSON.stringify(otherReport) } : {}) });
+      assert.equal(response.status, 403, route);
+      await response.arrayBuffer();
+      assert.equal(runtime.hls!.hasJob(sessionId), true);
+    }
     await runtime.users.updatePolicy(other.Id, { ...policy, IsAdministrator: false, EnableMediaPlayback: false, EnablePlaybackRemuxing: false });
     const disabled = await fetch(otherUrl, { headers: otherHeaders }); assert.equal(disabled.status, 403); await disabled.arrayBuffer();
     await runtime.users.updatePolicy(other.Id, { ...policy, IsAdministrator: false, BlockUnratedItems: ['Movie'] });

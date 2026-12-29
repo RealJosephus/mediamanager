@@ -35,7 +35,7 @@ import type { ByteRange, ExactInteger } from '../storage/range.js';
 import type { VirtualFileSystem } from '../storage/vfs.js';
 import type { OpenLiveRead } from './live-stream-bridge.js';
 import type { RemuxOptions, RemuxSource } from './remux.js';
-import type { TranscodeJob, TranscodeProgress, TranscodeSession } from './transcode-jobs.js';
+import type { TranscodeJob, TranscodeProgress, TranscodeSession, TranscodeStopOwnership } from './transcode-jobs.js';
 
 export { hlsArguments };
 
@@ -821,7 +821,9 @@ export class HlsService {
     try { this.onProgress({ phase, sequence: job.sequence, DeviceId: job.options.DeviceId, PlaySessionId: job.options.PlaySessionId, ...(progress ?? {}) }); }
     catch (error) { this.onError(error); }
   }
-  ping(playSessionId?: string | null, isPaused?: boolean | null) { this.jobs.ping(playSessionId, isPaused); }
+  ping(playSessionId?: string | null, isPaused?: boolean | null, ownership?: TranscodeStopOwnership) {
+    this.jobs.ping(playSessionId, isPaused, ownership);
+  }
   #touch(job: HlsJob) {
     clearTimeout(job.idle);
     const now = Date.now();
@@ -837,8 +839,9 @@ export class HlsService {
     job.idle = setTimeout(() => { this.#remove(job).catch(error => this.onError(error)); }, delayMs); job.idle.unref();
   }
   #activityKey(options: TranscodeSession) {
-    if (options.PlaySessionId?.trim()) return `session:${lower(options.PlaySessionId)}`;
-    if (options.DeviceId?.trim()) return `device:${lower(options.DeviceId)}`;
+    const owner = normalizeHlsId(options.PlaybackUserId);
+    if (options.PlaySessionId?.trim()) return `${owner}:session:${lower(options.PlaySessionId)}`;
+    if (options.DeviceId?.trim()) return `${owner}:device:${lower(options.DeviceId)}`;
   }
   #versionOwner(path: string | undefined, version?: string | null) {
     if (version == null || path == null) return;
@@ -862,8 +865,10 @@ export class HlsService {
     this.jobs.unregister(activity);
     this.#activity.delete(key);
   }
-  #dropActivity(deviceId?: string | null, playSessionId?: string | null) {
-    for (const [key, activity] of this.#activity) if (matchesJob(activity, deviceId, playSessionId)) this.#forgetActivity(key);
+  #dropActivity(options: TranscodeSession) {
+    for (const [key, activity] of this.#activity) {
+      if (matchesJob(activity, options.DeviceId, options.PlaySessionId, { userId: options.PlaybackUserId })) this.#forgetActivity(key);
+    }
   }
   async #remove(job: HlsJob) {
     if (job.removing) return job.removing;
@@ -906,7 +911,10 @@ export class HlsService {
   #createJob({ key, plan, options, source, virtualPath, version, cacheDirectory, openRead, eventId, itemId, tunerHostId, disc, audioTimeline }: HlsJobInput) {
     if (this.#closed) throw failure('closed', 'HLS is closed.');
     this.#evictCompletedCacheOverflow();
-    if ([...this.#jobs.values()].filter(value => !value.exited && !matchesJob(value, options.DeviceId, options.PlaySessionId)).length >= this.maxConcurrentJobs) throw failure('busy', 'The HLS concurrency limit has been reached.');
+    if ([...this.#jobs.values()].filter(value => !value.exited
+      && !matchesJob(value, options.DeviceId, options.PlaySessionId, { userId: options.PlaybackUserId })).length >= this.maxConcurrentJobs) {
+      throw failure('busy', 'The HLS concurrency limit has been reached.');
+    }
     const job: HlsJob = { key, plan, options, source, virtualPath, version, cacheDirectory, openRead, eventId, itemId, tunerHostId, disc, audioTimeline,
       controller: new AbortController(), readers: 0, activeSegments: new Map(), pendingReaders: new Set(), tail: Promise.resolve(), lastTouchedAt: Date.now(),
       directory: this.#cache.create(cacheDirectory) };
@@ -1091,7 +1099,7 @@ export class HlsService {
       const remaining = plan.runtime - canonicalStart;
       plan.audioClipDuration = remaining < plan.playlistSegmentTicks ? remaining : plan.playlistSegmentTicks;
     }
-    const key = plan.audioClipDuration ? `${timelineKey}:${index}` : timelineKey;
+    let key = plan.audioClipDuration ? `${timelineKey}:${index}` : timelineKey;
     let job = this.#jobs.get(key);
     if (job && (job.removing || job.controller.signal.aborted)) job = undefined;
     if (job && job.exited && !job.readers) {
@@ -1104,6 +1112,19 @@ export class HlsService {
         job = this.#jobs.get(key);
         if (job && (job.removing || job.controller.signal.aborted)) job = undefined;
       } else if (this.#jobs.get(key) !== candidate || candidate.removing || candidate.controller.signal.aborted) {
+        job = this.#jobs.get(key);
+        if (job && (job.removing || job.controller.signal.aborted)) job = undefined;
+      }
+    }
+    if (job && normalizeHlsId(job.options.PlaybackUserId) !== normalizeHlsId(options.PlaybackUserId)) {
+      // Authorized viewers may read complete cached segments. A cache miss or
+      // seek must never relaunch another viewer's encoder under this identity.
+      const directory = await job.directory.catch(() => null);
+      const ready = directory && (await exists(path.join(directory, `segment${index}.${plan.container}`)))?.size
+        && (job.exited || index === -1 && job.initializationReady
+          || await exists(path.join(directory, `segment${index === -1 ? job.startNumber : index + 1}.${plan.container}`)));
+      if (!ready || this.#jobs.get(key) !== job || job.removing || job.controller.signal.aborted) {
+        key += ':viewer:' + normalizeHlsId(options.PlaybackUserId);
         job = this.#jobs.get(key);
         if (job && (job.removing || job.controller.signal.aborted)) job = undefined;
       }
@@ -1194,9 +1215,9 @@ export class HlsService {
     this.#launchTail = previous.then(() => turn);
     try {
       await waitForTurn(previous, signal);
-      this.#dropActivity(job.options.DeviceId, job.options.PlaySessionId);
-      for (const other of [...this.#jobs.values()]) if (other !== job && matchesJob(other, job.options.DeviceId, job.options.PlaySessionId)) {
-        if (job.sessionBound && other.sessionBound && job.options.PlaybackUserId !== other.options.PlaybackUserId) continue;
+      this.#dropActivity(job.options);
+      for (const other of [...this.#jobs.values()]) if (other !== job
+        && matchesJob(other, job.options.DeviceId, job.options.PlaySessionId, { userId: job.options.PlaybackUserId })) {
         if (job.audioTimeline && job.audioTimeline === other.audioTimeline && other.readers) continue;
         other.active = false; clearTimeout(other.idle); other.processController?.abort();
         if ((other.version == null || other.eventId) && !other.readers) await this.#remove(other);

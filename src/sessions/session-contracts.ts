@@ -198,9 +198,9 @@ export interface SessionActivities {
 }
 
 export interface SessionPlaybackJobs {
-  hasJob(playSessionId: unknown): boolean;
-  getTranscodingInfo(deviceId: string): Record<string, unknown> | null | undefined;
-  ping(playSessionId: unknown, isPaused: boolean): void;
+  hasJob(playSessionId: unknown, owner: { userId: string | null }): boolean;
+  getTranscodingInfo(deviceId: string, owner: { userId: string | null }): Record<string, unknown> | null | undefined;
+  ping(playSessionId: unknown, isPaused: boolean, owner: { userId: string | null }): void;
 }
 
 export interface SessionLiveAccess {

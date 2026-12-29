@@ -37,8 +37,15 @@ interface TranscodeJobActions {
 }
 
 const lower = (value?: string | null) => value?.toLowerCase();
+const ownerKey = (id?: string | null) => id?.replaceAll('-', '').toLowerCase() ?? '';
 
-export function matchesTranscodeJob(job: Pick<TranscodeJob, 'options'>, deviceId?: string | null, playSessionId?: string | null) {
+function canControl(job: Pick<TranscodeJob, 'options'>, ownership?: TranscodeStopOwnership) {
+  return !ownership || ownership.isAdmin || ownerKey(job.options.PlaybackUserId) === ownerKey(ownership.userId);
+}
+
+export function matchesTranscodeJob(job: Pick<TranscodeJob, 'options'>, deviceId?: string | null, playSessionId?: string | null,
+  ownership?: TranscodeStopOwnership) {
+  if (!canControl(job, ownership)) return false;
   return playSessionId?.trim() ? lower(job.options.PlaySessionId) === lower(playSessionId)
     : Boolean(deviceId?.trim()) && lower(job.options.DeviceId) === lower(deviceId);
 }
@@ -72,38 +79,33 @@ export class TranscodeJobs {
 
   unregister(job: TranscodeJob) { this.#entries.delete(job); }
 
-  hasJob(playSessionId?: string | null) {
+  hasJob(playSessionId?: string | null, ownership?: TranscodeStopOwnership) {
     if (!playSessionId?.trim()) return false;
-    return [...this.#entries.keys()].some(job => this.#active(job) && matchesTranscodeJob(job, undefined, playSessionId));
+    return [...this.#entries.keys()].some(job => this.#active(job) && matchesTranscodeJob(job, undefined, playSessionId, ownership));
   }
 
-  getTranscodingInfo(deviceId?: string | null) {
+  getTranscodingInfo(deviceId?: string | null, ownership?: TranscodeStopOwnership) {
     if (!deviceId?.trim()) return;
     let newest: TranscodeJob | undefined;
     for (const job of this.#entries.keys()) {
-      if (this.#active(job) && matchesTranscodeJob(job, deviceId) && (!newest || Number(job.sequence) > Number(newest.sequence))) newest = job;
+      if (this.#active(job) && matchesTranscodeJob(job, deviceId, undefined, ownership) && (!newest || Number(job.sequence) > Number(newest.sequence))) newest = job;
     }
     if (newest) return this.#entries.get(newest)?.describe();
   }
 
   #active(job: TranscodeJob) { return job.active && !job.controller?.signal.aborted; }
 
-  ping(playSessionId?: string | null, isPaused?: boolean | null) {
+  ping(playSessionId?: string | null, isPaused?: boolean | null, ownership?: TranscodeStopOwnership) {
     if (!playSessionId?.trim()) return;
     for (const [job, entry] of this.#entries) {
-      if (matchesTranscodeJob(job, undefined, playSessionId)) entry.ping?.(isPaused);
+      if (matchesTranscodeJob(job, undefined, playSessionId, ownership)) entry.ping?.(isPaused);
     }
   }
 
   async stop(deviceId?: string | null, playSessionId?: string | null, ownership?: TranscodeStopOwnership) {
     const matched = [...this.#entries].filter(([job]) => matchesTranscodeJob(job, deviceId, playSessionId));
-    const callerKey = ownership && !ownership.isAdmin && ownership.userId
-      ? ownership.userId.replaceAll('-', '').toLowerCase() : null;
-    const entries = callerKey
-      ? matched.filter(([job]) => !job.options.PlaybackUserId
-        || job.options.PlaybackUserId.replaceAll('-', '').toLowerCase() === callerKey)
-      : matched;
-    if (callerKey && matched.length > 0 && entries.length === 0) {
+    const entries = matched.filter(([job]) => canControl(job, ownership));
+    if (matched.length > 0 && entries.length === 0) {
       throw Object.assign(new Error('Forbidden'), { status: 403 });
     }
     const results = await Promise.allSettled(entries.map(async ([, entry]) => entry.stop()));

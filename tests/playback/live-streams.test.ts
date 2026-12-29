@@ -236,6 +236,13 @@ test('playback and delayed HLS closure follow the owning device and play session
     await value.streams.closeLiveStream(id, access('living-room', 'screen-3'));
     assert.deepEqual(value.streams.snapshot(), []);
     assert.ok(value.inputs[0].records.every(record => record.closed && record.closes === 1));
+    const api = await value.streams.open({ OpenToken: token('original'), PlaySessionId: 'api-play' },
+      { ownerUserId: '00000000-0000-0000-0000-000000000000', ownerDeviceId: 'api' });
+    const anonymousViewer = { userId: null, session: { deviceId: 'api', playSessionId: 'api-play' } };
+    value.streams.assertPlaybackOwner(api.MediaSource.LiveStreamId, channelId, anonymousViewer);
+    await assert.rejects(value.streams.closeLiveStream(api.MediaSource.LiveStreamId, { userId: channelId }), { status: 403 });
+    await value.streams.closeLiveStream(api.MediaSource.LiveStreamId, anonymousViewer);
+    assert.deepEqual(value.streams.snapshot(), []);
   } finally { await value.close(); }
 });
 

@@ -5,15 +5,23 @@ import { bindLegacyPlaybackRequest } from './legacy-playback-binding.js';
 import { emptyGuid, int64 } from '../sessions/user-data.js';
 import { failureProperty } from '../core/operation-failure.js';
 import type { SessionService } from '../sessions/service.js';
+import type { TranscodeStopOwnership } from '../playback/transcode-jobs.js';
 import type { RouteContext, RouteRegistrar } from './route-contracts.js';
 
 type SessionControlService = Pick<SessionService, 'logActivity' | 'sendPlaystate' | 'sendPlay' | 'sendCommand' | 'reportViewing'
   | 'playbackStart' | 'playbackProgress' | 'playbackStopped'>;
 interface SessionControlRouteServices {
   sessions: SessionControlService;
-  hls?: { ping(playSessionId: string, isPaused: boolean | null): unknown; stop(deviceId: string | null, playSessionId: string): unknown };
+  hls?: { ping(playSessionId: string, isPaused: boolean | null, owner: TranscodeStopOwnership): unknown;
+    stop(deviceId: string | null, playSessionId: string, owner: TranscodeStopOwnership): unknown };
 }
 type QueryContext = Pick<RouteContext, 'query'>;
+
+// Session reports describe the current viewer. Explicit administrative
+// control is handled separately by the ActiveEncodings routes.
+export function playbackJobOwner({ auth }: Pick<RouteContext, 'auth'>): TranscodeStopOwnership {
+  return { userId: auth.UserId ?? null, isAdmin: Boolean(auth.IsApiKey) };
+}
 
 export function registerSessionControlRoutes(add: RouteRegistrar, { sessions, hls }: SessionControlRouteServices) {
   const query = (context: QueryContext, name: string) => queryValue(context.query, name);
@@ -115,12 +123,17 @@ export function registerSessionControlRoutes(add: RouteRegistrar, { sessions, hl
     await sessions.reportViewing(query(context, 'sessionId') ?? controller.Id, itemId, { controllingSessionId: controller.Id });
     return noContent();
   });
-  add('POST', '/Sessions/Playing/Ping', context => { hls?.ping(required(context, 'playSessionId'), null); return noContent(); });
+  add('POST', '/Sessions/Playing/Ping', context => {
+    hls?.ping(required(context, 'playSessionId'), null, playbackJobOwner(context));
+    return noContent();
+  });
 
   for (const [method, suffix, action, phase] of [['POST', '', 'playbackStart', 'start'], ['POST', '/Progress', 'playbackProgress', 'progress'], ['DELETE', '', 'playbackStopped', 'stop']] as const) {
     add(method, [`/PlayingItems/{itemId}${suffix}`, `/Users/{userId}/PlayingItems/{itemId}${suffix}`], async context => {
       const { info } = bindLegacyPlaybackRequest(context, phase);
-      if (action === 'playbackStopped' && info.PlaySessionId?.trim()) await hls?.stop(context.auth.DeviceId, info.PlaySessionId);
+      if (action === 'playbackStopped' && info.PlaySessionId?.trim()) {
+        await hls?.stop(context.auth.DeviceId, info.PlaySessionId, playbackJobOwner(context));
+      }
       await sessions[action]((await current(context)).Id, info);
       return noContent();
     });

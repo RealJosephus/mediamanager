@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { HlsService, hlsPlan, hlsArguments, masterPlaylist } from '../../src/playback/hls.js';
+import { TranscodeJobs, transcodingInfo } from '../../src/playback/transcode-jobs.js';
 import { negotiateSource } from '../../src/playback/profile.js';
 import { createTestPlaybackService } from '../helpers/playback-service.ts';
 import { defaultConfiguration } from '../../src/core/configuration-xml.js';
@@ -21,6 +22,35 @@ import reference from './fixtures/hls-reference.json' with { type: 'json' };
 import oracle from './fixtures/hls-oracle.json' with { type: 'json' };
 
 async function eventually<Result>(condition: () => Result) { for (let index = 0; index < 300; index++) { if (await condition()) return; await delay(10); } assert.fail('The asynchronous operation did not finish.'); }
+
+test('playback activity, diagnostics, keepalive and stop stay with the viewer on a shared device', async () => {
+  const jobs = new TranscodeJobs(), calls: string[] = [];
+  const start = (owner: string, label: string) => {
+    const job = { active: true, options: { DeviceId: 'TV', PlaySessionId: 'Show', PlaybackUserId: owner } };
+    jobs.register(job, {
+      describe: () => transcodingInfo({ container: label }, {}),
+      ping: paused => calls.push(label + ' ' + paused),
+      stop: () => { calls.push(label + ' stopped'); jobs.unregister(job); },
+    });
+    jobs.activate(job);
+  };
+  start('11000000-0000-0000-0000-0000000000ab', 'first');
+  start('22000000-0000-0000-0000-0000000000ab', 'second');
+  const first = { userId: '110000000000000000000000000000AB' }, second = { userId: '220000000000000000000000000000AB' };
+  assert.equal(jobs.getTranscodingInfo('tv', first)?.Container, 'first');
+  assert.equal(jobs.getTranscodingInfo('tv', second)?.Container, 'second');
+  assert.equal(jobs.getTranscodingInfo('tv', { userId: 'missing' }), undefined);
+  jobs.ping('SHOW', true, first);
+  jobs.ping('show', false, second);
+  jobs.ping('show', true, { userId: null });
+  assert.deepEqual(calls, ['first true', 'second false']);
+  await jobs.stop('other-device', 'show', first);
+  assert.equal(jobs.hasJob('show', first), false);
+  assert.equal(jobs.hasJob('show', second), true);
+  await assert.rejects(jobs.stop('tv', undefined, first), { status: 403 });
+  await jobs.stop('tv', undefined, { ...first, isAdmin: true });
+  assert.deepEqual(calls, ['first true', 'second false', 'first stopped', 'second stopped']);
+});
 
 test('only copied ADTS audio needs conversion for fragmented MP4 HLS', () => {
   const command = (container: string, segment = 'mp4', copy = true) => {
@@ -91,7 +121,7 @@ test('real HLS network input sharing, version isolation, concurrency, cancellati
   const server = http.createServer(async (request, response) => {
     const params = new URL(request.url!, 'http://localhost').searchParams, controller = new AbortController(), abort = () => { if (!response.writableFinished) controller.abort(); };
     request.once('aborted', abort); response.once('close', abort);
-    try { await hls.segment(reference.source, '/source.mkv', { SegmentContainer: 'ts', SegmentLength: Number(params.get('length') ?? 6), DeviceId: params.get('device') ?? 'device', PlaySessionId: params.get('session') ?? 'session', CurrentRuntimeTicks: BigInt(params.get('runtime') ?? 0) }, 0, request, response, { signal: controller.signal }); }
+    try { await hls.segment(reference.source, '/source.mkv', { SegmentContainer: 'ts', SegmentLength: Number(params.get('length') ?? 6), DeviceId: params.get('device') ?? 'device', PlaySessionId: params.get('session') ?? 'session', PlaybackUserId: params.get('viewer'), CurrentRuntimeTicks: BigInt(params.get('runtime') ?? 0) }, 0, request, response, { signal: controller.signal }); }
     catch (error) { if (!response.headersSent && !controller.signal.aborted) { response.statusCode = failureProperty(error, 'code') === 'busy' ? 429 : 503; response.end(); } else response.destroy(); }
     finally { request.removeListener('aborted', abort); response.removeListener('close', abort); }
   });
@@ -132,6 +162,9 @@ test('real HLS network input sharing, version isolation, concurrency, cancellati
     let before = gets(); const waiting = fetch(origin + '/?session=busy').then(async response => { await response.arrayBuffer(); return response.status; });
     await eventually(() => gets() > before);
     assert.equal((await fetch(origin + '/?session=another')).status, 429);
+    assert.equal((await fetch(origin + '/?session=busy&viewer=other')).status, 429,
+      'A second viewer cannot replace the original encoder while the first segment is pending.');
+    await assert.rejects(hls.stop('device', 'busy', { userId: 'other' }), { status: 403 });
     await hls.stop('wrong-device', 'busy'); assert.equal(await waiting, 503); assert.equal(hls.hasJob('busy'), false);
     before = gets(); const pinged = fetch(origin + '/?session=pinged').then(async response => { await response.arrayBuffer(); return response.status; });
     await eventually(() => gets() > before); hls.ping('pinged', false);

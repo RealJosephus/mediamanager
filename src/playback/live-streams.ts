@@ -15,6 +15,10 @@ import type { LiveStreamProbe } from './live-stream-probe.js';
 const providerId = md5Guid('Jellyfin.LiveTv.LiveTvMediaSourceProvider');
 const serviceId = md5Guid('Jellyfin.LiveTv.DefaultLiveTvService');
 const key = ordinalIgnoreCaseKey;
+function viewerKey(value?: string | null) {
+  const id = idKey(value);
+  return !id || id === '00000000000000000000000000000000' ? null : id;
+}
 const defaultIdleLeaseTimeoutMs = 120_000;
 
 interface LiveOpenRequest { OpenToken?: string | null; PlaySessionId?: string | null }
@@ -140,7 +144,7 @@ export class LiveStreamsService {
   #publicOwner(entry: LiveEntry, access?: LiveAccess) {
     const owners = entry.owners.filter(owner => !owner.privateOwner);
     if (!owners.length || !access) return owners.at(-1);
-    const viewer = access.userId ? idKey(access.userId) : null;
+    const viewer = viewerKey(access.userId);
     if (access.session) {
       const { deviceId, playSessionId } = access.session;
       // Playback notifications and delayed encoder teardown only own the
@@ -309,7 +313,7 @@ export class LiveStreamsService {
           }
           if (lease.stream) { source.Protocol = 'Http'; source.Path = this.getLocalApiUrl().replace(/\/$/u, '') + '/LiveTv/LiveStreamFiles/' + current.uniqueId + '/stream.ts'; }
           current.source = source;
-          const opened = { lease, lifetime, privateOwner, ownerUserId: ownerUserId ? idKey(ownerUserId) : null,
+          const opened = { lease, lifetime, privateOwner, ownerUserId: viewerKey(ownerUserId),
             ownerDeviceId, playSessionId: request.PlaySessionId };
           current.owners.push(opened);
           const directory = lease.stream && this.getRetainedDirectory?.();

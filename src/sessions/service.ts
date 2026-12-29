@@ -486,7 +486,8 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
   }
   #dto(session: SessionRecord, { admin = true } = {}): SessionInfo {
     const { Controllers, FullNowPlayingItem, Tokens, PlaybackGeneration, LastReportedPositionTicks, MeasuredRunTimeTicks, ...dto } = session;
-    dto.TranscodingInfo = this.playbackJobs?.getTranscodingInfo(session.DeviceId) ?? dto.TranscodingInfo;
+    dto.TranscodingInfo = this.playbackJobs?.getTranscodingInfo(session.DeviceId, { userId: session.UserId === emptyGuid ? null : session.UserId })
+      ?? dto.TranscodingInfo;
     const control = supportsRemoteControl(session);
     const projected = cloneNativeValue({ ...dto, PlayableMediaTypes: session.Capabilities.PlayableMediaTypes,
       SupportedCommands: session.Capabilities.SupportedCommands, IsActive: Controllers.length === 0 || Controllers.some(controller => controller.isActive()),
@@ -749,7 +750,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
         throw failure(403, 'The live playback session is already in use.');
       }
     }
-    if ((info.PlayMethod === 'Transcode' || info.PlayMethod === 0) && !this.playbackJobs?.hasJob(info.PlaySessionId)) info.PlayMethod = 'DirectPlay';
+    if ((info.PlayMethod === 'Transcode' || info.PlayMethod === 0) && !this.playbackJobs?.hasJob(info.PlaySessionId, owner)) info.PlayMethod = 'DirectPlay';
     if (phase === 'stop') {
       session.PlaybackGeneration++;
       this.#stopTimer(sessionId);
@@ -849,7 +850,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     if (phase === 'stop') event.PlayedToCompletion = completed;
     if (phase !== 'progress') await this.activities?.playbackEvent(phase, event);
     this.emit(playbackEventNames[phase], event);
-    if (phase !== 'stop' && trimmedPlaySessionId(info.PlaySessionId)) this.playbackJobs?.ping(info.PlaySessionId, info.IsPaused ?? false);
+    if (phase !== 'stop' && trimmedPlaySessionId(info.PlaySessionId)) this.playbackJobs?.ping(info.PlaySessionId, info.IsPaused ?? false, owner);
     if (phase !== 'stop' && !automated) this.#startTimer(session, info);
   }
   #updateLiveStreamSession(id: unknown, sessionId: string, playSessionId: unknown) {
