@@ -12,6 +12,7 @@ gh workflow run ci.yml --ref main -f platform=all -f native_reference=true -f na
 
 | Client scenario | Evidence to check |
 | --- | --- |
+| Movie suggestions and similar titles | [Jellyfin Web](jellyfin-recommendations.test.ts) and [Emby Web](emby-auth-info.test.ts) open recommendations for watched and favorite films, directors and actors. The Jellyfin dashboard also enables and reorders a separately installed provider. Its IMDb reference resolves to the scanned film, disappears on deactivation and returns after reactivation. |
 | External subtitle providers | [Emby Web](emby-subtitles.test.ts) filters and previews a provider result, writes the selected SDH file and deletes its reported stream index. [Jellyfin Web](jellyfin-metadata.test.ts) also uploads a file and reopens the editor after disabling a provider. |
 | Ordered languages and accessible captions | [Emby Web](emby-track-preferences.test.ts) saves skip-back captions and the hearing-impaired mode. Reopen the form and compare the selected Portuguese dialogue and SDH tracks with the detail response. [Jellyfin Web](jellyfin-track-preferences.test.ts) exercises the five native subtitle modes and the default audio override. |
 | Playback restrictions | Jellyfin Web can browse and favorite a movie while playback is disabled. The original viewer sees a dashboard grant on the next authenticated read. A second device decodes the film and reports the same item on start and stop. |

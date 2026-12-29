@@ -148,7 +148,7 @@ export async function serveWebClient(root: string) {
     }) };
 }
 
-export type WebLibrary = boolean | 'photos' | 'collections' | 'recommendations' | 'series' | 'concert' | 'album' | 'lyrics' | 'books' | 'spoken'
+export type WebLibrary = boolean | 'photos' | 'collections' | 'recommendations' | 'similarity' | 'series' | 'concert' | 'album' | 'lyrics' | 'books' | 'spoken'
   | 'captions' | 'search' | 'track-preferences' | 'accessible-tracks' | 'styled-captions' | 'extras' | 'stack' | 'stack-editions';
 
 /** Import the current native database, then use the production entry and public APIs. */
@@ -361,7 +361,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
         files[name] = { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
       }
       media = { name: 'Web feature', libraryName: 'Web Movies', files, preparation: mediaPreparation, ...font && { font } };
-      if (populated === 'collections' || populated === 'recommendations') {
+      if (populated === 'collections' || populated === 'recommendations' || populated === 'similarity') {
         const additional = [{ name: 'Second showing', year: 2024 }];
         if (populated === 'recommendations') additional.push({ name: 'Harbour lights', year: 2025 });
         for (const { name, year } of additional) {
@@ -369,7 +369,8 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
           await mkdir(folder);
           await copyFile(filename, path.join(folder, base + '.mp4'));
           await copyFile(path.join(movieDirectory, 'poster.png'), path.join(folder, 'poster.png'));
-          await writeFile(path.join(folder, 'movie.nfo'), `<movie><title>${name}</title><year>${year}</year><runtime>2</runtime>${credits}</movie>`);
+          const identity = populated === 'similarity' ? '<uniqueid type="imdb">tt0102024</uniqueid>' : '';
+          await writeFile(path.join(folder, 'movie.nfo'), `<movie><title>${name}</title><year>${year}</year><runtime>2</runtime>${credits}${identity}</movie>`);
         }
       }
     }
@@ -477,8 +478,8 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
         : '/Items?IncludeItemTypes=Movie&Recursive=true&Fields=MediaSources,Overview,Path');
       assert.equal(discovered.status, 200);
       const items = (await discovered.json()).Items;
-      assert.equal(items.length, populated === 'spoken' || populated === 'recommendations' ? 3 : populated === 'collections' || concert ? 2 : 1);
-      media.item = populated === 'collections' || populated === 'recommendations' ? items.find((item: { Name: string }) => item.Name === media!.name)
+      assert.equal(items.length, populated === 'spoken' || populated === 'recommendations' ? 3 : populated === 'collections' || populated === 'similarity' || concert ? 2 : 1);
+      media.item = populated === 'collections' || populated === 'recommendations' || populated === 'similarity' ? items.find((item: { Name: string }) => item.Name === media!.name)
         : concert ? items.find((item: { Path: string }) => item.Path === media!.filename) : items[0];
       if (populated === 'spoken') {
         const tracks: NonNullable<WebMedia['item']>[] = items;
