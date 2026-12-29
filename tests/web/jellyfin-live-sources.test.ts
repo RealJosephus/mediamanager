@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -31,7 +32,9 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     assert.ok(movie?.Path);
     const directory = path.dirname(path.dirname(movie.Path));
     const bytes = await runMediaTool('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error', '-i', movie.Path,
-      '-t', '18', '-map', '0:v:0', '-map', '0:a:0', '-c', 'copy', '-f', 'mpegts', 'pipe:1'], [], t.signal);
+      '-t', '18', '-map', '0:v:0', '-map', '0:a:0', '-vf', 'scale=320:-2,fps=20',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '1', '-g', '20', '-sc_threshold', '0',
+      '-c:a', 'aac', '-f', 'mpegts', 'pipe:1'], [], t.signal);
     assert.ok(bytes.length > 20000 && bytes.length % 188 === 0 && bytes[0] === 0x47);
     const name = 'Recording channel';
     const split = Math.floor(bytes.length * 0.7 / 188) * 188;
@@ -103,10 +106,23 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     assert.equal(live.RunTimeTicks, undefined);
     assert.ok(live.MediaStreams.some((stream: { Type: string }) => stream.Type === 'Video'));
     assert.ok(live.MediaStreams.some((stream: { Type: string }) => stream.Type === 'Audio'));
-    const query = new URLSearchParams({ MediaSourceId: live.Id, VideoCodec: 'h264', AudioCodec: 'aac', SegmentContainer: 'ts' });
+    const session = new URLSearchParams({ DeviceId: 'web-recording-viewer', PlaySessionId: randomUUID().replaceAll('-', '') });
+    const query = new URLSearchParams({ MediaSourceId: live.Id, VideoCodec: 'h264', AudioCodec: 'aac', SegmentContainer: 'ts',
+      ...Object.fromEntries(session) });
     const master = await userRequest('/Videos/' + entry.Id + '/master.m3u8?' + query);
     assert.equal(master.status, 200);
-    assert.match(await master.text(), /^live\.m3u8\?/mu);
+    const firstUri = async (result: Response) => {
+      const text = await result.text();
+      assert.equal(result.status, 200);
+      assert.match(text, /^#EXTM3U/mu);
+      if (result === master) assert.match(text, /^live\.m3u8\?/mu);
+      else assert.match(text, /^#EXT-X-PLAYLIST-TYPE:EVENT/mu);
+      const uri = text.split(/\r?\n/u).find(line => line && !line.startsWith('#'));
+      assert.ok(uri);
+      return new URL(uri, result.url);
+    };
+    const variant = await firstUri(master);
+    assert.equal(variant.searchParams.get('MediaSourceId'), live.Id);
     const watching = await userRequest('/Videos/' + entry.Id + '/stream.ts?Static=true&MediaSourceId=' + live.Id);
     assert.equal(watching.status, 200);
     assert.equal(watching.headers.get('content-type'), 'video/mp2t');
@@ -124,6 +140,23 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     await readThrough(split);
     resume.resolve();
     await readThrough(bytes.length);
+    assert.equal(connections, 1);
+
+    phase = 'decode a live HLS segment and release only the playback session';
+    const segmentUrl = await firstUri(await userRequest(variant.href));
+    const segment = await userRequest(segmentUrl.href);
+    assert.equal(segment.status, 200);
+    const payload = Buffer.from(await segment.arrayBuffer());
+    assert.ok(payload.length > 1880 && payload.length % 188 === 0 && payload[0] === 0x47);
+    const sample = path.join(path.dirname(directory), 'recording-segment.ts');
+    await writeFile(sample, payload);
+    const probe = await runMediaTool('ffprobe', ['-v', 'error', '-count_frames',
+      '-show_entries', 'stream=codec_name,nb_read_frames', '-of', 'json', sample], [], t.signal);
+    const { streams } = JSON.parse(probe.toString('utf8'));
+    for (const codec of ['h264', 'aac']) assert.ok(streams.some((stream: { codec_name: string; nb_read_frames: string }) =>
+      stream.codec_name === codec && Number(stream.nb_read_frames) > 0));
+    assert.equal((await userRequest('/Videos/ActiveEncodings?' + session, { method: 'DELETE' })).status, 204);
+    assert.equal((await read(timerPath)).Status, 'InProgress');
     assert.equal(connections, 1);
 
     phase = 'stop only the linked timer in the unmodified Web detail';
@@ -157,7 +190,7 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     const copy = await userRequest('/Items/' + entry.Id + '/Download');
     assert.equal(copy.status, 200);
     assert.deepEqual(Buffer.from(await copy.arrayBuffer()), bytes);
-    check({ recording: entry.Id, channel: channel.Id, timer: linked.Id, capturedBytes: bytes.length, deletes });
+    check({ recording: entry.Id, channel: channel.Id, timer: linked.Id, capturedBytes: bytes.length, segmentBytes: payload.length, deletes });
     phase = 'complete';
   }));
 
