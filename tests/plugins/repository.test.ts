@@ -226,6 +226,7 @@ test('the effective repository list governs package identity, tied releases and 
   const packages = async () => (await (await request('GET', '/Packages')).json())[0];
   const catalog = await packages();
   assert.equal(catalog.owner, 'Other author');
+  assert.equal(catalog.imageUrl, 'data:image/png;base64,' + icon.toString('base64'));
   assert.deepEqual(catalog.versions.map((release: { repositoryName: string }) => release.repositoryName), ['Local', 'Included']);
   const grant = repositoryIdentity(builtinUrl);
   assert.equal(updateAddress(rows, grant), builtinUrl);
@@ -683,7 +684,7 @@ test('an explicitly declared remote Node archive is verified, cancellable, and i
   const repository = { Name: 'Remote', Url: 'https://plugins.example/catalog.json', Enabled: true };
   const release = { version: '1.2.3', sourceUrl: './example.zip', checksum: createHash('sha256').update(bytes).digest('hex') };
   const future = { ...release, version: '1.3.0', targetAbi: '13.0.0.1' };
-  const pkg = { name: 'Example', mediamanager: { id: 'example' }, versions: [release, future] };
+  const pkg = { name: 'Example', mediamanager: { id: 'example' }, imageUrl: 'images/example.png', versions: [release, future] };
   let hold = false, lookup: { entered: PromiseWithResolvers<void>; proceed: PromiseWithResolvers<void> } | undefined;
   const started = Promise.withResolvers<void>();
   (host as WritableTestDouble<typeof host>).catalog = new PluginCatalog(host, { request: async (url, options) => {
@@ -702,6 +703,17 @@ test('an explicitly declared remote Node archive is verified, cancellable, and i
   const available = await host.catalog.list([repository]);
   assert.equal(available.length, 1); const guid = available[0].guid;
   assert.deepEqual(available[0].versions.map(version => version.version), ['1.2.3']);
+  assert.equal(available[0].imageUrl, 'https://plugins.example/images/example.png');
+  for (const address of ['https://elsewhere.example/icon.png', 'http://plugins.example/icon.png', 'icon.png?token=private',
+    'https://me:password@plugins.example/icon.png', '//other.example/icon.png', 'data:image/png;base64,AAAA',
+    'file:///local.png', 'image#fragment', 'https://[']) {
+    pkg.imageUrl = address;
+    const [item] = await host.catalog.list([repository]);
+    assert.equal(item.imageUrl, null);
+    assert.equal(item.versions[0].version, release.version);
+  }
+  pkg.imageUrl = 'https://plugins.example/catalog/icon.png';
+  assert.equal((await host.catalog.list([repository]))[0].imageUrl, pkg.imageUrl);
   const events: PackageEvent[] = [];
   const mutate = host.catalog.subscribe(event => { event.data.Name = 'Changed by an observer'; });
   const stop = host.catalog.subscribe(event => events.push(event));

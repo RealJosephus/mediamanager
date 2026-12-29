@@ -36,9 +36,12 @@ Use three numeric version components, as in `1.2.3`. Each must fit a signed 32-b
 - **Local repositories** use an absolute file URL on the server, such as `file:///D:/plugins/` or `file:///srv/plugins/`. Place each plugin package in its own subdirectory. Publish repositories on other hosts over HTTP or HTTPS.
 - **HTTP and HTTPS repositories** serve a public JSON array and ZIP archives from the same origin. Set `checksum` to the ZIP file's 64-character hexadecimal SHA-256 digest. In PowerShell, use `(Get-FileHash ./example.zip -Algorithm SHA256).Hash`.
 
+The catalog can show an icon before installation. A local repository can embed its package icon up to 256 KiB within a 4 MiB budget for encoded images per catalog listing. Remote repositories can specify a public, same-origin `imageUrl` relative to the manifest or as an absolute URL. Omit credentials, query strings and fragments. The browser requests that URL directly. Installation notifications omit catalog images. After installation clients can request the package icon from the server.
+
 ```json
 [{
   "name": "Example",
+  "imageUrl": "./images/example.png",
   "mediamanager": { "id": "example" },
   "versions": [{ "version": "1.2.3", "sourceUrl": "./example.zip", "checksum": "<archive-sha256>" }]
 }]

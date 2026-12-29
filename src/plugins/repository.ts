@@ -9,7 +9,7 @@ import { md5Guid } from '../core/identity.js';
 import { failureProperty } from '../core/operation-failure.js';
 import { safeOutboundFetch } from '../metadata/outbound-fetch.js';
 import { readArchiveBytes, readZipDirectory, zipEntryDataRange } from '../storage/zip-directory.js';
-import { inspectPackage, inspectPackageFiles, physicalDirectory, validPluginId, nativePluginVersion } from './package.js';
+import { imageType, inspectPackage, inspectPackageFiles, physicalDirectory, validPluginId, nativePluginVersion } from './package.js';
 import type { InspectedPluginPackage, StoredPluginManifest } from './package.js';
 
 type CatalogRequest = typeof safeOutboundFetch;
@@ -83,7 +83,7 @@ export interface CatalogPackage {
   overview: string;
   owner: string;
   category: string;
-  imageUrl: null;
+  imageUrl: string | null;
   versions: CatalogRelease[];
 }
 
@@ -194,9 +194,35 @@ async function download(request: CatalogRequest, url: string, maxBytes: number, 
   return Buffer.concat(chunks, bytes);
 }
 
-function packageInfo(id: string, name: string, fields: Readonly<Record<string, unknown>>): CatalogPackage {
+function publicImage(value: unknown, repository: URL) {
+  if (typeof value !== 'string' || !value.trim() || value.length > 4096 || /[?#\r\n\t]/u.test(value)) return null;
+  try {
+    const url = new URL(value, repository);
+    if (url.protocol === repository.protocol && url.origin === repository.origin && !url.username && !url.password
+      && !url.search && !url.hash && url.href.length <= 4096) return url.href;
+  } catch { /* An optional image cannot invalidate a release. */ }
+  return null;
+}
+
+// Use only the bytes read during inspection. Never publish a server file
+// path or open another file named by a catalog after inspection.
+function localImages() {
+  let remaining = 4 * 1024 * 1024;
+  return (inspected: InspectedPluginPackage) => {
+    if (!inspected.hasImage || !remaining) return null;
+    const image = inspected.manifest.mediamanager.imagePath;
+    const type = imageType(image), bytes = inspected.files.find(file => file.name === image)?.bytes;
+    if (!type || !bytes?.length || bytes.length > 256 * 1024) return null;
+    const url = 'data:' + type + ';base64,' + bytes.toString('base64');
+    if (url.length > remaining) return null;
+    remaining -= url.length;
+    return url;
+  };
+}
+
+function packageInfo(id: string, name: string, fields: Readonly<Record<string, unknown>>, imageUrl: string | null = null): CatalogPackage {
   return { name, guid: pluginGuid(id), description: text(fields.description), overview: text(fields.overview),
-    owner: text(fields.owner), category: text(fields.category), imageUrl: null, versions: [] };
+    owner: text(fields.owner), category: text(fields.category), imageUrl, versions: [] };
 }
 function releaseInfo(version: string, repository: RepositoryLocation, sourceUrl: string, checksum: string,
   { changelog, timestamp, targetAbi }: Readonly<Record<string, unknown>> = {}): CatalogRelease {
@@ -209,7 +235,7 @@ function releaseInfo(version: string, repository: RepositoryLocation, sourceUrl:
 function installationInfo(info: CatalogPackage, release: CatalogRelease): InstallationInfo {
   const { version, VersionNumber, changelog, targetAbi, checksum, timestamp, repositoryName } = release;
   return { Guid: info.guid, Name: info.name, Version: version, Changelog: changelog, Checksum: checksum,
-    PackageInfo: { ...info, versions: [{ version, VersionNumber, changelog, targetAbi, checksum, timestamp, repositoryName }] } };
+    PackageInfo: { ...info, imageUrl: null, versions: [{ version, VersionNumber, changelog, targetAbi, checksum, timestamp, repositoryName }] } };
 }
 
 export function directoryInstallation(manifest: InspectedPluginPackage['manifest'], digest: string) {
@@ -222,7 +248,8 @@ export function localRepositoryPath(url: URL): string {
   return fileURLToPath(url);
 }
 
-async function localPackages(directory: string, repository: RepositoryLocation, signal: AbortSignal): Promise<CatalogEntry[]> {
+async function localPackages(directory: string, repository: RepositoryLocation, signal: AbortSignal,
+  image?: ReturnType<typeof localImages>): Promise<CatalogEntry[]> {
   const root = await physicalDirectory(directory), results: CatalogEntry[] = [];
   for (const entry of (await readdir(root, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
     signal.throwIfAborted();
@@ -235,7 +262,7 @@ async function localPackages(directory: string, repository: RepositoryLocation, 
     const version = nativePluginVersion(manifest.version);
     if (version === null || version !== manifest.version) continue;
     const info = pluginManifest(manifest, 'Active', inspected.hasImage);
-    results.push({ id: declaration.id, info: packageInfo(declaration.id, declaration.name, info), localSource: source,
+    results.push({ id: declaration.id, info: packageInfo(declaration.id, declaration.name, info, image?.(inspected)), localSource: source,
       version: releaseInfo(version, repository, pathToFileURL(source).href, digest, declaration) });
   }
   return results;
@@ -255,6 +282,7 @@ async function remotePackages(request: CatalogRequest, repository: RepositoryLoc
     if (!validPluginId(id) || !pkg.name || typeof pkg.name !== 'string' || !Array.isArray(pkg.versions)) continue;
     if (pkg.guid && (typeof pkg.guid !== 'string' || pkg.guid.replaceAll('-', '').toLowerCase() !== pluginGuid(id).replaceAll('-', ''))) continue;
     const releases: readonly unknown[] = pkg.versions;
+    const imageUrl = publicImage(pkg.imageUrl, url);
     for (const raw of releases) {
       const release: Readonly<Record<string, unknown>> = Object(raw);
       if (typeof release.version !== 'string' || nativePluginVersion(release.version) !== release.version
@@ -263,7 +291,7 @@ async function remotePackages(request: CatalogRequest, repository: RepositoryLoc
       let source;
       try { source = new URL(release.sourceUrl, url); } catch { continue; }
       if (source.protocol !== url.protocol || source.origin !== url.origin || source.username || source.password) continue;
-      results.push({ id, info: packageInfo(id, pkg.name, pkg), origin: url.origin,
+      results.push({ id, info: packageInfo(id, pkg.name, pkg, imageUrl), origin: url.origin,
         version: releaseInfo(release.version, repository, source.href, release.checksum.toLowerCase(), release) });
     }
   }
@@ -333,7 +361,8 @@ export class PluginCatalog {
     if (!this.host.preinstalled || rows.some(row => row?.Url === builtinUrl)) return rows;
     return [{ ...bundledRepository }, ...rows];
   }
-  async #entries(repositories: PluginRepositories, signal: AbortSignal, serverVersion: string, source?: string) {
+  async #entries(repositories: PluginRepositories, signal: AbortSignal, serverVersion: string, source?: string,
+    image?: ReturnType<typeof localImages>) {
     signal = AbortSignal.any([signal, this.#lifetime.signal]);
     signal.throwIfAborted();
     const results: CatalogEntry[] = [];
@@ -345,14 +374,14 @@ export class PluginCatalog {
       if (source && repositoryIdentity(repository.Url) !== source) continue;
       if (repository.Url === builtinUrl) {
         if (bundled) {
-          for (const item of await localPackages(bundled, { ...repository, Url: builtinUrl }, signal)) results.push(item);
+          for (const item of await localPackages(bundled, { ...repository, Url: builtinUrl }, signal, image)) results.push(item);
         }
         continue;
       }
       try {
         const url = new URL(repository.Url);
         const location = { ...repository, Url: repository.Url };
-        const found = url.protocol === 'file:' ? await localPackages(localRepositoryPath(url), location, signal)
+        const found = url.protocol === 'file:' ? await localPackages(localRepositoryPath(url), location, signal, image)
           : await remotePackages(this.request, location, AbortSignal.any([signal, AbortSignal.timeout(15000)]));
         for (const item of found) results.push(item);
       } catch (error) {
@@ -366,7 +395,7 @@ export class PluginCatalog {
   async list(repositories: PluginRepositories, signal: AbortSignal = new AbortController().signal, serverVersion = '13.0.0', source?: string,
     includeNodeDetails = false) {
     const packages = new Map<string, CatalogPackage>();
-    for (const { id, info, version } of await this.#entries(repositories, signal, serverVersion, source)) {
+    for (const { id, info, version } of await this.#entries(repositories, signal, serverVersion, source, localImages())) {
       const pkg = packages.get(id) ?? (includeNodeDetails
         ? { ...info, NodePackage: { id, retained: this.host.retainsSettings(id) } } : info);
       packages.set(id, pkg);

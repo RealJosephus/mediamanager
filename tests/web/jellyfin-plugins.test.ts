@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -47,11 +47,13 @@ test('Jellyfin Web manages a repository and installs, configures, upgrades, disa
   t.after(() => rm(repository, { recursive: true, force: true }));
   const source = path.join(repository, 'reading-list');
   await mkdir(source);
+  const icon = await readFile(new URL('../images/fixtures/processor/single.png', import.meta.url));
+  await writeFile(path.join(source, 'icon.png'), icon);
   const name = 'ReadingList', version = '1.2.3', repositoryUrl = pathToFileURL(repository).href;
   async function publish(release: string, label: string) {
     await writeFile(path.join(source, 'package.json'), JSON.stringify({
       name: '@example/reading-list', version: release, type: 'module', description: 'Organize reading lists',
-      mediamanager: { id: 'reading-list', name, entry: 'index.js' },
+      mediamanager: { id: 'reading-list', name, entry: 'index.js', imagePath: 'icon.png' },
     }));
     await writeFile(path.join(source, 'index.js'), entry.replace('List title<input', label + '<input'));
   }
@@ -121,13 +123,14 @@ test('Jellyfin Web manages a repository and installs, configures, upgrades, disa
   assert.deepEqual(await readRepositories(), [archived, feed]);
   const catalog = await fixture.administratorRequest('/Packages');
   assert.equal(catalog.status, 200);
-  const packages: Array<{ name: string; guid: string; versions: Array<{ version: string; repositoryUrl: string }> }> =
+  const packages: Array<{ name: string; guid: string; imageUrl?: string; versions: Array<{ version: string; repositoryUrl: string }> }> =
     await catalog.json();
   const matches = packages.filter(pkg => pkg.name === name
     && pkg.versions.some(release => release.version === version && release.repositoryUrl === repositoryUrl));
   assert.equal(matches.length, 1);
   const pluginId = matches[0].guid;
   assert.ok(pluginId);
+  assert.equal(matches[0].imageUrl, 'data:image/png;base64,' + icon.toString('base64'));
   const settings = '/Plugins/' + pluginId + '/Configuration';
   const dashboard = client.origin + '/index.html#/dashboard/plugins/' + pluginId + '?name=' + name;
   await page.goto(client.origin + '/index.html#/dashboard/plugins');
@@ -137,6 +140,12 @@ test('Jellyfin Web manages a repository and installs, configures, upgrades, disa
   await plugins.locator('a[href*="' + pluginId + '"]').click();
   const details = page.locator('#addPluginPage');
   await details.getByRole('heading', { name, exact: true }).waitFor();
+  const decoded = (selector: string) => details.locator(selector).evaluate(async node => {
+    if (!(node instanceof HTMLImageElement)) return false;
+    await node.decode();
+    return node.naturalWidth > 0 && node.naturalHeight > 0;
+  });
+  assert.ok(await decoded('img[src^="data:image/png;base64,"]'));
   const install = details.getByRole('button', { name: 'Install', exact: true });
   assert.equal(await page.evaluate(() => Notification.permission), 'granted');
   await install.first().click();
@@ -152,6 +161,8 @@ test('Jellyfin Web manages a repository and installs, configures, upgrades, disa
     ['PackageInstalling', pluginId, name, version], ['PackageInstallationCompleted', pluginId, name, version],
   ]);
   assert.equal(JSON.stringify(noticesAfterInstall).includes(repositoryUrl), false);
+  assert.equal(JSON.stringify(noticesAfterInstall).includes('data:image/'), false);
+  assert.ok(await decoded('img[src*="/Plugins/"][src*="/' + version + '/Image"]'));
   async function activity(type: string, title: string, revision?: string) {
     const result = await fixture.administratorRequest('/System/ActivityLog/Entries?type=' + type);
     assert.equal(result.status, 200);
