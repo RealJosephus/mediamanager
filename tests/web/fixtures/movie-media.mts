@@ -22,6 +22,27 @@ function sameTime(expected: RationalTime, actual: RationalTime, resolution: Rati
   assert.ok(magnitude * resolution.d <= resolution.n * difference.d, label);
 }
 
+export type EncoderMovie = 'video-transcode' | 'audio-transcode' | 'remux';
+
+/** Exercise independent video, audio and container decisions using the real device profile. */
+export async function prepareEncoderMovie(mode: EncoderMovie, filename: string, preparation: { mediaPreparation?: unknown }, signal?: AbortSignal) {
+  const commands: import('../../helpers/media-tool.ts').MediaToolRun[] = [];
+  const video = mode === 'video-transcode' ? 'mpeg2video' : 'h264';
+  const audio = mode === 'audio-transcode' ? 'pcm_s16le' : 'aac';
+  const evidence = preparation.mediaPreparation = { original: { video, audio }, commands,
+    encodingExecuted: true, productionRemuxExecuted: false };
+  await runMediaTool('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error', '-n',
+    '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=25', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
+    '-map', '0:v:0', '-map', '1:a:0', '-t', '90',
+    ...(video === 'h264' ? ['-c:v', 'libx264', '-preset', 'ultrafast', '-profile:v', 'baseline'] : ['-c:v', video]),
+    '-threads:v', '2', '-b:v', '600k', '-g', '25', '-bf', '0', '-c:a', audio, filename], commands, signal);
+  const probe = JSON.parse((await runMediaTool('ffprobe', ['-v', 'error', '-show_entries',
+    'stream=codec_name,codec_type,width,height:format=duration', '-of', 'json', filename], commands, signal)).toString());
+  assert.deepEqual(probe.streams.map((stream: { codec_name: string }) => stream.codec_name), [video, audio]);
+  assert.ok(Math.abs(Number(probe.format.duration) - 90) < 0.1);
+  return evidence;
+}
+
 /** Repeat existing compressed packets into a longer, independently identified MP4. */
 export async function prepareMovieMedia({ root, filename, preparation, signal, alternateAudio = false }: {
   root: string; filename: string; preparation: { mediaPreparation?: unknown }; signal?: AbortSignal; alternateAudio?: boolean;

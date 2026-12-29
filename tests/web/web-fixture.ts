@@ -25,7 +25,7 @@ import { currentNativeSqliteInputs } from '../../tools/validation/current-native
 import { refreshLibraryTaskId } from '../../src/tasks/index.js';
 import { decodeConfigurationXml } from '../../src/core/configuration-xml.js';
 import { readXml, xmlNode } from '../../src/core/xml.js';
-import { prepareMovieMedia } from './fixtures/movie-media.mts';
+import { prepareEncoderMovie, prepareMovieMedia, type EncoderMovie } from './fixtures/movie-media.mts';
 import { captionTypeface } from './fixtures/styled-captions.mts';
 import { runMediaTool, type MediaToolRun } from '../helpers/media-tool.ts';
 import { errorObservation } from '../helpers/error-observation.ts';
@@ -148,7 +148,7 @@ export async function serveWebClient(root: string) {
     }) };
 }
 
-export type WebLibrary = boolean | 'photos' | 'collections' | 'recommendations' | 'similarity' | 'series' | 'concert' | 'album' | 'lyrics' | 'books' | 'spoken'
+export type WebLibrary = boolean | EncoderMovie | 'photos' | 'collections' | 'recommendations' | 'similarity' | 'series' | 'concert' | 'album' | 'lyrics' | 'books' | 'spoken'
   | 'captions' | 'search' | 'track-preferences' | 'accessible-tracks' | 'styled-captions' | 'extras' | 'stack' | 'stack-editions';
 
 /** Import the current native database, then use the production entry and public APIs. */
@@ -292,10 +292,13 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
       const styled = populated === 'styled-captions';
       const original = path.join(styled || stack ? directory : movieDirectory, 'Web feature (2026).mp4');
       const stackName = populated === 'stack-editions' ? 'Web feature (2026) - Director' : 'Web feature (2026)';
-      const filename = styled ? path.join(movieDirectory, 'Web feature (2026).mkv')
+      const encoder = populated === 'video-transcode' || populated === 'audio-transcode' || populated === 'remux';
+      const filename = populated === 'remux' ? path.join(movieDirectory, 'Web feature (2026).flv')
+        : styled || populated === 'audio-transcode' ? path.join(movieDirectory, 'Web feature (2026).mkv')
         : stack ? path.join(movieDirectory, stackName + ' cd1.mp4') : original;
-      const mediaPreparation = await prepareMovieMedia({ root: directory, filename: original, preparation, signal,
-        alternateAudio: populated === 'track-preferences' || populated === 'accessible-tracks' });
+      const mediaPreparation = encoder ? await prepareEncoderMovie(populated, filename, preparation, signal)
+        : await prepareMovieMedia({ root: directory, filename: original, preparation, signal,
+          alternateAudio: populated === 'track-preferences' || populated === 'accessible-tracks' });
       let font: WebMedia['font'];
       if (styled) {
         const { family, regular: input } = captionTypeface();
