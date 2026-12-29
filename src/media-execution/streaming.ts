@@ -345,8 +345,11 @@ export function remuxPlan<Stream extends PlaybackStream, Source extends RemuxPla
   const adts = options.HlsManifest && container === 'mp4' && !externalAudio && audioOutput?.encoder === 'copy'
     && audioOutput.codec === 'aac' && (isHlsManifest(source.Container)
       || source.Container?.split(',').some(name => /^(?:ts|mpegts|aac|adts|m3u8)$/iu.test(name.trim())));
+  const preserveAudioPreroll = options.HlsManifest && videoOutput?.encoder === 'copy'
+    && audioOutput && audioOutput.encoder !== 'copy' && source.Container?.toLowerCase() !== 'wtv';
   return { container, ...output, inputVideo: video, inputVideoIndex: videoInputIndex, inputFormat, discInput, videoOutput, audioOutput, externalAudio, burnSubtitle,
     ...(adts && { convertAdts: true }),
+    ...(preserveAudioPreroll && { preserveAudioPreroll: true }),
     bitmapIndex, subtitleHardware, subtitleEncoder, externalSubtitle, live, liveHttpHls, analyzeDurationMs: source.AnalyzeDurationMs,
     readAtNativeFramerate: source.ReadAtNativeFramerate, ignoreDts: source.IgnoreDts, ignoreIndex: source.IgnoreIndex,
     genPts: source.GenPtsInput, discardCorrupt: source.DiscardCorruptFrames,
@@ -449,6 +452,9 @@ export function hlsArguments(url: string, plan: HlsPlan, directory: string, star
     const maximum = plan.runtime > 50000000n ? plan.runtime - 50000000n : 0n;
     const seekTicks = runtimeTicks + (plan.videoOutput?.encoder === 'copy' ? 5000000n : 0n);
     seek.push('-ss', mediaSeekTime(seekTicks > maximum ? maximum : seekTicks));
+    // Copied video starts at the preceding keyframe. Keep the corresponding
+    // audio instead of discarding it up to the half-second seek offset.
+    if (plan.preserveAudioPreroll) seek.push('-noaccurate_seek');
     args.push(...seek);
   }
   args.push(...inputPacing(plan, version), ...inputFlags(plan));

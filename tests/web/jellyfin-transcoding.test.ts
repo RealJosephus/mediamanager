@@ -94,9 +94,22 @@ for (const { mode, title, section, reason, description } of cases) {
     }
     await stats.locator('.playerStats-closeButton').click();
     await stats.waitFor({ state: 'hidden' });
+    if (mode === 'audio-transcode') {
+      // The Web player maps Digit8 to 80%. This lands outside its initial
+      // 30-second buffer in the 90-second H.264 + PCM movie.
+      const [segment] = await Promise.all([page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.origin === origin && response.request().method() === 'GET'
+          && /\/hls1\/main\/\d+\.(ts|mp4)$/iu.test(url.pathname) && Number(url.searchParams.get('runtimeTicks')) >= 600000000;
+      }), page.keyboard.press('Digit8')]);
+      assert.equal(segment.status(), 200);
+      await page.waitForFunction(() => Array.from(document.querySelectorAll('video')).some(video =>
+        !video.paused && !video.seeking && !video.error && video.videoWidth === 320 && video.currentTime >= 73));
+    }
     const [stopped] = await Promise.all([posted(/\/Sessions\/Playing\/Stopped$/iu), page.goBack()]);
     assert.equal(stopped.status(), 204);
     assert.equal(stopped.request().postDataJSON().PlaySessionId, PlaySessionId);
+    if (mode === 'audio-transcode') assert.ok(stopped.request().postDataJSON().PositionTicks >= 720000000);
     const idle = await userRequest('/Sessions?DeviceId=' + encodeURIComponent(current.DeviceId));
     assert.equal(idle.status, 200);
     const [after] = await idle.json();

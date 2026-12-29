@@ -111,6 +111,7 @@ const cachePlan = (plan: HlsDeliveryPlan) => ({
   streams: plan.streams.map(stream => [stream.type, stream.index]),
   audio: plan.audioOutput,
   convertAdts: plan.convertAdts,
+  preserveAudioPreroll: plan.preserveAudioPreroll,
   externalAudio: plan.externalAudio,
   videoOutput: plan.videoOutput,
   subtitle: plan.burnSubtitle?.Index,

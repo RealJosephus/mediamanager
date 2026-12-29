@@ -51,6 +51,7 @@ const vp9ItemId = '92500000000000000000000000000009';
 const av1ItemId = '9250000000000000000000000000000a';
 const opusItemId = '9250000000000000000000000000000b';
 const timedTextItemId = '9250000000000000000000000000000c';
+const prerollItemId = '9250000000000000000000000000000d';
 const sha256 = (bytes: BinaryLike) => createHash('sha256').update(bytes).digest('hex');
 const linesWithUris = (text: string) => text.split(/\r?\n/u).filter((line) => line && !line.startsWith('#'));
 
@@ -72,6 +73,7 @@ interface CaptureResults {
   hdrVariants?: Array<{ bandwidth: number; range: string; codecs: string; video?: Array<string | null | undefined>; videoFrames?: string; audioPackets?: string }>;
   dolbyVision?: Array<{ range: string; requestedRanges?: string[]; supplemental?: string; video?: Array<string | null | undefined>; rpu?: boolean; videoPackets?: string; audioPackets?: string; decoded?: string }>;
   opus?: { audioPackets: string; videoPackets: string };
+  preroll?: { runtimeTicks: string; audioStart: string; videoStart: string; audioPackets: string; videoPackets: string };
   timedText?: Record<string, { codec: unknown; method: unknown; directPlay: unknown }>;
 }
 interface MediaCommands { commands: MediaToolRun[] }
@@ -210,6 +212,23 @@ async function seedOpus(filename: string, evidence: MediaCommands, signal: Abort
   return { id: opusItemId, name: 'Opus fMP4 fixture', filename: output, bytes: await readFile(output), media };
 }
 
+async function seedPreroll(directory: string, evidence: SeedEvidence, signal: AbortSignal) {
+  const filename = path.join(directory, 'audio-preroll.mkv');
+  // Whole-second keyframes make the HLS half-second seek offset observable.
+  await runMediaTool('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=25',
+    '-f', 'lavfi', '-i', 'sine=frequency=620:sample_rate=48000', '-map', '0:v:0', '-map', '1:a:0', '-t', '24',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '25', '-keyint_min', '25', '-sc_threshold', '0', '-bf', '0',
+    '-threads:v', '1', '-c:a', 'pcm_s16le', '-ac', '2', filename], evidence.commands, signal);
+  const input = await probe(filename, evidence, signal);
+  const media = normalizeProbe(input, { path: filename, protocol: 'File' });
+  const video = media.MediaStreams.find(stream => stream.Type === 'Video');
+  assert.ok(video && video.Codec === 'h264');
+  video.BitRate ??= Math.round(input.packets.filter(packet => packet.stream_index === video.Index)
+    .reduce((bytes, packet) => bytes + Number(packet.size), 0) * 8 / Number(input.format.duration));
+  assert.equal(media.MediaStreams.find(stream => stream.Type === 'Audio')?.Index, 1);
+  return { id: prerollItemId, name: 'HLS audio preroll', filename, bytes: await readFile(filename), media };
+}
+
 async function seedTimedText(filename: string, subtitle: string, evidence: SeedEvidence, signal: AbortSignal | undefined) {
   const output = path.join(path.dirname(filename), 'timed-text.mp4');
   await runMediaTool('ffmpeg', ['-v', 'error', '-i', filename, '-i', subtitle, '-map', '0:v:0', '-map', '0:a:0', '-map', '1:s:0',
@@ -277,6 +296,7 @@ async function seed(referenceRoot: string, evidence: SeedEvidence, signal: Abort
     ['dolbyVision', () => seedDovi(hdrFilename, inputHdr.r_frame_rate, evidence, signal)],
     ...fmp4CodecFixtures.map(fixture => [fixture.codec, async () => [await seedFmp4Codec(mediaFolder, fixture, evidence, signal)]] as const),
     ['opus', async () => [await seedOpus(filename, evidence, signal)]],
+    ['preroll', async () => [await seedPreroll(mediaFolder, evidence, signal)]],
     ['timedText', async () => [await seedTimedText(filename, subtitle, evidence, signal)]],
   ] as const) {
     try { extraSources.push(...await prepare()); }
@@ -781,6 +801,48 @@ async function captureAv1Encoding(origin: string | URL | undefined, authorizatio
   }
 }
 
+async function capturePreroll(origin: string | URL | undefined, authorization: string, root: string, label: CaptureLabel, evidence: CaptureEvidence, signal: AbortSignal | undefined) {
+  const request = requestFrom(origin, authorization, signal);
+  const info = await request(`/Items/${prerollItemId}/PlaybackInfo`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ MediaSourceId: prerollItemId, AudioStreamIndex: 1, SubtitleStreamIndex: -1,
+      EnableDirectPlay: false, EnableDirectStream: false, DeviceProfile: { MaxStreamingBitrate: 8000000,
+        TranscodingProfiles: [{ Type: 'Video', Context: 'Streaming', Protocol: 'hls', Container: 'ts', VideoCodec: 'h264', AudioCodec: 'aac' }],
+      } }) });
+  assert.equal(info.status, 200);
+  const { MediaSources: [source], PlaySessionId } = await info.json();
+  const master = new URL(source.TranscodingUrl, origin);
+  try {
+    const response = await request(master);
+    assert.equal(response.status, 200);
+    const variant = new URL(linesWithUris(await response.text())[0], master);
+    assert.equal(variant.origin, origin);
+    const playlist = await request(variant);
+    assert.equal(playlist.status, 200);
+    // Request a later fragment first. Reading segment zero would start a
+    // continuous encode and never exercise FFmpeg's input seek.
+    const segment = new URL(linesWithUris(await playlist.text())[1], variant);
+    assert.equal(segment.origin, origin);
+    const runtimeTicks = segment.searchParams.get('runtimeTicks');
+    assert.ok(runtimeTicks && BigInt(runtimeTicks) > 0n);
+    const media = await request(segment);
+    assert.equal(media.status, 200);
+    const filename = path.join(root, `${label}-audio-preroll.ts`);
+    await writeFile(filename, new Uint8Array(await media.arrayBuffer()), { signal });
+    const output = await probe(filename, evidence, signal);
+    assert.equal(output.streams.find(stream => stream.codec_type === 'audio')?.codec_name, 'aac');
+    assert.equal(output.streams.find(stream => stream.codec_type === 'video')?.codec_name, 'h264');
+    const audio = packets(output, 'audio'), video = packets(output, 'video');
+    const audioStart = audio[0]?.pts, videoStart = video[0]?.pts;
+    assert.ok(audioStart && videoStart && Math.abs(Number(audioStart) - Number(videoStart)) < 0.1,
+      `Expected aligned audio and video after seek, got ${audioStart}s and ${videoStart}s`);
+    evidence[label].preroll = { runtimeTicks, audioStart, videoStart, audioPackets: sha256(JSON.stringify(audio)),
+      videoPackets: sha256(JSON.stringify(video)) };
+  } finally {
+    const stop = await request('/Videos/ActiveEncodings?' + new URLSearchParams({ deviceId, playSessionId: PlaySessionId }), { method: 'DELETE' });
+    assert.equal(stop.status, 204);
+  }
+}
+
 async function captureOpus(origin: string | URL | undefined, authorization: string, root: string, label: CaptureLabel, evidence: CaptureEvidence, signal: AbortSignal | undefined) {
   const request = requestFrom(origin, authorization, signal);
   const info = await request(`/Items/${opusItemId}/PlaybackInfo`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -896,6 +958,7 @@ for (const backend of backends) test(backend === 'software'
     fmp4Codecs?: CaptureResults['fmp4Codecs'];
     av1Encoded?: unknown;
     opus?: CaptureResults['opus'];
+    preroll?: CaptureResults['preroll'];
     timedText?: CaptureResults['timedText'];
     [key: string]: unknown;
   }, node: {} as {
@@ -907,6 +970,7 @@ for (const backend of backends) test(backend === 'software'
     fmp4Codecs?: CaptureResults['fmp4Codecs'];
     av1Encoded?: unknown;
     opus?: CaptureResults['opus'];
+    preroll?: CaptureResults['preroll'];
     timedText?: CaptureResults['timedText'];
     [key: string]: unknown;
   }, nodeProcesses: [] as Array<{ pid: number | undefined; args: string[]; }>, diagnostics: [] as Array<{ message: ReturnType<typeof failureProperty>; details: unknown }>, scenarioErrors: [] as SeedEvidence['scenarioErrors'] };
@@ -986,7 +1050,7 @@ for (const backend of backends) test(backend === 'software'
     if (!hardware) for (const [scenario, capture] of [
       ['dolbyVision', captureDolbyVision], ['hdrVariants', captureHdrVariants], ['rotation', captureRotation],
       ...fmp4CodecFixtures.map(fixture => [fixture.codec, (...args: Parameters<typeof captureFmp4Codec> extends [unknown, ...infer Rest] ? Rest : never) => captureFmp4Codec(fixture, ...args)] as const),
-      ['av1Encoding', captureAv1Encoding], ['opus', captureOpus],
+      ['preroll', capturePreroll], ['av1Encoding', captureAv1Encoding], ['opus', captureOpus],
       ['timedText', captureTimedText],
     ] as const) {
       if (evidence.scenarioErrors.some(error => error.label === 'fixture' && error.scenario === scenario)) continue;
@@ -1132,6 +1196,7 @@ for (const backend of backends) test(backend === 'software'
       assert.deepEqual(evidence.node.fmp4Codecs, evidence.native.fmp4Codecs);
       assert.deepEqual(evidence.node.av1Encoded, evidence.native.av1Encoded);
       assert.deepEqual(evidence.node.opus, evidence.native.opus);
+      assert.deepEqual(evidence.node.preroll, evidence.native.preroll);
       assert.deepEqual(evidence.node.timedText, evidence.native.timedText);
       assert.ok(evidence.nodeSubtitleProcesses?.some(({ args }) =>
         args[args.indexOf('-map') + 1] === '0:2' && args[args.indexOf('-c:s') + 1] === 'srt'),
@@ -1214,14 +1279,18 @@ for (const backend of backends) test(backend === 'software'
     }
     const regularJobs = scenarios.length - 1;
     const variantEncoders = ['copy', 'copy', 'copy', 'copy', 'libx265', 'libx264', 'libx264', 'copy',
-      ...fmp4CodecFixtures.map(() => 'copy'), 'libsvtav1', 'copy'];
+      ...fmp4CodecFixtures.map(() => 'copy'), 'copy', 'libsvtav1', 'copy'];
     assert.equal(evidence.nodeProcesses.length, regularJobs + variantEncoders.length);
     assert.deepEqual(evidence.nodeProcesses.slice(regularJobs).map(({ args }) => args[args.indexOf('-codec:v:0') + 1]), variantEncoders);
+    const { args: seekArgs } = evidence.nodeProcesses.at(-3)!;
+    assert.equal(seekArgs[seekArgs.indexOf('-ss') + 2], '-noaccurate_seek');
+    assert.equal(seekArgs[seekArgs.indexOf('-codec:a:0') + 1], 'aac');
     const { args: av1Args } = evidence.nodeProcesses.at(-2)!;
     assert.equal(av1Args[av1Args.indexOf('-level') + 1], '53');
     const { args: opusArgs } = evidence.nodeProcesses.at(-1)!;
     assert.equal(opusArgs[opusArgs.indexOf('-codec:a:0') + 1], 'copy');
     const nativeLogs = ((evidence.nativeFfmpeg ?? []) as Array<Record<string, unknown>>).map((value) => value.text);
+    assert.ok(nativeLogs.some(log => typeof log === 'string' && log.includes('audio-preroll.mkv') && log.includes('-noaccurate_seek')));
     assert.ok((nativeLogs as ReadonlyArray<{ includes: (arg: string) => unknown }>).some((log: { includes: (arg: string) => unknown }) => log.includes('-codec:v:0 libsvtav1') && log.includes('-level 53')));
     assert.ok((nativeLogs as ReadonlyArray<{ includes: (arg: string) => unknown }>).some((log: { includes: (arg: string) => unknown }) => log.includes('/opus.mp4') && log.includes('-codec:a:0 copy')));
     assert.ok(evidence.nodeProcesses.some(({ args }) => args[args.indexOf('-level') + 1] === '51'

@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { HlsService, hlsPlan, hlsArguments, masterPlaylist } from '../../src/playback/hls.js';
+import { remuxArguments, remuxPlan } from '../../src/playback/remux.js';
 import { TranscodeJobs, transcodingInfo } from '../../src/playback/transcode-jobs.js';
 import { negotiateSource } from '../../src/playback/profile.js';
 import { createTestPlaybackService } from '../helpers/playback-service.ts';
@@ -90,6 +91,37 @@ test('diagnostics match the reported playback and device before selecting the ne
   show.active = false;
   assert.equal(jobs.getTranscodingInfo('tv', owner, 'show'), undefined);
   assert.equal(jobs.getTranscodingInfo('tablet', owner, 'show')?.Container, 'another device');
+});
+
+test('HLS preserves audio from the copied video keyframe on mixed seeks except for WTV inputs', () => {
+  const source = { ...reference.source, RunTimeTicks: 450000000 };
+  const options = { VideoCodec: 'h264', AudioCodec: 'aac', AllowAudioStreamCopy: false };
+  const url = 'http://127.0.0.1:1/' + 'a'.repeat(64);
+  const audioUrl = 'http://127.0.0.1:1/' + 'b'.repeat(64);
+  const command = (plan: ReturnType<typeof hlsPlan>, start = 312810000n) => hlsArguments(url, plan, tmpdir(), 5, start,
+    { threads: 0, version: '8.0', maxMuxingQueueSize: 2048 }, undefined, undefined, audioUrl);
+  for (const SegmentContainer of ['mp4', 'ts']) {
+    const mixed = hlsPlan(source, { ...options, SegmentContainer });
+    assert.deepEqual([mixed.videoOutput?.encoder, mixed.audioOutput?.encoder], ['copy', 'aac']);
+    const args = command(mixed), seek = args.indexOf('-ss');
+    assert.deepEqual(args.slice(seek, seek + 3), ['-ss', '00:00:31.781', '-noaccurate_seek']);
+    assert.ok(seek < args.indexOf('-i'));
+    assert.ok(!command(mixed, 0n).includes('-noaccurate_seek'));
+  }
+  const sidecar = hlsPlan({ ...source, MediaStreams: source.MediaStreams.map(stream => stream.Index === 1
+    ? { ...stream, IsExternal: true, Path: 'Z:\\Media\\film.fr.mka' } : stream) },
+  { ...options, AudioStreamIndex: 1 }, { canOpenSidecar: true });
+  const args = command(sidecar);
+  assert.deepEqual(args.filter(arg => arg === '-noaccurate_seek'), ['-noaccurate_seek', '-noaccurate_seek']);
+  assert.deepEqual(args.slice(args.indexOf(audioUrl) - 4, args.indexOf(audioUrl)), ['-ss', '00:00:31.781', '-noaccurate_seek', '-i']);
+  for (const plan of [
+    hlsPlan(source, { ...options, AllowAudioStreamCopy: true }),
+    hlsPlan(source, { ...options, AllowVideoStreamCopy: false }),
+    hlsPlan({ ...source, Container: 'WtV' }, options),
+    hlsPlan({ ...source, MediaStreams: source.MediaStreams.filter(stream => stream.Type !== 'Audio') }, options),
+  ]) assert.ok(!command(plan).includes('-noaccurate_seek'));
+  const progressive = remuxPlan(source, { ...options, Container: 'mp4', StartTimeTicks: 312810000 });
+  assert.ok(!remuxArguments(url, progressive, 0, '8.0').includes('-noaccurate_seek'));
 });
 
 test('only copied ADTS audio needs conversion for fragmented MP4 HLS', () => {
