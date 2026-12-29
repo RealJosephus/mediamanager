@@ -4,7 +4,7 @@ import type { EmbyFormatKey } from './postgres-media-facets.js';
 type ItemQueryFlag = 'islocked' | 'isseries' | 'isfolder' | 'ismovie' | 'isairing' | 'hasaired'
   | 'hasdeadparentid' | 'isdeadgenre' | 'isdeadstudio' | 'hasoverview' | 'hasimdbid' | 'hastmdbid'
   | 'hastvdbid' | 'isfavorite' | 'likes' | 'favoriteorlikes' | 'isresumable' | 'ismissing' | 'is3d'
-  | 'hassubtitles' | 'enabletotalrecordcount' | 'enableimages' | 'enableuserdata' | 'recursive'
+  | 'hassubtitles' | 'haslyrics' | 'enabletotalrecordcount' | 'enableimages' | 'enableuserdata' | 'recursive'
   | 'collapseboxsetitems' | 'isplayed' | 'isunaired' | 'isplaceholder' | 'issports' | 'isnews' | 'iskids'
   | 'ishd' | 'is4k' | 'hasofficialrating' | 'hasparentalrating' | 'hasthemesong' | 'hasthemevideo'
   | 'hasspecialfeature' | 'hastrailer' | 'wassearched' | 'canedititems' | 'groupprogramsbyseries' | 'isneworpremiere';

@@ -32,6 +32,14 @@ test('hosted Emby Web opens a scanned lyric from the audio playlist and displays
     '?ExcludeFields=Chapters,People,Overview,MediaStreams');
   assert.equal(detail.status, 200);
   const source = (await detail.json()).MediaSources[0];
+  for (const present of [true, false]) {
+    const response = await fixture.administratorRequest('/emby/Users/' + fixture.userId +
+      '/Items?Recursive=true&IncludeItemTypes=Audio&Ids=' + song.Id + '&HasSubtitles=' + present);
+    assert.equal(response.status, 200);
+    const page = await response.json();
+    assert.deepEqual(page.Items.map((item: { Id: string }) => item.Id), present ? [song.Id] : []);
+    assert.equal(page.TotalRecordCount, Number(present));
+  }
   const track = source.MediaStreams.find((entry: { Type: string }) => entry.Type === 'Subtitle');
   assert.equal(source.DefaultSubtitleStreamIndex, track.Index);
   const visible = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).first();

@@ -86,6 +86,39 @@ test('Emby media menus and item filters share the authorized stream scope', asyn
   assert.deepEqual(await keys('/Items', '&Ids=' + movie + '&GroupItemsIntoCollections=true', undefined, false), [movie]);
 });
 
+test('Emby song filters distinguish lyrics from subtitles before counts and paging', async t => {
+  const { database, origin, readerLogin } = await setupItemLibrary(t, { saveLocal: false });
+  const song = randomUUID(), instrumental = randomUUID();
+  for (const [Id, title] of [[song, 'Verse'], [instrumental, 'Piano']] as const) {
+    await database.insert('BaseItems', row(title, 'Audio.Audio', { Id, ParentId: ids.folder, TopParentId: ids.folder,
+      MediaType: 'Audio', Path: 'Z:\\EditMedia\\' + title + '.flac', PresentationUniqueKey: Id }));
+    await database.insert('AncestorIds', postgresTestRow('AncestorIds', { ItemId: Id, ParentItemId: ids.folder }));
+  }
+  await database.insert('MediaStreamInfos', postgresTestRow('MediaStreamInfos',
+    { ItemId: song, StreamIndex: 1, StreamType: 5, Codec: 'lrc', IsExternal: true }));
+  const read = async (value: boolean, emby: boolean, user: boolean, limit = 1) => {
+    const path = user ? '/Users/' + readerLogin.User.Id + '/Items' : '/Items';
+    const response = await fetch(origin + (emby ? '/emby' : '') + path +
+      '?Recursive=true&IncludeItemTypes=Audio&SortBy=SortName&HasSubtitles=' + value + '&Limit=' + limit, {
+      signal: t.signal, headers: { Authorization: 'MediaBrowser Client="' + (emby ? 'Emby Web' : 'Jellyfin Web') +
+        '", Device="Test", DeviceId="lyric-filter", Version="4.9.1.0", Token="' + readerLogin.AccessToken + '"' },
+    });
+    assert.equal(response.status, 200);
+    const page = await response.json() as { Items: { Name: string }[]; TotalRecordCount: number };
+    return { names: page.Items.map(item => item.Name), total: page.TotalRecordCount };
+  };
+  for (const user of [false, true]) {
+    assert.deepEqual(await read(true, true, user), { names: ['Verse'], total: 1 });
+    assert.deepEqual(await read(false, true, user), { names: ['Piano'], total: 1 });
+    assert.deepEqual(await read(true, true, user, 0), { names: [], total: 1 });
+    assert.deepEqual(await read(true, false, user), { names: [], total: 0 });
+    assert.deepEqual(await read(false, false, user), { names: ['Piano'], total: 2 });
+  }
+  await database.delete('MediaStreamInfos', { ItemId: song, StreamIndex: 1 });
+  assert.deepEqual(await read(true, true, false), { names: [], total: 0 });
+  assert.deepEqual(await read(false, true, false), { names: ['Piano'], total: 2 });
+});
+
 test('Emby artist roles, initials and jump counts use the same visible recordings', async t => {
   const { database, origin, login, readerLogin } = await setupItemLibrary(t, { saveLocal: false });
   const roles = [

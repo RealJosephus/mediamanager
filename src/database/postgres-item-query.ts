@@ -70,7 +70,7 @@ const SUPPORTED_FILTERS = new Set<string>([
   'isresumable', 'namestartswith', 'namestartswithorgreater', 'namelessthan', 'searchterm',
   'artiststartswithorgreater', 'albumartiststartswithorgreater',
   'ismissing', 'locationtypes', 'excludelocationtypes', 'minwidth', 'minheight', 'maxwidth',
-  'maxheight', 'is3d', 'videotypes', 'audiolanguages', 'subtitlelanguages', 'hassubtitles', ...embyFormatKeys,
+  'maxheight', 'is3d', 'videotypes', 'audiolanguages', 'subtitlelanguages', 'hassubtitles', 'haslyrics', ...embyFormatKeys,
   'startindex', 'limit', 'sortby', 'sortorder', 'enabletotalrecordcount', 'enableimages',
   'enableuserdata', 'enableimagetypes', 'imagetypelimit', 'fields', 'recursive', 'parentid',
   'userid', 'collapseboxsetitems', 'filters', 'isplayed', 'isunaired', 'isplaceholder',
@@ -1292,9 +1292,10 @@ function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
       THEN ${normalizedId('i."Id"')} IN (SELECT "Id" FROM ${foldersName})
       ELSE ${normalizedId('i."Id"')} IN (SELECT "Id" FROM ${leavesName}) END)`;
   };
-  if (query.hassubtitles !== undefined) {
-    const expression = streamExists(2);
-    predicates.push(query.hassubtitles ? expression : `NOT ${expression}`);
+  for (const [field, type] of [['hassubtitles', 2], ['haslyrics', 5]] as const) {
+    if (query[field] === undefined) continue;
+    const expression = streamExists(type);
+    predicates.push(query[field] ? expression : `NOT ${expression}`);
   }
   if (query.subtitlelanguages?.length) predicates.push(streamExists(2, query.subtitlelanguages));
   if (query.audiolanguages?.length) predicates.push(streamExists(0, query.audiolanguages));

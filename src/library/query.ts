@@ -72,7 +72,7 @@ export interface EmbyTagPage {
 }
 
 type QueryFlag = SetMember<typeof bools> | 'wassearched' | 'canedititems' | 'groupprogramsbyseries' | 'isneworpremiere' | 'hasaired' | 'isresumable'
-  | 'isfolder' | 'projecttomedia' | 'likes' | 'favoriteorlikes' | 'isspecialepisode' | 'isstandalonespecial';
+  | 'isfolder' | 'projecttomedia' | 'likes' | 'favoriteorlikes' | 'isspecialepisode' | 'isstandalonespecial' | 'haslyrics';
 type QueryList = EmbyFormatKey | Exclude<keyof typeof arrays, 'years'> | 'sortby' | 'sortorder' | 'videotypes' | 'seriesstatuses'
   | 'imagetypes' | 'audiolanguages' | 'subtitlelanguages' | 'artists' | 'albums' | 'genres' | 'studios' | 'tags' | 'officialratings'
   | 'personids' | 'persontypes' | 'albumids' | 'artistids' | 'albumartistids' | 'contributingartistids' | 'excludeartistids'
@@ -463,6 +463,13 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
     const error = new BindingError('', 'One or more validation errors occurred.');
     error.errors = bindingErrors;
     throw error;
+  }
+  // Emby Web submits the song list's lyric switch as HasSubtitles. Its
+  // audio DTO exposes native lyric streams through the subtitle selector.
+  if (embyClient && query.hassubtitles !== undefined && query.includeitemtypes?.length &&
+      query.includeitemtypes.every(type => type === 'Audio' || type === 'AudioBook')) {
+    query.haslyrics = query.hassubtitles;
+    delete query.hassubtitles;
   }
   // ItemsController removes the redundant half of this combination before
   // constructing InternalItemsQuery.

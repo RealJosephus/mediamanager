@@ -4055,6 +4055,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       randomSeed: homeSection?.randomSeed,
       userId: user?.Id,
       includeOwnedItems: tvRoot || repositoryQuery && (query.ishd !== undefined || query.is4k !== undefined || query.is3d !== undefined
+        || query.haslyrics !== undefined
         || Boolean(query.videotypes?.length || query.hassubtitles !== undefined || query.audiolanguages?.length || query.subtitlelanguages?.length)
         || embyFormatKeys.some(key => query[key]?.length)),
       includeAlternateVersions: aggregateFacets === 'media' || tvRoot || repositoryQuery && query.isresumable === true,
