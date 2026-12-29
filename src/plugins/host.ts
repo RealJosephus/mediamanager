@@ -986,6 +986,12 @@ export class PluginHost {
       save:configuration=>this.#change(id,{...record,configuration:clone(configuration)})});
   }
   configurationPages() { return this.#pages.published(); }
+  installedPages(id: string, selection: InstalledSelection) {
+    // Resolve ownership, installation and publication in one synchronous
+    // snapshot. A replacement can publish the same names at the same version.
+    this.#checkSelection(this.#required(id), selection);
+    return this.configurationPages().filter(page => page.owner === id);
+  }
   listingSetupPages() {
     const pages = this.configurationPages();
     const result = new Map<string, { type: string; name: string; page: string }>();

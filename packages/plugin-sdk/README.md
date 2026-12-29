@@ -433,6 +433,8 @@ The `PluginConfigurationPage` type is exported from `@mediamanager/plugin-sdk/pl
 
 Keep credentials and private settings out of all page resources. Read and save configuration through the authenticated administrator endpoints `GET` and `POST /Plugins/{pluginId}/Configuration`. Emby menu flags affect discovery only.
 
+Set `resourceOnly: true` on a controller or stylesheet to keep it out of the web menu. The public page URL still serves it by name. An isolated administrator client can discover every published resource for one installation with `GET /Plugins/{pluginId}/ConfigurationPages`. Only HTML entries with `ResourceOnly` set to false are editor links. Use the exact returned `Name` as the `name` query parameter on `GET /Plugins/{pluginId}/ConfigurationPage`. Both requests require administrator access and the query parameters `installedDigest` and `enabled` from the reviewed `NodePackage` in `GET /Plugins?includeNodeDetails=true`. On a 409 conflict, discard the editor and reload the installation before reading any more resources.
+
 ## Automatic plugin updates
 
 `GET /Repositories` returns the saved list. Use `GET /Repositories?includeNodeDetails=true` to edit the effective catalog order. On servers with bundled packages the effective list includes `mediamanager://plugins/bundled` first by default. An explicit entry controls its name, position and enabled state. Saving the full list makes that entry explicit. Duplicate bundled entries suspend discovery and unattended updates from that location. Post the edited list with its `If-Match` header to the same URL. The two views use separate revisions.

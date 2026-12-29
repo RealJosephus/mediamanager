@@ -538,10 +538,28 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.deepEqual([page.PluginId, page.Name, page.DisplayName], [installed.Id, 'RepositorySettings', 'Example']);
   const resource = '/web/ConfigurationPage?name=' + page.Name;
   assert.equal(await (await request('GET', resource, undefined, '')).text(), '<div data-role="page" data-plugin="' + installed.Id + '">Example</div>');
+  const pageSelection = '?installedDigest=' + detail.NodePackage.digest + '&enabled=true';
+  const index = base + '/ConfigurationPages';
+  const asset = base + '/ConfigurationPage' + pageSelection + '&name=' + page.Name;
+  assert.equal((await request('GET', index)).status, 400);
+  assert.equal((await request('GET', index + pageSelection, undefined, '')).status, 401);
+  assert.equal((await request('GET', asset, undefined, '')).status, 401);
+  assert.equal((await request('GET', asset, undefined, 'reader')).status, 403);
+  const pages = await request('GET', index + pageSelection);
+  assert.equal(pages.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await pages.json(), [{ Name: page.Name, DisplayName: page.Name, ContentType: 'text/html', ResourceOnly: false }]);
+  const dashboard = await request('GET', asset);
+  assert.equal(dashboard.headers.get('cache-control'), 'private, no-store');
+  assert.equal(dashboard.headers.get('content-disposition'), 'attachment');
+  assert.equal(await dashboard.text(), '<div data-role="page" data-plugin="' + installed.Id + '">Example</div>');
+  assert.equal((await request('GET', asset + 'Other')).status, 404);
+  assert.equal((await request('GET', asset.replace(detail.NodePackage.digest, '0'.repeat(64)))).status, 409);
   assert.equal((await request('POST', base+'/1.2.4/Disable')).status, 404);
   assert.equal((await request('POST', base+'/1.2.3.0/Disable')).status, 404);
   assert.equal((await request('POST', base+'/1.2.3/Disable')).status, 204);
   assert.equal((await request('GET', resource, undefined, '')).status, 404);
+  assert.equal((await request('GET', asset)).status, 409);
+  assert.deepEqual(await (await request('GET', index + pageSelection.replace('enabled=true', 'enabled=false'))).json(), []);
   const info = await (await request('POST', base+'/Manifest')).json();
   assert.deepEqual(Object.keys(info).sort(), ['assemblies','autoUpdate','category','changelog','description','guid',
     'imagePath','name','overview','owner','status','targetAbi','timestamp','version']);

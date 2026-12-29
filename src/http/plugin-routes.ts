@@ -62,7 +62,8 @@ interface PluginStorage {
 }
 interface PluginRouteServices {
   plugins?: Pick<PluginHost, 'catalog' | 'nativeList' | 'installedByGuid' | 'setEnabled' | 'setAutomaticUpdates'
-    | 'uninstall' | 'manifest' | 'image' | 'inspectDirectory' | 'install' | 'configurationSnapshot' | 'configure' | 'update' | 'clearCache'>;
+    | 'uninstall' | 'manifest' | 'image' | 'inspectDirectory' | 'install' | 'configurationSnapshot' | 'installedPages'
+    | 'configure' | 'update' | 'clearCache'>;
   storage?: PluginStorage;
   storageReadiness?: unknown;
   configuration?: ServerConfigurationValues;
@@ -295,6 +296,29 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     await plugins.install(path, { review: { checksum: checksum(context.body.checksum), retained, serverVersion: services.serverVersion } });
     return noContent();
   }),body);
+  const installedPages = (context: PluginRouteContext) => {
+    const selection = selectedInstallation(context);
+    if (!selection) throw httpError(400, 'The reviewed plugin installation is required.');
+    return plugins.installedPages(installed(context), selection);
+  };
+  add('GET', '/Plugins/{pluginId}/ConfigurationPages', protect((context: PluginRouteContext) => {
+    const pages = installedPages(context).map(page => ({
+      Name: page.name, DisplayName: page.displayName || page.name, ContentType: page.contentType,
+      ResourceOnly: page.resourceOnly === true,
+    }));
+    return new HttpResult(200, pages, { headers: { 'Cache-Control': 'private, no-store' } });
+  }), options);
+  add('GET', '/Plugins/{pluginId}/ConfigurationPage', protect((context: PluginRouteContext) => {
+    const name = queryValue(context.query, 'name');
+    if (!name) throw httpError(400, 'A plugin resource name is required.');
+    const page = installedPages(context).find(resource => resource.name === name);
+    if (!page) throw httpError(404, 'Plugin resource not found.');
+    return new BinaryResult((request, response) => {
+      response.setHeader('Cache-Control', 'private, no-store');
+      response.setHeader('Content-Disposition', 'attachment');
+      return BinaryResult.bytes(Buffer.from(page.content), page.contentType + '; charset=utf-8').send(request, response);
+    });
+  }), options);
   add('GET','/Plugins/{pluginId}/Configuration',protect((context: PluginRouteContext) => {
     const id = installed(context);
     const state = pluginRevision(plugins.configurationSnapshot(id));
