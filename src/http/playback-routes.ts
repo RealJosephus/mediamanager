@@ -10,6 +10,8 @@ import type { QueryValues } from './binding.js';
 import type { RouteContext, RouteParameters, RouteRegistrar } from './route-contracts.js';
 import type { PlaybackAccess, PlaybackService } from '../playback/service.js';
 import { bindStreamDeliveryQuery, deliveryResponseHeaders } from '../playback/stream-delivery.js';
+import { matroskaRelayPath } from '../playback/matroska-relay.js';
+import { canReceiveMatroskaProxy } from './matroska-proxy.js';
 
 export function longValue(value: unknown, name: string): bigint | undefined;
 export function longValue<Default>(value: unknown, name: string, fallback: Default): bigint | Default;
@@ -172,7 +174,7 @@ function bindUniversalAudioQuery(query: QueryValues) {
 }
 
 type PlaybackRouteService = Pick<PlaybackService, 'info' | 'universalAudio' | 'openLiveStream' | 'liveStreamMediaInfo' | 'closeLiveStream' | 'liveStreamFile' | 'attachment'
-  | 'file' | 'download' | 'remuxStream' | 'stopHls' | 'hlsStream' | 'externalAudio' | 'subtitleHlsPlaylist' | 'subtitle'>;
+  | 'file' | 'matroskaWindow' | 'download' | 'remuxStream' | 'stopHls' | 'hlsStream' | 'externalAudio' | 'subtitleHlsPlaylist' | 'subtitle'>;
 
 export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, lyrics }: {
   playback?: PlaybackRouteService; users: Pick<UserService, 'getUser'>; lyrics?: Pick<LyricService, 'read' | 'readSidecar'>;
@@ -238,9 +240,23 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
   const fileResponseHeaders = ['Content-Range', 'Accept-Ranges', 'Content-Length', 'ETag',
     'Content-Encoding', 'Last-Modified', 'Date', ...deliveryResponseHeaders,
     'X-Stream-Retained-Bytes', 'X-Stream-Stripped-Tracks'];
-  const delivery = (context: Pick<RouteContext, 'query' | 'request'>) =>
-    bindStreamDeliveryQuery(context.query, context.request.headers.range);
+  const delivery = (context: Pick<RouteContext, 'query' | 'request' | 'auth'>) => {
+    const selection = bindStreamDeliveryQuery(context.query, context.request.headers.range);
+    if (selection?.window) {
+      if (!canReceiveMatroskaProxy(context.auth)) throw httpError(403, 'A playback account is required.');
+      if ([...context.query].filter(([key]) => key.toLowerCase() === 'mediasourceid').length > 1) {
+        throw new BindingError('mediaSourceId', 'Only one Matroska source can be selected.');
+      }
+    }
+    return selection;
+  };
   for (const method of ['GET', 'HEAD']) {
+    // A one-use header sealed for the selected external proxy authorizes
+    // this exact original range. Never accept a session token instead.
+    add(method, matroskaRelayPath, context => {
+      if (context.query.size) throw httpError(404, 'Window unavailable.');
+      return playback.matroskaWindow(context.request);
+    }, { public: true, abortOnDisconnect: true });
     // Emby 4.9 also supplies /original[.ext] without a Static parameter.
     // It is an authenticated playback request, including for alternate versions.
     add(method, ['/Videos/{itemId}/original', '/Videos/{itemId}/original.{container}'], async context =>
@@ -267,6 +283,7 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
         return playback.file(itemId(context), { user: selected, authenticated, mediaSourceId: options.MediaSourceId, playback: true,
           streamOptions: options, signal: context.signal, delivery: delivery(context) });
       }
+      if (query(context, 'mkvWindow') !== undefined) throw new BindingError('mkvWindow', 'Matroska windows require static playback.');
       return playback.remuxStream(itemId(context), options);
     // Keep anonymous static reads compatible, but never downgrade a rejected
     // playback credential to an anonymous request for the original file.

@@ -14,7 +14,8 @@ import { HttpResult, httpError, notFound } from '../http/binding.js';
 import { vfsStreamResult, BinaryResult, contentDisposition } from '../http/binary-result.js';
 import { remoteStaticRequestHeaders, remoteStaticStreamResult } from './remote-static.js';
 import { negotiateStreamDelivery, type StreamDeliverySelection } from './stream-delivery.js';
-import type { ProxyCredentials } from './stream-proxy.js';
+import type { MatroskaProxy, ProxyCredentials } from './stream-proxy.js';
+import { MatroskaRelay } from './matroska-relay.js';
 import { StorageError, checkAbort } from '../storage/errors.js';
 import { defaultVttTimestampMapMpegts, masterPlaylist, mainPlaylist, storedKeyframeData, subtitlePlaylist } from './hls.js';
 import { probeKeyframes } from '../media-execution/keyframes.js';
@@ -98,6 +99,8 @@ interface PlaybackDependencies<Library extends PlaybackLibrary = PlaybackLibrary
   getSmartApiUrl?(request: IncomingMessage): string;
   serverVersion?: string;
   getStreamProxy?: () => ProxyCredentials | undefined;
+  getMatroskaProxy?: () => MatroskaProxy;
+  getMatroskaRelayBase?: () => string | null;
   isLocalNetwork?(address: string | null | undefined): boolean;
   probe?: PlaybackProbe;
   extraction?: Pick<ExtractionService, 'supportsSubtitle' | 'subtitle' | 'attachment'>;
@@ -262,6 +265,8 @@ function remoteTranscodingOptions(source: PlaybackSourcePayload, policy: UserSna
 export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, Storage extends PlaybackStorage = PlaybackStorage> {
   #subtitleOwner = new AbortController();
   #subtitlePreparations = new Set<Promise<unknown>>();
+  #relay: MatroskaRelay;
+  #getMatroskaProxy?: () => MatroskaProxy;
 
   declare readonly library: Library;
   declare readonly getStreamProxy?: () => ProxyCredentials | undefined;
@@ -285,7 +290,10 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
   declare readonly getLiveStreams?: PlaybackDependencies['getLiveStreams'];
   declare metadata?: PlaybackMetadata;
 
-  beginClose() { this.#subtitleOwner.abort(new StorageError('closed', 'Subtitle delivery is closing.')); }
+  beginClose() {
+    this.#relay.close();
+    this.#subtitleOwner.abort(new StorageError('closed', 'Subtitle delivery is closing.'));
+  }
 
   async drainSubtitlePreparations() {
     while (this.#subtitlePreparations.size) await Promise.allSettled([...this.#subtitlePreparations]);
@@ -304,6 +312,8 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       getSmartApiUrl = request => `${request.socket && 'encrypted' in request.socket && request.socket.encrypted ? 'https' : 'http'}://${request.headers.host}`,
       serverVersion = '13.0.0', getStreamProxy, isLocalNetwork, probe, extraction, remux, hls, keyframes, getLiveTvMediaSources, getLiveStreams } = options;
     if (typeof getEncodingOptions !== 'function') throw new TypeError('Playback requires current encoding configuration.');
+    this.#getMatroskaProxy = options.getMatroskaProxy;
+    this.#relay = new MatroskaRelay(options.getMatroskaRelayBase, options.getMatroskaProxy);
     Object.assign(this, { library, vfs, identityMap, sidecarIdentityMap, sessions, activities, getEncodingOptions, getNetworkConfiguration, getSmartApiUrl, serverVersion, getStreamProxy, isLocalNetwork, probe, extraction, remux, hls, getLiveTvMediaSources, getLiveStreams });
     Object.defineProperty(this, 'configuration', { get() { const { configuration: current = configuration } = options; return current; } });
     this.keyframes = keyframes ?? (library?.store && vfs ? new MatroskaKeyframeService({
@@ -627,10 +637,18 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
   }
 
-  async file(itemId: ItemId, { user, authenticated = Boolean(user), mediaSourceId, filename = false, playback = false, streamOptions,
+  matroskaWindow(request: IncomingMessage) {
+    return this.#relay.redeem(request);
+  }
+
+  async file(itemId: ItemId, { user, authenticated = Boolean(user), mediaSourceId, filename = false, playback: playing = false, streamOptions,
     delivery, signal }: PlaybackFileOptions = {}) {
+    const window = delivery?.window;
+    const playback = playing || !!window;
+    if (window && (!authenticated || !user)) throw httpError(401, 'Authentication is required for Matroska filtering.');
     let item = playback ? await this.library.getItemRecord(itemId, { user }) : await this.#controllerItem(itemId, user);
     if (playback && user && !user.Policy.EnableMediaPlayback) throw httpError(403, 'Media playback is not allowed.');
+    const filtering = () => window ? { matroskaProxy: this.#getMatroskaProxy?.(), relay: this.#relay } : undefined;
     const selected = mediaSourceId ? sourceIdKey(mediaSourceId) : idKey(item.Id);
     const version = selected !== idKey(item.Id);
     const channel = playback && item.SourceType === 'Channel';
@@ -638,6 +656,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       const active = this.getLiveTvMediaSources?.()?.getRecording?.(item)?.input;
       if (active && sourceIdKey(active.id) === selected) {
         if (user && !user.Policy.IsAdministrator && user.Policy.EnableLiveTvAccess === false) throw httpError(403, 'Live TV access is not allowed.');
+        if (window) throw httpError(409, 'Live recordings cannot serve Matroska windows.');
         const stream = active.stream();
         if (!stream) throw notFound();
         return stream;
@@ -650,6 +669,14 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       const sources = await this.library.getMediaSources(item.Id, { user });
       source = sources.find(value => sourceKey(value) === selected) ?? (channel && !mediaSourceId ? sources[0] : undefined);
       if (!source && (version || channel)) throw httpError(404, 'Media source not found.');
+      if (window) {
+        const key = source && sourceKey(source);
+        if (!source || source.IsInfiniteStream || source.RequiresOpening || source.RequiresClosing || source.LiveStreamId
+          || source.Type === 'Placeholder' || source.VideoType === 'Dvd' || source.VideoType === 'BluRay'
+          || recordingReader(source) || sources.filter(other => sourceKey(other) === key).length !== 1) {
+          throw httpError(409, 'A unique static media source is required for Matroska windows.');
+        }
+      }
       if (version && !channel) item = await this.library.getItemRecord(source?.Id ?? undefined, { user });
     }
     if (playback) {
@@ -663,8 +690,8 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
         const contentType = getMimeType(source.Path ? new URL(source.Path).pathname : undefined);
         const extraHeaders = source.RequiredHttpHeaders instanceof Map
           ? Object.fromEntries(source.RequiredHttpHeaders) : source.RequiredHttpHeaders;
-        return negotiateStreamDelivery(storage, access, contentType, delivery, this.getStreamProxy?.(),
-          { signal, extraHeaders, requestHeaders: remoteStaticRequestHeaders(source.RequiredHttpHeaders, this.serverVersion) });
+        return negotiateStreamDelivery(storage, access, contentType, delivery, window ? undefined : this.getStreamProxy?.(),
+          { signal, ...filtering(), extraHeaders, requestHeaders: remoteStaticRequestHeaders(source.RequiredHttpHeaders, this.serverVersion) });
       }
       if (source && source.Protocol !== 'File') throw httpError(400, `Input protocol ${source.Protocol} cannot be streamed statically`);
       if (streamOptions?.MediaType === 'Video' && source && (source.VideoType === 'Dvd' || source.VideoType === 'BluRay')) {
@@ -675,7 +702,8 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const file = channel && source ? source : item;
     const storage = this.#mediaStorage(), access = this.accessPath(file), contentType = getMimeType(file.Path);
     const downloadName = filename && item.Path != null ? path.win32.basename(item.Path).replaceAll('"', '') : undefined;
-    return delivery ? negotiateStreamDelivery(storage, access, contentType, delivery, this.getStreamProxy?.(), { signal, filename: downloadName })
+    return delivery ? negotiateStreamDelivery(storage, access, contentType, delivery, window ? undefined : this.getStreamProxy?.(),
+      { signal, ...filtering(), filename: downloadName })
       : vfsStreamResult(storage, access, { contentType, includeEntityTag: !playback, filename: downloadName });
   }
 

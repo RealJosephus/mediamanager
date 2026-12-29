@@ -8,7 +8,8 @@ import type { StorageResponseHandle, StorageResponseOptions, StorageStreamSource
 import { isMultipartResponse } from '../storage/range.js';
 import type { StorageStreamMode, VirtualFileSystem } from '../storage/vfs.js';
 import { proxyMedia } from './proxy-media.js';
-import { validStreamUrl, type ProxyCredentials } from './stream-proxy.js';
+import { validStreamUrl, type MatroskaProxy, type ProxyCredentials } from './stream-proxy.js';
+import { windowLifetimeSeconds, type MatroskaRelay } from './matroska-relay.js';
 
 export const deliveryResponseHeaders = [
   'X-Stream-Strip-Mode', 'X-Stream-Stripped-Bytes', 'X-Stream-Raw-Bytes', 'X-Stream-Keep-Tracks', 'X-Stream-Window-Range',
@@ -61,7 +62,7 @@ function redirect(location: string, mode: StorageStreamMode) {
   });
 }
 
-type DeliveryStorage = Pick<VirtualFileSystem, 'openResponse'> & Partial<Pick<VirtualFileSystem, 'resolveStreamDelivery'>>;
+type DeliveryStorage = Pick<VirtualFileSystem, 'openResponse'> & Partial<Pick<VirtualFileSystem, 'resolveStreamDelivery' | 'resolve'>>;
 type DeliveryResult = BinaryResult<Promise<void>>;
 type Window = NonNullable<StreamDeliverySelection['window']>;
 
@@ -200,20 +201,45 @@ function serverResult(storage: DeliveryStorage, path: string, window: Window | u
     { contentType, filename, requestHeaders, includeEntityTag: true });
 }
 
-async function delegatedUrl(proxy: ProxyCredentials, source: StorageStreamSource, mode: 'proxy-via-server' | 'redirect-proxy', window?: Window) {
-  const nowEpochSeconds = Math.floor(Date.now() / 1000);
-  const ttlSeconds = Math.min(300, source.expiresAt !== undefined ? Math.floor(source.expiresAt / 1000) - nowEpochSeconds : 300);
-  if (!(ttlSeconds > 0)) return;
-  const url = new URL(await buildSignedProxyUrl({ proxyBaseUrl: proxy.url, signingSecret: proxy.signingSecret,
-    sealingSecret: proxy.sealingSecret, upstreamUrl: source.url, upstreamHeaders: { ...source.headers },
-    sealUpstreamUrl: true, mode: mode === 'proxy-via-server' ? 'server-proxy' : mode,
-    keepTracks: window?.tracks, ttlSeconds, nowEpochSeconds }));
-  if (window) url.searchParams.set('window', `${window.start}-${window.end}`);
-  if (window?.layout) url.searchParams.set('layout', window.layout);
-  return url.href;
+function unavailableWindow() {
+  return httpError(409, 'Matroska filtering is unavailable. Request the original byte range.');
 }
 
-function proxyResult(target: string, contentType: string | null, original: DeliveryResult, window?: Window) {
+function relayResult(storage: DeliveryStorage, path: string, window: Window, contentType: string | null,
+  requestHeaders: StorageResponseOptions['requestHeaders']) {
+  const resolved = storage.resolve?.(path);
+  return binaryStreamResult(async options => {
+    if (resolved) {
+      const current = storage.resolve?.(path);
+      if (current?.adapter !== resolved.adapter || current.path !== resolved.path) throw unavailableWindow();
+    }
+    // A changed file can turn If-Range into 200, or clip the end of the range.
+    // Only the exact original extent may leave the server under this grant.
+    const handle = await openRawMedia(storage, path, options);
+    if (handle.statusCode !== 206 || !matchesWindow(handle.headers['content-range'], window)) {
+      await handle.close();
+      throw unavailableWindow();
+    }
+    return handle;
+  }, { contentType, requestHeaders, includeEntityTag: true });
+}
+
+interface WindowGrant extends Window { method: 'GET' | 'HEAD'; noRedirect?: true }
+
+async function delegatedUrl(proxy: ProxyCredentials, source: StorageStreamSource, mode: 'proxy-via-server' | 'redirect-proxy', window?: WindowGrant) {
+  const nowEpochSeconds = Math.floor(Date.now() / 1000);
+  const maxAge = window ? windowLifetimeSeconds : 300;
+  const ttlSeconds = Math.min(maxAge, source.expiresAt !== undefined ? Math.floor(source.expiresAt / 1000) - nowEpochSeconds : maxAge);
+  if (!(ttlSeconds > 0)) return;
+  return buildSignedProxyUrl({ proxyBaseUrl: proxy.url, signingSecret: proxy.signingSecret,
+    sealingSecret: proxy.sealingSecret, upstreamUrl: source.url, upstreamHeaders: { ...source.headers },
+    sealUpstreamUrl: true, mode: mode === 'proxy-via-server' ? 'server-proxy' : mode,
+    mediaScope: window ? { start: window.start, end: window.end, method: window.method,
+      layout: window.layout, noRedirect: window.noRedirect } : 'raw',
+    keepTracks: window?.tracks, ttlSeconds, nowEpochSeconds });
+}
+
+function proxyResult(target: string, contentType: string | null, original: DeliveryResult | undefined, window?: Window) {
   return new BinaryResult(async (request, response) => {
     const lifetime = new AbortController();
     let opened: Response | undefined;
@@ -282,6 +308,7 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
       }
     } catch (error) {
       if (request.aborted || response.headersSent || response.destroyed) throw error;
+      if (!original) throw unavailableWindow();
       await original.send(request, response);
     }
   });
@@ -289,32 +316,57 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
 
 export async function negotiateStreamDelivery(storage: DeliveryStorage, path: string, contentType: string | null,
   selection: StreamDeliverySelection, proxy: ProxyCredentials | undefined,
-  { signal, extraHeaders, requestHeaders, filename }: { signal?: AbortSignal; filename?: string; extraHeaders?: Readonly<Record<string, string>> | null;
+  { signal, extraHeaders, requestHeaders, filename, matroskaProxy, relay }: {
+    matroskaProxy?: MatroskaProxy; relay?: MatroskaRelay;
+    signal?: AbortSignal; filename?: string; extraHeaders?: Readonly<Record<string, string>> | null;
     requestHeaders?: StorageResponseOptions['requestHeaders'] } = {},
 ): Promise<DeliveryResult> {
   const { window } = selection;
+  if (window && (!matroskaProxy || matroskaProxy.mode === 'disabled')) throw unavailableWindow();
   if (window && contentType !== 'video/x-matroska' && contentType !== 'audio/x-matroska') {
     throw httpError(400, 'Cluster windows are available for Matroska media.');
   }
-  const server = serverResult(storage, path, window, contentType, requestHeaders, filename);
-  if (selection.route === 'server') return server;
+  if (window && matroskaProxy?.mode === 'built-in' || !window && selection.route === 'server') {
+    return serverResult(storage, path, window, contentType, requestHeaders, filename);
+  }
   let delivery: Awaited<ReturnType<VirtualFileSystem['resolveStreamDelivery']>> | undefined;
   try { delivery = await storage.resolveStreamDelivery?.(path, { signal }); }
-  catch { signal?.throwIfAborted(); return server; }
-  if (!delivery?.source) return server;
-  const { source } = delivery;
-  let address: URL;
-  try { address = new URL(source.url); }
-  catch { return server; }
-  if (!validStreamUrl(address) || source.expiresAt !== undefined && source.expiresAt <= Date.now()) return server;
-  const headers = { ...source.headers, ...extraHeaders };
+  catch { signal?.throwIfAborted(); }
+  const source = delivery?.mode === 'server' ? undefined : delivery?.source;
+  const address = source && URL.parse(source.url);
+  const direct = source && address && validStreamUrl(address) && (source.expiresAt === undefined || source.expiresAt > Date.now())
+    ? { ...source, url: address.href, headers: { ...source.headers, ...extraHeaders } } : undefined;
+  if (window) {
+    if (matroskaProxy?.mode !== 'external') throw unavailableWindow();
+    const selected = matroskaProxy.proxy;
+    // Only the configured Matroska proxy may filter. Keep server-only
+    // requests and proxy-via-server mounts on the same client connection.
+    const mode = selection.route === 'server' || delivery?.mode === 'proxy-via-server' || !delivery
+      ? 'proxy-via-server' : 'redirect-proxy';
+    return BinaryResult.stream(async (request, response) => {
+      const { method } = request;
+      const ifRange = request.headers['if-range'];
+      if (method !== 'GET' && method !== 'HEAD' || Array.isArray(ifRange)) throw unavailableWindow();
+      const upstream = direct ?? relay?.issue(selected, {
+        method, range: `bytes=${window.start}-${window.end}`, ifRange,
+        read: relayResult(storage, path, window, contentType, requestHeaders),
+      });
+      if (!upstream) throw unavailableWindow();
+      const target = await delegatedUrl(selected, upstream, mode, { ...window, method, ...(!direct && { noRedirect: true }) });
+      if (!target) throw unavailableWindow();
+      const result = mode === 'redirect-proxy' ? redirect(target, mode) : proxyResult(target, contentType, undefined, window);
+      await result.send(request, response);
+    });
+  }
+  const server = serverResult(storage, path, undefined, contentType, requestHeaders, filename);
+  if (!delivery || !direct) return server;
   let { mode } = delivery;
   if (mode === 'redirect-302') {
-    if (!window && selection.route !== 'proxy' && source.redirectAllowed && !Object.keys(headers).length) return redirect(address.href, mode);
+    if (selection.route !== 'proxy' && direct.redirectAllowed && !Object.keys(direct.headers).length) return redirect(direct.url, mode);
     mode = 'redirect-proxy';
   }
   if (!proxy || mode === 'server') return server;
-  const target = await delegatedUrl(proxy, { ...source, headers }, mode, window);
+  const target = await delegatedUrl(proxy, direct, mode);
   if (!target) return server;
-  return mode === 'redirect-proxy' ? redirect(target, mode) : proxyResult(target, contentType, server, window);
+  return mode === 'redirect-proxy' ? redirect(target, mode) : proxyResult(target, contentType, server);
 }

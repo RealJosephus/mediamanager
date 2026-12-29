@@ -11,6 +11,7 @@ import { failureProperty } from '../../src/core/operation-failure.js';
 import { vfsStreamResult } from '../../src/http/binary-result.js';
 import { remoteStaticRequestHeaders, remoteStaticStreamResult } from '../../src/playback/remote-static.js';
 import { bindStreamDelivery, bindStreamDeliveryQuery, negotiateStreamDelivery } from '../../src/playback/stream-delivery.js';
+import type { MatroskaProxy } from '../../src/playback/stream-proxy.js';
 import { BindingError } from '../../src/http/binding.js';
 import { proxyMedia } from '../../src/playback/proxy-media.js';
 import { StorageRegistry, VirtualFileSystem } from '../../src/storage/index.js';
@@ -111,7 +112,7 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
     try {
       const selection = req.url === '/raw' ? undefined : req.url === '/media' ? bindStreamDelivery('server') : bindStreamDelivery('server', '0-' + end, '1');
       const result = selection ? await negotiateStreamDelivery(reader, path, 'video/x-matroska', selection, undefined,
-        { requestHeaders: remoteStaticRequestHeaders(source) }) : original;
+        { matroskaProxy: { mode: 'built-in' }, requestHeaders: remoteStaticRequestHeaders(source) }) : original;
       await result.send(req, res);
     } catch (error) {
       if (failureProperty(error, 'status') === 502 && !res.headersSent) res.writeHead(502).end();
@@ -331,7 +332,8 @@ test('direct storage releases raw and filtered reads on a stall or disconnect be
   const source = await listen(t, createServer(async (req, res) => {
     try {
       const selection = req.url === '/filtered' ? bindStreamDelivery('server', '0-14', '1')! : bindStreamDelivery('server')!;
-      const result = await negotiateStreamDelivery(storage, req.url!, 'video/x-matroska', selection, undefined);
+      const result = await negotiateStreamDelivery(storage, req.url!, 'video/x-matroska', selection, undefined,
+        { matroskaProxy: { mode: 'built-in' } });
       await result.send(req, res);
     } catch (error) {
       if (failureProperty(error, 'status') === 504 && !res.headersSent) res.writeHead(504).end();
@@ -635,20 +637,48 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
     { pathPrefix: '/delegated', mode: 'redirect-proxy' },
   ] });
   const proxyConfiguration = { url: proxy, signingSecret };
+  const external = { mode: 'external', proxy: proxyConfiguration } as const;
+  const builtIn = { mode: 'built-in' } as const;
+  let streamProxy = proxyConfiguration;
+  let matroskaProxy: MatroskaProxy | undefined;
   const app = await listen(t, createServer(async (req, res) => {
     try {
       const { pathname, searchParams } = new URL(req.url!, 'http://localhost');
       const mimeType = 'video/x-matroska';
       const selection = bindStreamDelivery(searchParams.get('delivery') ?? undefined,
         searchParams.get('window') ?? undefined, searchParams.get('tracks') ?? undefined, searchParams.get('layout') ?? undefined);
-      const result = selection ? await negotiateStreamDelivery(vfs, pathname, mimeType, selection, proxyConfiguration)
+      const result = selection ? await negotiateStreamDelivery(vfs, pathname, mimeType, selection, streamProxy, { matroskaProxy })
         : vfsStreamResult(vfs, pathname, { contentType: mimeType });
       await result.send(req, res);
-    } catch (error) { res.destroy(error instanceof Error ? error : undefined); }
+    } catch (error) {
+      if (failureProperty(error, 'status') === 409 && !res.headersSent) res.writeHead(409).end();
+      else res.destroy(error instanceof Error ? error : undefined);
+    }
   }));
 
   const window = `delivery=auto&window=0-${bytes.length - 1}&tracks=1`;
-  for (const [prefix, mode] of [['/remote/private', 'server'], ['/remote', 'proxy-via-server'], ['/remotely', 'server']]) {
+  async function unavailable(response: Response) {
+    assert.equal(response.status, 409);
+    for (const field of ['location', 'x-stream-strip-mode', 'x-stream-window-range', 'x-stream-raw-bytes', 'x-stream-source-etag']) {
+      assert.equal(response.headers.get(field), null, field);
+    }
+    assert.equal((await response.arrayBuffer()).byteLength, 0);
+  }
+  for (const policy of [undefined, { mode: 'disabled' } as const, builtIn]) {
+    matroskaProxy = policy;
+    for (const route of ['auto', 'server', 'proxy']) for (const mount of ['remote', 'delegated', 'direct', 'remote/private']) {
+      const response = await fetch(`${app}/media/${mount}/movie.mkv?${window.replace('auto', route)}`, { redirect: 'manual' });
+      if (policy !== builtIn) await unavailable(response);
+      else {
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get('x-stream-strip-mode'), 'server');
+        assert.deepEqual(Buffer.from(await response.arrayBuffer()), stripped);
+      }
+    }
+  }
+  assert.equal(proxyReads, 0);
+  for (const [prefix, mode] of [['/remote/private', 'server'], ['/remotely', 'server'], ['/remote', 'proxy-via-server']]) {
+    matroskaProxy = mode === 'server' ? builtIn : external;
     const reply = await fetch(`${app}/media${prefix}/movie.mkv?${window}`);
     assert.equal(reply.status, 200);
     assert.equal(reply.headers.get('x-stream-strip-mode'), mode);
@@ -659,6 +689,13 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
     assert.deepEqual(Buffer.from(await reply.arrayBuffer()), stripped);
   }
   assert.equal(proxyReads, 1);
+  matroskaProxy = external;
+  await unavailable(await fetch(app + '/media/remote/private/movie.mkv?' + window));
+  // The selected window profile can differ from the ordinary stream proxy.
+  streamProxy = { url: proxy, signingSecret: 'another-raw-profile-signing-key' };
+  const tunnel = await fetch(app + '/media/delegated/movie.mkv?' + window.replace('auto', 'server'), { redirect: 'manual' });
+  assert.equal(tunnel.headers.get('x-stream-strip-mode'), 'proxy-via-server');
+  assert.deepEqual(Buffer.from(await tunnel.arrayBuffer()), stripped);
   const head = await fetch(app + '/media/remote/movie.mkv?' + window, { method: 'HEAD' });
   assert.equal(head.status, 200);
   assert.equal(head.headers.get('x-stream-strip-mode'), 'proxy-via-server');
@@ -666,12 +703,14 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   assert.equal(head.headers.get('etag'), null);
   assert.equal(head.headers.get('x-stream-source-etag'), '"fixture"');
   assert.equal((await head.arrayBuffer()).byteLength, 0);
+  streamProxy = proxyConfiguration;
   const marker = 'A'.repeat(43);
   for (storageOrigin of [null, marker, marker + ', ' + marker, 'B'.repeat(43), 'https://storage.example/file']) {
     const accepted = storageOrigin === marker || storageOrigin === null;
     for (const filtered of [false, true]) {
       const result = await fetch(app + '/media/remote/movie.mkv?' + (filtered ? window : 'delivery=auto'),
         filtered ? {} : { headers: { Range: 'bytes=5-9' } });
+      if (filtered && !accepted) { await unavailable(result); continue; }
       assert.equal(result.status, filtered ? 200 : 206);
       assert.equal(result.headers.get('x-stream-strip-mode'), accepted ? 'proxy-via-server' : 'server');
       assert.equal(result.headers.get('x-stream-storage-origin'), accepted ? storageOrigin : null);
@@ -681,18 +720,19 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   storageOrigin = undefined;
   returnRawWindow = true;
   const recovered = await fetch(app + '/media/remote/movie.mkv?' + window);
-  assert.equal(recovered.status, 200);
-  assert.equal(recovered.headers.get('x-stream-strip-mode'), 'server');
-  assert.deepEqual(Buffer.from(await recovered.arrayBuffer()), stripped);
+  await unavailable(recovered);
+  const original = await fetch(app + '/media/remote/movie.mkv?delivery=server', { headers: { Range: 'bytes=0-' + (bytes.length - 1) } });
+  assert.equal(original.status, 206);
+  assert.deepEqual(Buffer.from(await original.arrayBuffer()), bytes);
   returnRawWindow = false;
   for (windowFault of ['empty', 'oversized', 'framed']) {
     for (const method of ['GET', 'HEAD']) {
       const result = await fetch(app + '/media/remote/movie.mkv?' + window, { method });
+      if (windowFault !== 'framed') { await unavailable(result); continue; }
       assert.equal(result.status, 200);
-      assert.equal(result.headers.get('x-stream-strip-mode'), windowFault === 'framed' ? 'proxy-via-server' : 'server');
+      assert.equal(result.headers.get('x-stream-strip-mode'), 'proxy-via-server');
       assert.equal(result.headers.get('x-stream-raw-bytes'), String(bytes.length));
-      if (windowFault === 'framed') assert.equal(result.headers.get('content-length'), String(stripped.length));
-      else assert.notEqual(result.headers.get('content-length'), windowFault === 'empty' ? '0' : '1024');
+      assert.equal(result.headers.get('content-length'), String(stripped.length));
       assert.deepEqual(Buffer.from(await result.arrayBuffer()), method === 'HEAD' ? Buffer.alloc(0) : stripped);
     }
   }
@@ -700,15 +740,12 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
     'reserved-simple', 'reserved-group', 'fraction', 'combined', 'x-stream-retained-bytes', 'x-stream-stripped-tracks',
     'x-stream-stripped-bytes', 'ambiguous', 'date']) {
     const result = await fetch(app + '/media/remote/movie.mkv?' + window);
-    assert.equal(result.headers.get('x-stream-strip-mode'), 'server', windowFault);
-    assert.deepEqual(Buffer.from(await result.arrayBuffer()), stripped);
+    await unavailable(result);
   }
   windowFault = '';
   staleWindow = true;
   const current = await fetch(app + '/media/remote/movie.mkv?' + window, { headers: { 'If-Range': '"fixture"' } });
-  assert.equal(current.headers.get('x-stream-strip-mode'), 'server');
-  assert.equal(current.headers.get('x-stream-source-etag'), '"fixture"');
-  assert.deepEqual(Buffer.from(await current.arrayBuffer()), stripped);
+  await unavailable(current);
   staleWindow = false;
   for (const method of ['GET', 'HEAD']) {
     const url = app + '/media/remote/dated.mkv?';
@@ -727,7 +764,8 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
     for (const stale of [false, true]) {
       staleDate = stale;
       const result = await fetch(url + window, { method, headers: { 'If-Range': modified } });
-      assert.equal(result.headers.get('x-stream-strip-mode'), stale ? 'server' : 'proxy-via-server');
+      if (stale) { await unavailable(result); continue; }
+      assert.equal(result.headers.get('x-stream-strip-mode'), 'proxy-via-server');
       assert.equal(result.headers.get('x-stream-source-last-modified'), modified);
       assert.equal(result.headers.get('last-modified'), null);
       assert.equal(result.headers.get('x-stream-source-etag'), null);
@@ -738,11 +776,11 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   const sparse = Buffer.concat([stripped, Buffer.from([0xec, 0x84, 0, 0, 0, 11])]);
   windowFault = 'gap';
   const badGap = await fetch(app + '/media/remote/movie.mkv?' + window + '&layout=sparse');
-  assert.equal(badGap.headers.get('x-stream-strip-mode'), 'server');
-  assert.deepEqual(Buffer.from(await badGap.arrayBuffer()), sparse);
+  await unavailable(badGap);
   windowFault = '';
   // Track 257 shares its low byte with track 1. Do not select by truncated IDs.
   for (const prefix of ['/remote/private', '/remote', '/direct', '/delegated']) {
+    matroskaProxy = prefix === '/remote/private' ? builtIn : external;
     const response = await fetch(app + '/media' + prefix + '/movie.mkv?' + window.replace('tracks=1', 'tracks=257'));
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('x-stream-keep-tracks'), '257');
@@ -757,6 +795,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
     bytes[4] = size;
     for (const [prefix, mode] of [['/remote/private', 'server'], ['/remote', 'proxy-via-server'],
       ['/direct', 'redirect-proxy'], ['/delegated', 'redirect-proxy']]) {
+      matroskaProxy = mode === 'server' ? builtIn : external;
       const url = `${app}/media${prefix}/movie.mkv?${window}&layout=sparse`;
       for (const method of ['GET', 'HEAD']) {
         const result = await fetch(url, { method, headers: { 'If-Range': '"fixture"' } });
@@ -771,16 +810,12 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   }
   unknownTotal = true;
   const verified = await fetch(app + '/media/remote/movie.mkv?' + window + '&layout=sparse');
-  assert.equal(verified.headers.get('x-stream-strip-mode'), 'server');
-  assert.equal(verified.headers.get('x-stream-window-range'), `bytes 0-${bytes.length - 1}/${bytes.length}`);
-  assert.deepEqual(Buffer.from(await verified.arrayBuffer()), sparse);
+  await unavailable(verified);
   unknownTotal = false;
   wrongLayout = true;
   for (const layout of ['', '&layout=sparse']) {
     const result = await fetch(app + '/media/remote/movie.mkv?' + window + layout);
-    assert.equal(result.headers.get('x-stream-strip-mode'), 'server');
-    assert.equal(result.headers.get('x-stream-window-layout'), layout ? 'sparse' : null);
-    assert.deepEqual(Buffer.from(await result.arrayBuffer()), layout ? sparse : stripped);
+    await unavailable(result);
   }
   wrongLayout = false;
   for (const fault of rawFaults) {
