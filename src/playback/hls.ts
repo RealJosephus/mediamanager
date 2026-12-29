@@ -117,6 +117,18 @@ const cachePlan = (plan: HlsDeliveryPlan) => ({
   video: plan.video ? [lower(plan.video.Codec), String(plan.video.NalLengthSize ?? '')] : null,
 });
 
+// A retained tuner initially exposes one automatic AV pair (index -1).
+// MediaInfo can replace it with a complete, indexed track list while this
+// EVENT is playing. Polls of the same negotiated request must keep using the
+// original encoder and segment timeline. Explicit track/quality changes and
+// changes in the viewer's encoding permissions must still select a new job.
+function retainedEventKey(directory: string, itemId: string | undefined, source: HlsSource, userAgent: string | undefined,
+  { AccessToken: _accessToken, QueryString: _query, CanDeliverHlsSubtitle: _deliver, StreamOptions, ...settings }: HlsOptions & { QueryString?: string }) {
+  const sorted = (values: Record<string, unknown>) => Object.keys(values).sort().map(key => [key, values[key]]);
+  return createHash('sha256').update(json(['retained-event', directory, normalizeHlsId(itemId), source.LiveStreamId, source.Path,
+    userAgent, sorted(settings), sorted(StreamOptions ?? {})])).digest('hex');
+}
+
 function int64(value: unknown, field: string) {
   if (typeof value === 'number' && !Number.isSafeInteger(value) || typeof value !== 'bigint' && typeof value !== 'number' && typeof value !== 'string'
     || !/^-?\d+$/.test(String(value))) throw new TypeError(`${field} must be an Int64.`);
@@ -705,6 +717,7 @@ interface HlsJob extends HlsJobInput, TranscodeJob {
   removing?: Promise<void>;
   cleaning?: Promise<void>;
   eventStart?: Promise<void>;
+  releaseLiveStream?: boolean;
   isPaused?: boolean;
   sessionBound?: boolean;
   sessionAudio?: boolean;
@@ -880,7 +893,7 @@ export class HlsService {
       await job.tail; await Promise.all([...job.pendingReaders]);
       const errors: unknown[] = []; let directory: string | undefined;
       try { await job.done; } catch (error) { errors.push(error); }
-      if (job.eventId && job.options.LiveStreamId && job.done) {
+      if (job.releaseLiveStream && job.options.LiveStreamId) {
         try { await this.onEventStop?.(job.options.LiveStreamId, job.options.PlaySessionId, job.options.PlaybackUserId, job.options.DeviceId); }
         catch (error) { errors.push(error); }
       }
@@ -953,13 +966,17 @@ export class HlsService {
   eventPlaylist(source: HlsSource, virtualPath: string | undefined, options: HlsOptions, request: BinaryRequest, response: ServerResponse,
     { openRead, itemId, tunerHostId }: { openRead?: OpenLiveRead; itemId?: string; tunerHostId?: string | null } = {}) {
     return this.#track(async () => {
+      const { directory: cacheDirectory, available } = await this.#initialize();
+      if (!available) throw failure('unavailable', 'The HLS process is unavailable.');
+      const ownerItemId = itemId ?? source.Id ?? undefined;
+      const retainedKey = openRead && options.LiveInput && source.IsInfiniteStream && source.LiveStreamId
+        ? retainedEventKey(cacheDirectory, ownerItemId, source, request.headers['user-agent'], options) : undefined;
+      const retained = retainedKey ? this.#jobs.get(retainedKey) : undefined;
       const configuration = this.getEncodingOptions();
-      const plan: HlsExecutablePlan = { ...this.plan(source, options, configuration), execution: {
+      const plan: HlsExecutablePlan = retained?.plan ?? { ...this.plan(source, options, configuration), execution: {
         threads: getEncodingThreadCount(configuration, options.CpuCoreLimit), version: this.mediaEncoder.version,
         maxMuxingQueueSize: Math.max(128, configuration.MaxMuxingQueueSize ?? 128),
       } };
-      const { directory: cacheDirectory, available } = await this.#initialize();
-      if (!available) throw failure('unavailable', 'The HLS process is unavailable.');
       let version: string | null | undefined;
       const disc = !openRead && plan.discInput ? await resolveDiscInput(this.vfs, source.VideoType, requireVirtualMediaPath(virtualPath), this.#lifetime.signal) : undefined;
       if (plan.liveHttpHls && openRead) throw failure('not-supported', 'A live HLS manifest requires its HTTP origin.');
@@ -971,8 +988,7 @@ export class HlsService {
           version = conditionalReadVersion(this.vfs, inputPath, info);
         }
       }
-      const ownerItemId = itemId ?? source.Id ?? undefined;
-      const key = createHash('sha256').update(json(['event', cacheDirectory, ownerItemId ? normalizeHlsId(ownerItemId) : null,
+      const key = retainedKey ?? createHash('sha256').update(json(['event', cacheDirectory, ownerItemId ? normalizeHlsId(ownerItemId) : null,
         source.LiveStreamId || openRead ? [source.LiveStreamId ?? source.Id, source.Path] : virtualPath,
         version, disc ? undefined : this.#versionOwner(virtualPath, version), request.headers['user-agent'], options.DeviceId, options.PlaySessionId, options.PlaybackUserId, cachePlan(plan)])).digest('hex');
       const current = this.#jobs.get(key);
@@ -1219,6 +1235,14 @@ export class HlsService {
       for (const other of [...this.#jobs.values()]) if (other !== job
         && matchesJob(other, job.options.DeviceId, job.options.PlaySessionId, { userId: job.options.PlaybackUserId })) {
         if (job.audioTimeline && job.audioTimeline === other.audioTimeline && other.readers) continue;
+        // A track switch replaces the encoder, but the same playback still
+        // owns the tuner. Only its last event may release that reservation.
+        if (job.eventId && other.releaseLiveStream && job.options.LiveStreamId
+          && lower(job.options.LiveStreamId) === lower(other.options.LiveStreamId) && job.source.Path === other.source.Path
+          && job.options.PlaySessionId === other.options.PlaySessionId && job.options.DeviceId === other.options.DeviceId) {
+          other.releaseLiveStream = false;
+          job.releaseLiveStream = true;
+        }
         other.active = false; clearTimeout(other.idle); other.processController?.abort();
         if ((other.version == null || other.eventId) && !other.readers) await this.#remove(other);
         else if (!other.readers) this.#touch(other);
@@ -1232,6 +1256,7 @@ export class HlsService {
       job.initializationReady = false;
       this.jobs.activate(job);
       this.#reportProgress(job, undefined, 'start');
+      if (job.eventId && options.LiveStreamId) job.releaseLiveStream = true;
       job.done = this.#run(job, startNumber, runtimeTicks);
       // The job owner observes completion even when a resource failure occurs
       // between a reader's polling iterations. Removal still awaits this task.
