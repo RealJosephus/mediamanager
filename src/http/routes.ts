@@ -1326,7 +1326,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const snapshot = await sessions.getSessionUserSnapshot(context.params.sessionId, guid(context, 'userId', ''),
       { controllingSessionId: await currentSession(context) });
     return resourceSnapshot(context.request, 'session-viewer', snapshot.value, [context.auth.Token, snapshot.revision]);
-  }, { policy: 'RequiresElevation' });
+  });
   for (const [method, action] of [['POST', 'addUser'], ['DELETE', 'removeUser']] as const) add(method, viewerPath, async context => {
     const { headers } = context.request;
     const reviewed = !context.embyClient && (headers['if-match'] !== undefined || headers['if-none-match'] !== undefined);

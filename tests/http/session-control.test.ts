@@ -244,6 +244,110 @@ test('session viewer reviews bind the login, playback and membership without inv
   assert.deepEqual(runtime.sessions.getSession(id).AdditionalUsers, []);
 });
 
+test('a remote viewer can review, join and leave only their own membership on an authorized screen', async t => {
+  const { runtime, origin, user } = await setup();
+  const screen = await runtime.authentication.login({ Username: 'CoreFlowAdmin', Pw: 'isolated-core-flow-password' },
+    { Client: 'Jellyfin Web', Device: 'Receiver', DeviceId: 'den', Version: '1.0' }, { remoteEndPoint: '127.0.0.1' });
+  const socket = new WebSocket(origin.replace('http', 'ws') + '/socket?ApiKey=' + screen.AccessToken);
+  t.after(async () => { socket.terminate(); await runtime.close(); });
+  await once(socket, 'message', { signal: AbortSignal.timeout(10000) });
+  const capabilities = async (enabled: boolean) => {
+    const reply = await fetch(origin + '/Sessions/Capabilities/Full', {
+      method: 'POST', headers: { 'X-Emby-Token': screen.AccessToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ SupportsMediaControl: enabled, SupportsPersistentIdentifier: true, PlayableMediaTypes: ['Video'] }),
+    });
+    assert.equal(reply.status, 204);
+  };
+  await capabilities(true);
+  const id = screen.SessionInfo.Id;
+  const viewer = await runtime.users.createUser({ Name: 'MyViewer', Password: 'personal-device' });
+  const other = await runtime.users.createUser({ Name: 'AnotherPrivateViewer' });
+  const grant = { ...viewer.Policy, IsAdministrator: false, EnableRemoteControlOfOtherUsers: true, EnableAllDevices: true };
+  const revoked = { ...grant, EnableRemoteControlOfOtherUsers: false };
+  await runtime.users.updatePolicy(viewer.Id, revoked);
+  const own = await runtime.authentication.login({ Username: viewer.Name, Pw: 'personal-device' },
+    { Client: 'Jellyfin Web', Device: 'Handset', DeviceId: 'handset', Version: '1.0' }, { remoteEndPoint: '127.0.0.1' });
+  const headers = { 'X-Emby-Token': own.AccessToken };
+  const visible = async () => {
+    const list = await fetch(origin + '/Sessions?controllableByUserId=' + viewer.Id, { headers });
+    assert.equal(list.status, 200);
+    return (await list.json() as { Id: string }[]).some(row => row.Id === id);
+  };
+  const request = async (method: string, etag?: string, target = viewer.Id) => {
+    const reply = await fetch(origin + '/Sessions/' + id + '/User/' + target, {
+      method, signal: t.signal, headers: { ...headers, ...(etag && { 'If-Match': etag }) },
+    });
+    const body = await reply.text();
+    assert.equal(body.includes(other.Id) || body.includes(other.Name), false);
+    assert.equal(body.includes('Z:\\') || body.includes('AccessToken'), false);
+    return { status: reply.status, tag: reply.headers.get('etag'), body };
+  };
+  const review = async (joined: boolean) => {
+    const reply = await request('GET');
+    assert.equal(reply.status, 200);
+    assert.ok(reply.tag);
+    const { Session, User } = JSON.parse(reply.body);
+    assert.deepEqual(User, { Id: viewer.Id, Name: viewer.Name });
+    assert.equal(Session.Id, id);
+    assert.equal(Session.UserId, user.Id);
+    assert.deepEqual(Session.AdditionalUsers, joined ? [{ UserId: viewer.Id, UserName: viewer.Name }] : []);
+    assert.deepEqual(Session.NowPlayingItem, { Id: movie().Id.replaceAll('-', ''), Name: 'Movie' });
+    return reply.tag;
+  };
+  await runtime.sessions.addUser(id, other.Id);
+  await runtime.sessions.playbackStart(id, { ItemId: movie().Id, PlaySessionId: 'sharing', PositionTicks: 0 });
+  assert.equal(await visible(), false);
+  assert.equal((await request('GET')).status, 403);
+  await runtime.users.updatePolicy(viewer.Id, { ...grant, EnableAllDevices: false, EnabledDevices: ['handset'] });
+  assert.equal(await visible(), false);
+  assert.equal((await request('GET')).status, 403);
+  await runtime.users.updatePolicy(viewer.Id, grant);
+  assert.equal(await visible(), true);
+  const before = await review(false);
+  for (const method of ['GET', 'POST', 'DELETE']) {
+    assert.equal((await request(method, before, other.Id)).status, 403);
+    assert.equal((await request(method, before, user.Id)).status, 403);
+  }
+  await runtime.sessions.removeUser(id, other.Id);
+  await runtime.sessions.addUser(id, other.Id);
+  assert.equal((await request('POST', before)).status, 412);
+  const whileVisible = await review(false);
+  await capabilities(false);
+  assert.equal(await visible(), false);
+  assert.equal((await request('POST', whileVisible)).status, 403);
+  await capabilities(true);
+  const prior = await review(false);
+  const lookup = runtime.users.getUser.bind(runtime.users);
+  let changed = false;
+  runtime.users.getUser = async account => {
+    const selected = await lookup(account);
+    if (selected?.Username === user.Name) {
+      runtime.users.getUser = lookup;
+      await runtime.users.updatePolicy(viewer.Id, revoked);
+      changed = true;
+    }
+    return selected;
+  };
+  try { assert.equal((await request('POST', prior)).status, 403); }
+  finally { runtime.users.getUser = lookup; }
+  assert.equal(changed, true);
+  assert.deepEqual(runtime.sessions.getSession(id).AdditionalUsers.map(entry => entry.UserId), [other.Id]);
+  await runtime.users.updatePolicy(viewer.Id, grant);
+  const join = await review(false);
+  assert.equal((await request('POST', join)).status, 204);
+  assert.equal((await request('POST', join)).status, 412);
+  const joined = await review(true);
+  assert.deepEqual(runtime.sessions.getSession(id).AdditionalUsers.map(entry => entry.UserId), [other.Id, viewer.Id]);
+  await runtime.users.updatePolicy(viewer.Id, revoked);
+  // An existing viewer can still leave a screen they belong to.
+  assert.equal(await visible(), true);
+  assert.equal((await request('DELETE', joined)).status, 412);
+  assert.equal((await request('DELETE', await review(true))).status, 204);
+  assert.deepEqual(runtime.sessions.getSession(id).AdditionalUsers.map(entry => entry.UserId), [other.Id]);
+  assert.equal(await visible(), false);
+  assert.equal((await request('GET')).status, 403);
+});
+
 test('remote play and browse query binding matches the recorded native required and comma-collection branches', async () => {
   const { runtime, origin } = await setup();
   try {

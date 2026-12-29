@@ -107,7 +107,7 @@ function messageFactory(value: unknown): value is () => unknown {
 
 export class SessionService<Database extends SessionDatabase = SessionDatabase> extends EventEmitter<SessionEvents> {
   #sessions = new Map<string, SessionRecord>();
-  #reviewIds = new WeakMap<SessionRecord | SessionRecord['AdditionalUsers'], string>();
+  #reviewIds = new WeakMap<SessionRecord | SessionRecord['AdditionalUsers'] | SessionController, string>();
   #capabilities = new Map<string, SessionCapabilities>();
   #tail: Promise<unknown> = Promise.resolve();
   #timers = new Map<string, NodeJS.Timeout>();
@@ -539,6 +539,14 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     }
     return projected;
   }
+  #controllable(session: SessionRecord, controlled: SessionUser, requester: SessionUser | null) {
+    if (this.#sessions.get(session.Id) !== session || !supportsRemoteControl(session)) return false;
+    if (session.UserId === emptyGuid && !controlled.Policy?.EnableSharedDeviceControl) return false;
+    if (!requester) return true;
+    if (session.UserId !== emptyGuid && !requester.Policy?.EnableRemoteControlOfOtherUsers && !this.#contains(session, requester.Id)) return false;
+    return !session.DeviceId?.trim() || requester.Policy?.EnableAllDevices || requester.Policy?.IsAdministrator ||
+      requester.Policy?.EnabledDevices?.some(id => insensitive(id, session.DeviceId)) || !session.Capabilities.SupportsPersistentIdentifier;
+  }
   async getSessions(auth: SessionAuthentication, { deviceId, activeWithinSeconds, controllableByUserId, sessionId, isPlaying, includeAllSessionsIfAdmin }:
     { deviceId?: string | null; activeWithinSeconds?: number | null; controllableByUserId?: string | null;
       sessionId?: string | null; isPlaying?: boolean; includeAllSessionsIfAdmin?: boolean } = {}) {
@@ -562,10 +570,9 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
         user = delegate ? this.#users.get(guidN(delegate)) : controlled;
         if (!user || user.Policy?.IsDisabled || delegate && !user.Policy?.IsAdministrator) return [];
       }
-      result = result.filter(session => this.#sessions.get(session.Id) === session && supportsRemoteControl(session));
-      if (!controlled.Policy?.EnableSharedDeviceControl) result = result.filter((session) => session.UserId !== emptyGuid);
-      if (!auth.IsApiKey && !user?.Policy?.EnableRemoteControlOfOtherUsers) result = result.filter((session) => session.UserId === emptyGuid || this.#contains(session, user?.Id));
-      if (!auth.IsApiKey) result = result.filter((session) => user && (!session.DeviceId?.trim() || user.Policy?.EnableAllDevices || user.Policy?.IsAdministrator || user.Policy?.EnabledDevices?.some((id) => insensitive(id, session.DeviceId)) || !session.Capabilities.SupportsPersistentIdentifier));
+      const requester = auth.IsApiKey ? null : user;
+      if (requester === undefined) return [];
+      result = result.filter(session => this.#controllable(session, controlled, requester));
     } else if (!auth.IsApiKey && !user?.Policy?.IsAdministrator || includeAllSessionsIfAdmin === false) {
       result = result.filter(session => session.UserId === emptyGuid || this.#contains(session, user?.Id));
     }
@@ -616,7 +623,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
   }
   // Session ids are deterministic across logins. Additional users can also
   // leave and rejoin in the same order. Neither change may revive a review.
-  #reviewId(value: SessionRecord | SessionRecord['AdditionalUsers']) {
+  #reviewId(value: SessionRecord | SessionRecord['AdditionalUsers'] | SessionController) {
     let id = this.#reviewIds.get(value);
     if (!id) {
       id = randomUUID();
@@ -624,34 +631,53 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     }
     return id;
   }
+  #reviewActor(controller: SessionRecord, userId: string) {
+    if (controller.UserId === emptyGuid) return;
+    const actor = this.#users.get(controller.UserId);
+    if (!actor || actor.Policy?.IsDisabled || !actor.Policy?.IsAdministrator && !sameGuid(controller.UserId, userId)) {
+      throw failure(403, 'Forbidden');
+    }
+    return actor;
+  }
   #viewerSnapshot(session: SessionRecord, controller: SessionRecord, viewer: SessionUser) {
-    const actor = this.#users.get(controller.UserId), owner = this.#users.get(session.UserId);
-    if (controller.UserId !== emptyGuid && (!actor?.Policy?.IsAdministrator || actor.Policy.IsDisabled)
-        || !owner || owner.Policy?.IsDisabled) throw failure(403, 'Forbidden');
+    const actor = this.#reviewActor(controller, viewer.Id), owner = this.#users.get(session.UserId);
+    if (!owner || owner.Policy?.IsDisabled) throw failure(403, 'Forbidden');
+    const personal = actor && !actor.Policy?.IsAdministrator;
+    const active = personal ? session.Controllers.filter(entry => entry.supportsMediaControl && entry.isActive()) : [];
+    if (personal && (!active.length || !this.#controllable(session, actor, actor))) throw failure(403, 'Forbidden');
     const { Id, UserId, UserName, DeviceId, DeviceName, Client, AdditionalUsers, NowPlayingItem } = session;
     const itemId = mediaProperty(NowPlayingItem, 'Id'), title = mediaProperty(NowPlayingItem, 'Name');
+    const visible = personal ? AdditionalUsers.filter(member => sameGuid(member.UserId, viewer.Id)) : AdditionalUsers;
     const value = {
-      Session: { Id, UserId, UserName, DeviceId, DeviceName, Client, AdditionalUsers: structuredClone(AdditionalUsers),
+      Session: { Id, UserId, UserName, DeviceId, DeviceName, Client, AdditionalUsers: structuredClone(visible),
         NowPlayingItem: NowPlayingItem && { Id: typeof itemId === 'string' ? itemId : null, Name: typeof title === 'string' ? title : null } },
       User: { Id: guidN(viewer.Id), Name: viewer.Username },
     };
+    // A personal review reveals only the requesting viewer. A hidden guest
+    // changing or a remote receiver reconnecting still invalidates consent.
     const revision = [value, this.#reviewId(controller), this.#reviewId(session), this.#reviewId(AdditionalUsers),
+      personal && [AdditionalUsers, session.Capabilities.SupportsPersistentIdentifier, active.map(entry => this.#reviewId(entry))],
       session.PlaybackGeneration, session.PlayState.MediaSourceId, session.PlayState.LiveStreamId,
       this.#reports.get(Id)?.PlaySessionId, actor?.Policy, owner.Username, owner.Policy, viewer.Policy];
     return { value, revision };
   }
   async #sessionUser(sessionId: string, userId: string, operation: 'inspect' | 'add' | 'remove',
     { controllingSessionId, check }: SessionViewerEdit) {
-    const session = this.#session(sessionId), reviewing = operation === 'inspect' || !!check;
+    const reviewing = operation === 'inspect' || !!check;
     const attaching = operation === 'add' ? userId : undefined;
-    const controller = await this.#assertControl(session, controllingSessionId, attaching);
-    if (sameGuid(session.UserId, userId)) throw failure(400, 'The requested user is already the primary user of the session.');
+    let controller: SessionRecord | undefined;
     if (reviewing) {
-      if (!controller || session.UserId === emptyGuid) throw failure(403, 'Forbidden');
-      if (controller.UserId !== emptyGuid && controller !== session && !await this.#user(controller.UserId))
-        throw failure(403, 'Forbidden');
-      if (!await this.#user(session.UserId)) throw failure(403, 'Forbidden');
+      if (!controllingSessionId) throw failure(403, 'Forbidden');
+      controller = this.#session(controllingSessionId);
+      if (controller.UserId !== emptyGuid && !await this.#user(controller.UserId)) throw failure(403, 'Forbidden');
+      this.#reviewActor(controller, userId);
     }
+    const session = this.#session(sessionId);
+    if (controller) {
+      this.#checkControl(session, controller, attaching);
+      if (session.UserId === emptyGuid || controller !== session && !await this.#user(session.UserId)) throw failure(403, 'Forbidden');
+    } else controller = await this.#assertControl(session, controllingSessionId, attaching);
+    if (sameGuid(session.UserId, userId)) throw failure(400, 'The requested user is already the primary user of the session.');
     const loaded = reviewing || operation === 'add' ? await this.#user(userId) : undefined;
     // Account reads can race a replacement session or a revoked grant.
     // Check both endpoints, the revision and the edit in one synchronous turn.

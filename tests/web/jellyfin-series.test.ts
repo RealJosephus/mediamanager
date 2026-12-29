@@ -121,7 +121,7 @@ test('Jellyfin Web marks an episode watched and starts the series queue at the n
   let step = 'scan and sign in';
   const calls: Array<{ path: string; status: number; first?: string }> = [];
   t.after(() => t.diagnostic(JSON.stringify({ step, calls })));
-  const { fixture, page, check, sessionId, userRequest } = await administrator(t, undefined, 'series', tab => {
+  const { fixture, page, check, sessionId, userRequest, signIn } = await administrator(t, undefined, 'series', tab => {
     tab.on('response', response => {
       const url = new URL(response.url());
       if (response.request().method() !== 'OPTIONS' && /^\/(?:Shows|PlayedItems|Sessions\/Playing|Videos)\//iu.test(url.pathname))
@@ -186,9 +186,20 @@ test('Jellyfin Web marks an episode watched and starts the series queue at the n
   const created = await fixture.administratorRequest('/Users/New', { method: 'POST', body: { Name: 'Series guest', Password } });
   assert.equal(created.status, 200);
   const guest = await created.json();
+  assert.equal(guest.Policy.IsAdministrator, false);
+  const control = await fixture.administratorRequest('/Users/' + guest.Id + '/Policy', {
+    method: 'POST', body: { ...guest.Policy, EnableRemoteControlOfOtherUsers: true, EnableAllDevices: true },
+  });
+  assert.equal(control.status, 204);
+  const handset = await signIn(guest.Name, Password, guest.Id);
+  assert.notEqual(handset.sessionId, sessionId);
+  const screens = await handset.userRequest('/Sessions?controllableByUserId=' + guest.Id);
+  assert.equal(screens.status, 200);
+  const available = await screens.json() as { Id: string; UserId: string; SupportsRemoteControl: boolean }[];
+  assert.ok(available.some(screen => screen.Id === sessionId && screen.UserId === fixture.userId && screen.SupportsRemoteControl));
   const membership = '/Sessions/' + sessionId + '/User/' + guest.Id;
-  const inspect = async (attached: boolean) => {
-    const review = await userRequest(membership);
+  const inspect = async (attached: boolean, read = handset.userRequest) => {
+    const review = await read(membership);
     assert.equal(review.status, 200);
     const { Session, User } = await review.json();
     assert.equal(Session.Id, sessionId);
@@ -200,13 +211,15 @@ test('Jellyfin Web marks an episode watched and starts the series queue at the n
     return tag;
   };
   const guestData = async (episode: Episode) => {
-    const state = await fixture.administratorRequest('/Users/' + guest.Id + '/Items/' + episode.Id + '/UserData');
+    const state = await handset.userRequest('/UserItems/' + episode.Id + '/UserData');
     assert.equal(state.status, 200);
     return state.json();
   };
   const original = await inspect(false);
-  assert.equal((await userRequest(membership, { method: 'POST', ifMatch: original })).status, 204);
+  assert.notEqual(await inspect(false, userRequest), original);
+  assert.equal((await handset.userRequest(membership, { method: 'POST', ifMatch: original })).status, 204);
   assert.notEqual(await inspect(true), original);
+  await inspect(true, userRequest);
   assert.equal((await guestData(one)).Played, false);
   step = 'mark the premiere watched';
   assert.equal(await mark.getAttribute('data-played'), 'false');
@@ -217,8 +230,9 @@ test('Jellyfin Web marks an episode watched and starts the series queue at the n
   await details.locator('button[data-id="' + one.Id + '"][data-played="true"]').waitFor();
   assert.equal((await guestData(one)).Played, true);
   step = 'remove the guest before continuing the series';
-  assert.equal((await userRequest(membership, { method: 'DELETE', ifMatch: await inspect(true) })).status, 204);
+  assert.equal((await handset.userRequest(membership, { method: 'DELETE', ifMatch: await inspect(true) })).status, 204);
   assert.notEqual(await inspect(false), original);
+  await inspect(false, userRequest);
 
   step = 'discover a series beside the registered playlist folder';
   const roots = await fixture.administratorRequest('/Users/' + fixture.userId + '/Items?EnableImages=false');
