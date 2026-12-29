@@ -93,6 +93,10 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     phase = 'discover a live source and read through a growing file without opening a second tuner';
     const info = '/Items/' + entry.Id + '/PlaybackInfo';
     const playback = await read(info);
+    assert.equal(playback.MediaSources.length, 1);
+    const detailSources = (await read('/LiveTv/Recordings/' + entry.Id)).MediaSources;
+    assert.ok(detailSources.length > 0);
+    assert.ok(detailSources.every((source: { Type: string }) => source.Type === 'Placeholder'));
     const live = playback.MediaSources.find((source: { IsInfiniteStream?: boolean }) => source.IsInfiniteStream);
     assert.ok(live?.Id && live.Id !== entry.Id);
     assert.equal(live.Id, linked.ExternalId);
@@ -159,16 +163,53 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     assert.equal((await read(timerPath)).Status, 'InProgress');
     assert.equal(connections, 1);
 
-    phase = 'stop only the linked timer in the unmodified Web detail';
+    phase = 'play the recording from the unmodified Web detail';
     page.on('request', request => {
       const url = new URL(request.url());
-      if (url.origin === fixture.origin && request.method() === 'DELETE') deletes.push(url.pathname);
+      if (url.origin === fixture.origin && request.method() === 'DELETE' && url.pathname !== '/Videos/ActiveEncodings') {
+        deletes.push(url.pathname);
+      }
     });
     await page.goto(client.origin + '/index.html#/details?id=' + entry.Id + '&serverId=' + entry.ServerId);
     const detail = page.locator('#itemDetailPage:visible');
     const stop = detail.locator('.btnCancelTimer:visible');
     await stop.waitFor();
     assert.equal(await detail.locator('.btnDownload:visible').count(), 0);
+    assert.equal(await detail.locator('.selectSource option').count(), 0);
+    const posted = (endpoint: string) => page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === fixture.origin && url.pathname === endpoint && response.request().method() === 'POST';
+    });
+    const [negotiation, playing] = await Promise.all([
+      posted(info), posted('/Sessions/Playing'),
+      page.waitForFunction(() => {
+        const video = document.querySelector<HTMLVideoElement>('video.htmlvideoplayer');
+        return video && !video.paused && !video.error && video.readyState >= 2 && video.currentTime >= 2 && video.videoWidth === 320;
+      }),
+      detail.locator('.btnPlay:visible').first().click(),
+    ]);
+    assert.equal(negotiation.status(), 200);
+    const negotiated = await negotiation.json();
+    assert.deepEqual(negotiated.MediaSources.map((source: { Id: string }) => source.Id), [live.Id]);
+    assert.equal(negotiated.MediaSources[0].IsInfiniteStream, true);
+    assert.equal(playing.status(), 204);
+    const report = playing.request().postDataJSON();
+    assert.equal(report.ItemId, entry.Id);
+    assert.equal(report.MediaSourceId, live.Id);
+    assert.ok(report.PlaySessionId && report.PlaySessionId === negotiated.PlaySessionId);
+    assert.ok(!report.LiveStreamId);
+    phase = 'leave the player without cancelling the recorder';
+    const [stopped] = await Promise.all([posted('/Sessions/Playing/Stopped'), page.goBack()]);
+    assert.equal(stopped.status(), 204);
+    const last = stopped.request().postDataJSON();
+    assert.equal(last.PlaySessionId, report.PlaySessionId);
+    assert.equal(last.MediaSourceId, live.Id);
+    assert.ok(last.PositionTicks > 0);
+    await stop.waitFor();
+    assert.equal(connections, 1);
+    assert.equal((await read(timerPath)).Status, 'InProgress');
+    assert.deepEqual(deletes, []);
+    phase = 'stop only the linked timer in the unmodified Web detail';
     const [cancel] = await Promise.all([page.waitForResponse(response => {
       const url = new URL(response.url());
       return url.origin === fixture.origin && url.pathname === timerPath && response.request().method() === 'DELETE';
@@ -190,7 +231,8 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     const copy = await userRequest('/Items/' + entry.Id + '/Download');
     assert.equal(copy.status, 200);
     assert.deepEqual(Buffer.from(await copy.arrayBuffer()), bytes);
-    check({ recording: entry.Id, channel: channel.Id, timer: linked.Id, capturedBytes: bytes.length, segmentBytes: payload.length, deletes });
+    check({ recording: entry.Id, channel: channel.Id, timer: linked.Id, capturedBytes: bytes.length, segmentBytes: payload.length,
+      webPlayback: { mediaSource: last.MediaSourceId, position: last.PositionTicks, method: report.PlayMethod }, deletes });
     phase = 'complete';
   }));
 

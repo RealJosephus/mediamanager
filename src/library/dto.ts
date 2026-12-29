@@ -606,6 +606,12 @@ export async function mediaSources<State extends MediaSourceReadState>(item: Dto
     if (user && !sameId(version.item.Id, item.Id) && !await state.library!.isItemVisible(version.item, user, state)) continue;
     sources.push(await mediaSource(version.item, item, version.type, prefix, state, user, options, enablePathSubstitution));
   }
+  // BaseItem.GetMediaSources keeps static versions in the detail DTO, but
+  // marks the whole set as placeholders while the queried video is growing.
+  // Playback negotiation then retains only the live recording provider.
+  if (VIDEO_TYPES.has(item.Type) && options.activeRecordingInfo?.(item)) {
+    for (const source of sources) source.Type = 'Placeholder';
+  }
   sortMediaSources(sources, dtoId(item.Id));
   return user ? orderResumableMediaSource(item, sources, state, user) : sources;
 }

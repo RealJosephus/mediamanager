@@ -449,8 +449,15 @@ test('existing recordings match actual native manager and EF queries through Pos
     assert.equal(capture.CanDownload, false);
     assert.equal(capture.RunTimeTicks, null);
     assert.doesNotMatch(stringifyNativeJson(capture)!, /RunTimeTicks|capture-A|schedule-B/u);
+    const projected = await library.queryLiveTvRecordings({ isinprogress: true, fields: ['MediaSources'] },
+      { user, folderIds: folders.folderIds });
+    const placeholders = projected.Items.find(item => idKey(item.Id) === idKey(id(11)))?.MediaSources;
+    assert.ok(placeholders?.length);
+    assert.ok(placeholders.every(source => source.Type === 'Placeholder'));
+    assert.deepEqual(await library.getMediaSources(id(11), { user }), []);
     assert.equal(activeRecordings.Items.find(item => idKey(item.Id) === idKey(id(10)))?.Type, 'Movie');
     library.options.activeRecordingInfo = () => undefined;
+    assert.ok((await library.getMediaSources(id(11), { user })).some(source => idKey(source.Id) === idKey(id(11))));
     const finished = (await readActive()).Items.find(item => idKey(item.Id) === idKey(id(11)));
     assert.equal(finished?.Type, 'Episode');
     assert.equal(finished?.TimerId, undefined);
