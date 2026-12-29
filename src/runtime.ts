@@ -609,7 +609,7 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
   let liveTvMediaSources: LiveTvMediaSources | undefined, liveStreams: LiveStreamsService | undefined, liveStreamProbe: LiveStreamProbe | undefined;
   const playback = new PlaybackService({ library, vfs, identityMap, sidecarIdentityMap, sessions, activities, get configuration() { return currentConfiguration(); }, getEncodingOptions, getNetworkConfiguration, getSmartApiUrl, serverVersion, isLocalNetwork, probe, extraction, remux, hls,
     getStreamProxy: storage.getStreamProxy, getMatroskaProxy: storage.getMatroskaProxy,
-    getMatroskaRelayBase: () => network.getPublishedApiUrl(null),
+    getMatroskaRelayBase: host => network.getPeerApiUrl(host, address => listenerHost.getListeningApiUrl(address)),
     getLiveTvMediaSources: () => liveTvMediaSources, getLiveStreams: () => liveStreams });
   const chapterImages = probe && applicationPaths.metadataPath && new ChapterImages({ playback, probe, fileSystem, applicationPaths,
     getConfiguration: currentConfiguration, onError });

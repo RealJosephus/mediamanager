@@ -347,7 +347,7 @@ export async function negotiateStreamDelivery(storage: DeliveryStorage, path: st
       const { method } = request;
       const ifRange = request.headers['if-range'];
       if (method !== 'GET' && method !== 'HEAD' || Array.isArray(ifRange)) throw unavailableWindow();
-      const upstream = direct ?? relay?.issue(selected, {
+      const upstream = direct ?? await relay?.issue(selected, {
         method, range: `bytes=${window.start}-${window.end}`, ifRange,
         read: relayResult(storage, path, window, contentType, requestHeaders),
       });

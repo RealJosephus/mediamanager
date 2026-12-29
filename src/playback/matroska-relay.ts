@@ -27,17 +27,17 @@ interface PendingGrant extends Grant {
 // by PlaybackService. Dropping the entry also drops the storage reference.
 export class MatroskaRelay {
   #pending = new Map<string, PendingGrant>();
-  #published?: () => string | null;
+  #published?: (host: string) => Promise<string | null>;
   #selection?: () => MatroskaProxy;
   #closed = false;
 
-  constructor(published?: () => string | null, selection?: () => MatroskaProxy) {
+  constructor(published?: (host: string) => Promise<string | null>, selection?: () => MatroskaProxy) {
     this.#published = published;
     this.#selection = selection;
   }
 
-  #url() {
-    const base = this.#published?.();
+  async #url(proxy: ProxyCredentials) {
+    const base = await this.#published?.(new URL(proxy.url).hostname);
     if (!base || /[?#\\\s]/u.test(base)) return;
     const url = URL.parse(base);
     if (!url || !validStreamUrl(url)) return;
@@ -51,10 +51,10 @@ export class MatroskaRelay {
       && current.proxy.signingSecret === proxy.signingSecret && current.proxy.sealingSecret === proxy.sealingSecret;
   }
 
-  issue(proxy: ProxyCredentials, grant: Grant): StorageStreamSource | undefined {
+  async issue(proxy: ProxyCredentials, grant: Grant): Promise<StorageStreamSource | undefined> {
     if (this.#closed || this.#pending.size >= 2048 || !this.#active(proxy)) return;
-    const url = this.#url();
-    if (!url) return;
+    const url = await this.#url(proxy);
+    if (!url || this.#closed || this.#pending.size >= 2048 || !this.#active(proxy)) return;
     const token = randomBytes(32).toString('base64url');
     const lifetime = windowLifetimeSeconds * 1000;
     const expiresAt = Date.now() + lifetime;
@@ -63,7 +63,7 @@ export class MatroskaRelay {
     return { url, headers: { [header]: token }, expiresAt, redirectAllowed: false };
   }
 
-  redeem(request: BinaryRequest) {
+  async redeem(request: BinaryRequest) {
     const token = request.headers[header];
     const grant = typeof token === 'string' ? this.#pending.get(token) : undefined;
     if (!grant || typeof token !== 'string' || request.method !== grant.method || request.headers.range !== grant.range
@@ -73,7 +73,8 @@ export class MatroskaRelay {
     }
     this.#pending.delete(token);
     clearTimeout(grant.timeout);
-    if (!this.#active(grant.proxy) || this.#url() !== grant.url) throw httpError(404, 'Window unavailable.');
+    if (await this.#url(grant.proxy) !== grant.url || this.#closed || grant.expiresAt <= Date.now()
+      || !this.#active(grant.proxy)) throw httpError(404, 'Window unavailable.');
     return grant.read;
   }
 

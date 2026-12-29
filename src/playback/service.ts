@@ -100,7 +100,7 @@ interface PlaybackDependencies<Library extends PlaybackLibrary = PlaybackLibrary
   serverVersion?: string;
   getStreamProxy?: () => ProxyCredentials | undefined;
   getMatroskaProxy?: () => MatroskaProxy;
-  getMatroskaRelayBase?: () => string | null;
+  getMatroskaRelayBase?: (host: string) => Promise<string | null>;
   isLocalNetwork?(address: string | null | undefined): boolean;
   probe?: PlaybackProbe;
   extraction?: Pick<ExtractionService, 'supportsSubtitle' | 'subtitle' | 'attachment'>;

@@ -16,7 +16,8 @@ import { createTestRuntime } from '../helpers/runtime.ts';
 
 export const requiredValidationServices = ['postgres'];
 
-test('a local movie uses the selected filter and a sealed one-use reverse range under the published prefix', {
+for (const configured of [false, true]) test('a local movie uses one sealed reverse range through '
+  + (configured ? 'the published API prefix' : 'the actual listening port without a published URL'), {
   skip: !postgresTestConnectionString,
 }, async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'matroska-relay-'));
@@ -27,8 +28,8 @@ test('a local movie uses the selected filter and a sealed one-use reverse range 
   let base = '', proxyReads = 0;
   const ranges: (string | undefined)[] = [];
   const errors: unknown[] = [];
-  // The trusted published URL differs from the incoming Host. The proxy
-  // and a reverse proxy for the publication share this second listener.
+  // With an override, the proxy and the published API share a gateway.
+  // Automatic LAN selection must instead reach the server listener directly.
   const gateway = createServer(async (req, res) => {
     try {
       const url = new URL(req.url!, 'http://' + req.headers.host);
@@ -78,7 +79,7 @@ test('a local movie uses the selected filter and a sealed one-use reverse range 
     PresentationUniqueKey: idKey(Id), Data: '{"VideoType":"VideoFile"}',
     DateCreated: MIN_DATE, DateModified: MIN_DATE, DateLastSaved: MIN_DATE, DateLastRefreshed: MIN_DATE,
   }));
-  runtime = await createTestRuntime({ database, storageConfiguration, publicAddress: published + gatewayPath + '/',
+  runtime = await createTestRuntime({ database, storageConfiguration, publicAddress: configured ? published + gatewayPath + '/' : undefined,
     serverId: 'matroska-relay', programDataPath: path.join(root, 'program'), configurationDirectoryPath: path.join(root, 'config'),
     configuration: { UICulture: 'en-US', IsStartupWizardCompleted: true } });
   base = `http://127.0.0.1:${runtime.networkHost.listeners.find(entry => entry.scheme === 'http')!.port}`;
@@ -141,7 +142,7 @@ test('a local movie uses the selected filter and a sealed one-use reverse range 
     const payload = Buffer.from(ticket.split('.')[0], 'base64url').toString('utf8');
     for (const secret of [token, admin, signingSecret, sealingSecret, published, relayPath, 'movie.mkv']) assert.ok(!payload.includes(secret));
     const grant = await verifyProxyTicket(ticket, signingSecret, undefined, sealingSecret);
-    assert.equal(grant.url, published + gatewayPath + relayPath);
+    assert.equal(grant.url, (configured ? published + gatewayPath : base) + relayPath);
     assert.ok(grant.exp <= Math.floor(Date.now() / 1000) + 30);
     assert.equal(grant.mediaScope !== 'raw' && grant.mediaScope?.noRedirect, true);
     const sealed = await unsealUpstreamHeaders(grant.sealedHeaders!, sealingSecret);
@@ -160,7 +161,7 @@ test('a local movie uses the selected filter and a sealed one-use reverse range 
   const accepted = responses.find(value => value.status === 200)!;
   assert.equal(accepted.headers.get('x-stream-source-etag'), etag);
   assert.deepEqual(Buffer.from(await accepted.arrayBuffer()), filtered);
-  assert.deepEqual(ranges, [expectedRange, expectedRange]);
+  assert.deepEqual(ranges, configured ? [expectedRange, expectedRange] : []);
 
   const sparse = filter.replace('1,2,4', '1,3,4') + '&mkvLayout=sparse';
   const selected = Buffer.from(stripMatroskaClusterBuffer(cluster, [1, 3, 4], { preserveOffsets: true }).output);

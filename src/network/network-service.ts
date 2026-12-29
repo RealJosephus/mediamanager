@@ -114,6 +114,7 @@ export class NetworkService {
   #remote: NetworkSubnet[] = [];
   #interfaces: BoundInterface[] = [];
   #published: PublishedAddress[] = [];
+  #peerLookup?: { host: string; expires: number; addresses: Promise<readonly string[]> };
   #proxy: NetworkSubnet[] = [];
   #forwarded = false;
   #initialization?: Promise<void>;
@@ -175,6 +176,7 @@ export class NetworkService {
   }
 
   updateSettings(configuration: NetworkConfiguration) {
+    this.#peerLookup = undefined;
     const current = this.getNetworkConfiguration();
     this.#classifier = createNetworkClassifier({ ...configuration, EnableIPv4: current.EnableIPv4, EnableIPv6: current.EnableIPv6 });
     const remote = configuration.RemoteIPFilter;
@@ -323,6 +325,55 @@ export class NetworkService {
     if (this.publishedUrl != null && this.publishedUrl !== '') return trimSlashes(this.publishedUrl);
     const source = networkAddress(address), published = source && this.#publishedAddress(source);
     return published ? this.getLocalApiUrl(published.address, { port: published.port }) : null;
+  }
+
+  // Resolve a callback for an administrator-configured service. Only an
+  // explicit override or a directly connected LAN can provide a destination.
+  // Never reuse a playback client's Host or forwarded headers for this peer.
+  async getPeerApiUrl(host: string, listening: (address: string) => string) {
+    if (this.#closed) return null;
+    const fixed = this.getPublishedApiUrl(null);
+    if (fixed) return fixed;
+    const literal = networkAddress(host);
+    let peers: readonly string[];
+    if (literal) peers = [literal];
+    else {
+      if (this.#peerLookup?.host !== host || this.#peerLookup.expires <= Date.now()) {
+        const addresses = this.#resolvePeer(host);
+        this.#peerLookup = { host, expires: Date.now() + 30000, addresses };
+      }
+      const lookup = this.#peerLookup;
+      peers = await lookup.addresses;
+      if (this.#closed || this.#peerLookup !== lookup) return null;
+    }
+    const targets = new Set<string>();
+    for (const address of peers) {
+      const published = this.getPublishedApiUrl(address);
+      if (published) { targets.add(published); continue; }
+      if (!this.isInLocalNetwork(address) || linkLocal(address)) return null;
+      if (!familyEnabled(address, this.getNetworkConfiguration())) continue;
+      const match = this.#interfaces.filter(item => item.subnet.contains(address) && this.isInLocalNetwork(item.address)
+        && !linkLocal(item.address) && loopback(item.address) === loopback(address) && item.subnet.prefixLength > 0)
+        .sort((a, b) => b.subnet.prefixLength - a.subnet.prefixLength || byIndex(a, b))[0];
+      if (!match) return null;
+      const url = URL.parse(listening(match.address));
+      if (!url || networkAddress(url.hostname) !== match.address || url.port === '0') return null;
+      targets.add(url.href);
+    }
+    return targets.size === 1 ? [...targets][0] : null;
+  }
+
+  async #resolvePeer(host: string) {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const result = await Promise.race([
+        this.lookup(host, { all: true }),
+        new Promise<never>((_, reject) => { timer = setTimeout(reject, 2000).unref(); }),
+      ]);
+      const peers = result.map(({ address }) => networkAddress(address));
+      return peers.every(value => value !== null) ? peers : [];
+    } catch { return []; }
+    finally { clearTimeout(timer); }
   }
 
   getRequestInfo(request: NetworkRequest) {
