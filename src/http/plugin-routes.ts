@@ -229,12 +229,28 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
   });
   add('DELETE','/Packages/Installing/{packageId}',cancelPackage,options);
   add('POST','/Packages/Installing/{packageId}/Delete',cancelPackage,options);
-  add('GET','/Repositories',protect(context => configurationSnapshot(context, 'repositories', repositories())),
-    { ...options, corsExposeHeaders: ['ETag'] });
+  const repositoryView = (context: Pick<RouteContext, 'query' | 'embyClient'>) => {
+    const details = !context.embyClient && booleanValue(queryValue(context.query, 'includeNodeDetails'), 'includeNodeDetails', false);
+    return {
+      scope: details ? 'repositories/node' : 'repositories',
+      project: (rows: ServerConfigurationValues['PluginRepositories']) => {
+        const configured = rows ?? [];
+        if (!details) return { value: configured, revision: configured };
+        const value = plugins.catalog.repositories(configured);
+        return { value, revision: { configured, value } };
+      },
+    };
+  };
+  add('GET','/Repositories',protect(context => {
+    const { scope, project } = repositoryView(context);
+    const { value, revision } = project(repositories());
+    return configurationSnapshot(context, scope, value, revision);
+  }), { ...options, corsExposeHeaders: ['ETag'] });
   add('POST','/Repositories',protect(async (context: RouteContext<PluginRepositoryConfiguration[], undefined>)=>{
     if (!configurationStore) throw httpError(503,'Server configuration persistence is unavailable.');
+    const { scope, project } = repositoryView(context);
     await configurationStore.updatePluginRepositories(context.body,
-      configurationCheck(context.request, 'repositories', (current: ServerConfigurationValues) => current.PluginRepositories ?? []));
+      configurationCheck(context.request, scope, (current: ServerConfigurationValues) => project(current.PluginRepositories).revision));
     return noContent();
   }),{...body,bodyParameter:'repositoryInfos',bindBody:bindRepositories});
   const setVersionEnabled = (enabled: boolean) => protect(async (context: RouteContext) => {

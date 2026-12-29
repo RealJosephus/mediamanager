@@ -109,12 +109,16 @@ type CatalogEntry = { id: string; info: CatalogPackage; version: CatalogRelease 
 
 const archiveLimit = 32 * 1024 * 1024;
 export const builtinUrl = 'mediamanager://plugins/bundled';
+const bundledRepository = { Name: 'MediaManager', Url: builtinUrl, Enabled: true };
+function bundledEnabled(repositories: PluginRepositories) {
+  const rows = repositories?.filter(row => row?.Url === builtinUrl);
+  return !rows?.length || rows.length === 1 && !!rows[0]?.Enabled;
+}
 // An archive may have its own URL and the repository may have credentials.
 // Persist only the identity of the exact catalog that supplied this release.
 export const repositoryIdentity = (address: string) => createHash('sha256').update(address).digest('hex');
 export function updateRepository(repositories: PluginRepositories, source: string) {
-  if (source === repositoryIdentity(builtinUrl))
-    return repositories?.some(row => row?.Url === builtinUrl && !row.Enabled) ? undefined : builtinUrl;
+  if (source === repositoryIdentity(builtinUrl)) return bundledEnabled(repositories) ? builtinUrl : undefined;
   const matches = (repositories ?? []).filter(row => row?.Url && repositoryIdentity(row.Url) === source);
   const location = matches.length === 1 && matches[0]?.Enabled ? matches[0].Url : undefined;
   if (!location || !URL.canParse(location)) return;
@@ -324,18 +328,27 @@ export class PluginCatalog {
       }
     }
   }
+  repositories(configured: PluginRepositories) {
+    const rows = configured ?? [];
+    if (!this.host.preinstalled || rows.some(row => row?.Url === builtinUrl)) return rows;
+    return [{ ...bundledRepository }, ...rows];
+  }
   async #entries(repositories: PluginRepositories, signal: AbortSignal, serverVersion: string, source?: string) {
     signal = AbortSignal.any([signal, this.#lifetime.signal]);
     signal.throwIfAborted();
     const results: CatalogEntry[] = [];
-    if ((!source || source === repositoryIdentity(builtinUrl)) && this.host.preinstalled
-        && !repositories?.some(repository => repository?.Url === builtinUrl && !repository.Enabled)) {
-      for (const item of await localPackages(this.host.preinstalled, { Name: 'MediaManager', Url: builtinUrl }, signal)) results.push(item);
-    }
-    for (const repository of repositories ?? []) {
+    const rows = this.repositories(repositories);
+    const bundled = bundledEnabled(rows) && this.host.preinstalled;
+    for (const repository of rows) {
       signal.throwIfAborted();
-      if (!repository?.Enabled || !repository.Url || repository.Url === builtinUrl) continue;
+      if (!repository?.Enabled || !repository.Url) continue;
       if (source && repositoryIdentity(repository.Url) !== source) continue;
+      if (repository.Url === builtinUrl) {
+        if (bundled) {
+          for (const item of await localPackages(bundled, { ...repository, Url: builtinUrl }, signal)) results.push(item);
+        }
+        continue;
+      }
       try {
         const url = new URL(repository.Url);
         const location = { ...repository, Url: repository.Url };

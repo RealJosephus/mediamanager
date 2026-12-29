@@ -390,6 +390,10 @@ Keep credentials and private settings out of all page resources. Read and save c
 
 ## Automatic plugin updates
 
+`GET /Repositories` returns the saved list. Use `GET /Repositories?includeNodeDetails=true` to edit the effective catalog order. On servers with bundled packages the effective list includes `mediamanager://plugins/bundled` first by default. An explicit entry controls its name, position and enabled state. Saving the full list makes that entry explicit. Duplicate bundled entries suspend discovery and unattended updates from that location. Post the edited list with its `If-Match` header to the same URL. The two views use separate revisions.
+
+The first enabled catalog describing a plugin supplies the package metadata. Versions sort newest first with repository order breaking ties. Reordering does not transfer an existing update authorization to another repository.
+
 The `PluginUpdates` scheduled task runs at startup and once a day by default. Administrators can edit its triggers or run it on demand through Scheduled Tasks. Each plugin starts with automatic updates off. A package author cannot opt a server into running future code.
 
 Review `NodePackage.updates` in `GET /Plugins?includeNodeDetails=true`. Catalog installations expose an opaque `source`, a sanitized `address` and the current authorization in `enabled`. Only a uniquely configured, enabled HTTPS, local file or bundled catalog can supply unattended updates. When the address is absent you can still withdraw an existing authorization. A direct installation from a package directory has no catalog.

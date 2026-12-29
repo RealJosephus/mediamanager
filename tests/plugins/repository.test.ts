@@ -16,7 +16,7 @@ import yazl from 'yazl';
 import { ServerConfigurationStore } from '../../src/core/server-configuration-store.js';
 import { defaultConfiguration, parseConfigurationXml } from '../../src/core/configuration-xml.js';
 import { verifyRelease } from '../../src/plugins/package.js';
-import { localRepositoryPath, PluginCatalog, repositoryIdentity, updateAddress, type PackageEvent } from '../../src/plugins/repository.js';
+import { builtinUrl, localRepositoryPath, PluginCatalog, repositoryIdentity, updateAddress, type PackageEvent } from '../../src/plugins/repository.js';
 import { updatePlugins } from '../../src/tasks/plugin-update-task.js';
 import { createTestApplication } from '../helpers/application.ts';
 import { localStateStorage } from '../helpers/local-state-storage.ts';
@@ -71,8 +71,8 @@ test('local repository URLs resolve host files without treating a remote share a
   }
 });
 
-async function pluginHttpFixture(t: import('node:test').TestContext) {
-  const fixture = await pluginFixture(t), { root, host } = fixture;
+async function pluginHttpFixture(t: import('node:test').TestContext, preinstalled: string | false = false) {
+  const fixture = await pluginFixture(t, { preinstalled }), { root, host } = fixture;
   const configuration = defaultConfiguration('server');
   configuration.IsStartupWizardCompleted = true;
   const storage = await localStateStorage(root);
@@ -195,6 +195,50 @@ test('a package can publish a typed editor without publishing settings values or
   const restarted = await reopen();
   assert.deepEqual(restarted.configurationSnapshot('preferences').configuration, updated);
   assert.deepEqual(restarted.get('preferences').configuration, overrides);
+});
+
+test('the effective repository list governs package identity, tied releases and the bundled update grant', async t => {
+  const workspace = await pluginFixture(t);
+  const bundled = path.join(workspace.root, 'bundled'), local = path.join(workspace.root, 'local');
+  for (const [directory, author] of [[bundled, 'Bundled author'], [local, 'Other author']]) {
+    const target = path.join(directory, 'example');
+    await mkdir(target, { recursive: true });
+    await writeFile(path.join(target, 'package.json'), JSON.stringify({ ...manifest, author }));
+    await writeFile(path.join(target, 'index.js'), entry);
+    await writeFile(path.join(target, 'icon.png'), icon);
+  }
+  const { request, store } = await pluginHttpFixture(t, bundled);
+  const effective = '/Repositories?includeNodeDetails=true';
+  const defaults = { Name: 'MediaManager', Url: builtinUrl, Enabled: true };
+  const other = { Name: 'Local', Url: pathToFileURL(local).href, Enabled: true };
+  const rows = [other, { ...defaults, Name: 'Included' }];
+  const native = await request('GET', '/Repositories');
+  assert.deepEqual(await native.json(), []);
+  const view = await request('GET', effective);
+  assert.deepEqual(await view.json(), [defaults]);
+  const tag = view.headers.get('etag');
+  assert.ok(tag && tag !== native.headers.get('etag'));
+  const save = (next: typeof rows) => request('POST', effective, next, 'admin', { 'If-Match': tag });
+  assert.equal((await save(rows)).status, 204);
+  assert.equal((await save([defaults])).status, 412);
+  assert.deepEqual(await (await request('GET', '/Repositories')).json(), rows);
+  assert.deepEqual(parseConfigurationXml(await readFile(store.filename), 'server')!.PluginRepositories, rows);
+  const packages = async () => (await (await request('GET', '/Packages')).json())[0];
+  const catalog = await packages();
+  assert.equal(catalog.owner, 'Other author');
+  assert.deepEqual(catalog.versions.map((release: { repositoryName: string }) => release.repositoryName), ['Local', 'Included']);
+  const grant = repositoryIdentity(builtinUrl);
+  assert.equal(updateAddress(rows, grant), builtinUrl);
+  for (const configured of [[{ ...defaults, Enabled: false }, other], [defaults, other, defaults]]) {
+    assert.equal((await request('POST', '/Repositories', configured)).status, 204);
+    assert.equal(updateAddress(configured, grant), null);
+    const pkg = await packages();
+    assert.equal(pkg.versions.length, 1);
+    assert.equal(pkg.versions[0].repositoryUrl, other.Url);
+  }
+  assert.equal((await request('POST', '/Repositories', [other])).status, 204);
+  assert.deepEqual(await (await request('GET', effective)).json(), [defaults, other]);
+  assert.equal((await packages()).owner, 'Bundled author');
 });
 
 test('only the authorized release source can update an enabled plugin across restarts', async t => {
