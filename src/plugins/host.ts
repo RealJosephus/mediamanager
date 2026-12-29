@@ -23,7 +23,7 @@ import { buildPluginCapabilities, type PluginCapabilities, type PluginConfigurat
 import type { PluginFrameSource, PluginMediaFramesCapability } from './media-frames.js';
 import { scopedArchives } from './archives.js';
 import { scopedMemberLinks } from './member-links.js';
-import { activeSegmentServices, activeTunerAccess } from './domain-capabilities.js';
+import { activeSegmentServices, activeTunerAccess, userDataAccess } from './domain-capabilities.js';
 import { segmentProvider, SegmentProviderRegistry, type SegmentProviderActivation } from './segment-providers.js';
 import { hostedPlaybackObserver, type HostedPlaybackObserver } from './playback-observer.js';
 import { hostedLibraryObserver, type HostedLibraryObserver } from './library-observer.js';
@@ -553,7 +553,7 @@ class PluginScope {
 // use them. Activation-only services are exposed exclusively by wrappers below.
 const capabilityLifetime = {
   liveTv: 'activation', liveTvSources: 'service', fileSystem: 'service', metadataFiles: 'service',
-  users: 'service', userData: 'service', library: 'service', mediaSegments: 'activation', mediaAnalysis: 'activation',
+  users: 'service', userData: 'activation', library: 'service', mediaSegments: 'activation', mediaAnalysis: 'activation',
   mediaFrames: 'activation', channelImages: 'activation', folderArtwork: 'activation', albumArtwork: 'activation',
   memberLinks: 'activation', imageSize: 'activation', archives: 'activation',
   metadata: 'service', metadataEnabled: 'service', folderValidationEnabled: 'service', seriesLifecycle: 'activation',
@@ -561,8 +561,13 @@ const capabilityLifetime = {
   configuration: 'service', serverVersion: 'service',
 } as const satisfies Record<keyof PluginCapabilities, 'service' | 'activation'>;
 
+function metadataCapabilities(services: unknown, scope: PluginScope) {
+  const userData = failureProperty(services, 'userData') as PluginCapabilities['userData'];
+  return { ...metadataLifecycleAccess(services, scope), ...userData && { userData: userDataAccess(userData, scope) } };
+}
+
 function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScope,
-  lifecycle?: ReturnType<typeof metadataLifecycleAccess>, tunerShutdown?: AbortSignal): PluginCapabilities {
+  lifecycle?: ReturnType<typeof metadataCapabilities>, tunerShutdown?: AbortSignal): PluginCapabilities {
   const frames = capabilities.mediaFrames;
   const channelImages = capabilities.channelImages;
   const folders = capabilities.folderArtwork, albums = capabilities.albumArtwork;
@@ -869,7 +874,7 @@ export class PluginHost {
   #activations = new AbortController();
   #tunerReaders = new AbortController();
   #services: PluginCapabilities | undefined;
-  #lifecycle?: (scope: PluginScope) => ReturnType<typeof metadataLifecycleAccess>;
+  #lifecycle?: (scope: PluginScope) => ReturnType<typeof metadataCapabilities>;
   #sinks=new Map<PluginExtensionKind, ExtensionSink>();
   #pages=new PluginPageRegistry();
   #segmentProviders: SegmentProviderRegistry;
@@ -1063,7 +1068,7 @@ export class PluginHost {
   async connect(services: unknown) {
     const capabilities = buildPluginCapabilities(services);
     this.#services = capabilities;
-    this.#lifecycle = scope => metadataLifecycleAccess(services, scope);
+    this.#lifecycle = scope => metadataCapabilities(services, scope);
     for(const [id,active]of [...this.#active])try{await this.#runReady(active,capabilities);}
     catch(e){await this.#stop(id).catch(cleanup=>this.onError(cleanup));this.#failures.set(id,failureMessage(e));this.onError(e);}
   }

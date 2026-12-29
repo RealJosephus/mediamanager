@@ -178,6 +178,8 @@ Library maintenance queries return bounded batches. Release each batch with `awa
 
 Metadata importers can use `userData.readTransient` and `userData.mutate(userId, item, change, 'Import')`. The callback receives a private copy of `Played`, `PlayCount` and `LastPlayedDate`. The host commits those fields together and emits the user data event. Throwing from the callback rolls back the import.
 
+Use the `userData` capability provided to the current activation. Retirement rejects further calls with `AbortError`, rolls back imports still inside the transaction and drains pending operations before replacement. Previously committed history is preserved. Cache maintenance outside an activation has no user data access.
+
 ## Series metadata and virtual children
 
 An active provider can use `seriesLifecycle.load(series)` to read a series and enumerate its descendants. Use `for await` over `(await state.recursive()).pages()` and `withItemAtOrdinal` for one-based lookups. Keep a second sequence with `state.createItemSequence()` when your pass creates new items that must retain their native state across pages. Capture each item with a positive bigint ordinal. Close each sequence you create, then the series state, in `finally`. Closing the state also releases any remaining cursors and sequences.

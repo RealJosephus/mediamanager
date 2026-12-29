@@ -9,12 +9,15 @@ import { nativeTextBytes } from '../../src/database/native-text.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { DomainStore } from '../../src/database/domain-store.js';
 import { tableDefinition } from '../../src/database/model.js';
 import { fixtureRow } from '../database/fixtures.ts';
 import { UserDataService, hydrateItem, guidN, sameGuid, userDataKeys, readUserData, saveUserData, itemVersions, applyVersionUserData, userDataDto } from '../../src/sessions/user-data.js';
 import { SessionService } from '../../src/sessions/service.js';
-import { buildPluginCapabilities } from '../../src/plugins/plugin-context.js';
+import { buildPluginCapabilities, type PluginCapabilities, type PluginUserDataCapability } from '../../src/plugins/plugin-context.js';
+import { fixturePackage, pluginFixture } from '../plugins/fixture.ts';
 import { stringifyNativeJson } from '../../src/core/json.js';
 import reference from './fixtures/http-reference.json' with { type: 'json' };
 import { nativeGuid } from '../../src/users/native.js';
@@ -185,6 +188,76 @@ test('playback resets both saved indices for a reported disabled selection after
       assert.deepEqual(await read(SECOND, ITEM), [[2, -1, 0n]]);
       assert.deepEqual(await read(USER, ALTERNATE), [[2, -1, 0n]]);
     }
+  } finally { await sessions.close(); await db.close(); }
+});
+
+test('a replaced importer rolls back pending history before its successor can write', { timeout: 60000 }, async t => {
+  const db = await createPostgresTestDatabase(t, 'plugin_history_retirement');
+  const { sessions, userData } = await services(db);
+  try {
+    const active: Array<{ api: PluginUserDataCapability; signal: AbortSignal }> = [], cleanup: PluginCapabilities[] = [];
+    const fixture = await pluginFixture(t, { options: { fixture: {
+      ready: (api: PluginUserDataCapability, signal: AbortSignal) => active.push({ api, signal }),
+      cleanup: (services: PluginCapabilities) => cleanup.push(services),
+    } } });
+    const directory = await fixturePackage(fixture.root);
+    await writeFile(path.join(directory, 'index.js'), [
+      'export function activate(context) { context.onReady(api => context.options.ready(api.userData, context.signal)); }',
+      'export function clearCache(context, api) { context.options.cleanup(api); }',
+    ].join('\n'));
+    await fixture.host.connect({ userData });
+    await fixture.host.install(directory);
+    const movie = { Id: ITEM, Type: 'Movie' };
+    const saved: number[] = [];
+    userData.on('UserDataSaved', event => saved.push(event.UserData.PlayCount));
+    await active[0].api.mutate(USER, movie, draft => { draft.PlayCount = 3; }, 'Import');
+    for (const phase of ['callback', 'write']) {
+      const { api, signal } = active.at(-1)!;
+      const { mutate, userExists, readTransient } = api;
+      const pending = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+      const stopped = Promise.withResolvers<void>();
+      signal.addEventListener('abort', () => stopped.resolve(), { once: true });
+      const hold = () => { pending.resolve(); return finish.promise; };
+      const original = userData.mutate.bind(userData);
+      // Run the real SQL transaction, including an abort after the plugin's
+      // callback has already returned and before the service writes its rows.
+      if (phase === 'write') userData.mutate = (id, item, change, reason, current) =>
+        original(id, item, async (data, database) => {
+          const result = await change(data, database);
+          await hold();
+          return result;
+        }, reason, current);
+      const rejected = assert.rejects(mutate(USER, movie, async draft => {
+        draft.PlayCount = 20;
+        if (phase === 'callback') await hold();
+      }, 'Import'), { name: 'AbortError' });
+      let replacing: Promise<unknown> | undefined;
+      try {
+        await pending.promise;
+        replacing = fixture.host.clearCache('fixture');
+        await stopped.promise;
+        assert.equal(active.at(-1)!.api, api);
+        await assert.rejects(userExists!(USER), { name: 'AbortError' });
+        await assert.rejects(readTransient(USER, movie), { name: 'AbortError' });
+        await assert.rejects(mutate(USER, movie, () => assert.fail('Retired importer called'), 'Import'), { name: 'AbortError' });
+      } finally {
+        finish.resolve();
+        await Promise.all([replacing, rejected]);
+        userData.mutate = original;
+      }
+      assert.equal('userData' in cleanup.at(-1)!, false);
+      const next = active.at(-1)!.api;
+      assert.notEqual(next, api);
+      assert.equal(await next.userExists!(USER), true);
+      assert.equal((await next.readTransient(USER, movie)).PlayCount, 3);
+      assert.deepEqual(saved, [3]);
+    }
+    const final = active.at(-1)!.api;
+    await final.mutate(USER, movie, draft => { draft.PlayCount++; }, 'Import');
+    await fixture.host.uninstall('fixture');
+    await assert.rejects(final.readTransient(USER, movie), { name: 'AbortError' });
+    assert.equal((await userData.get(USER, ITEM))!.PlayCount, 4);
+    assert.deepEqual(saved, [3, 4]);
   } finally { await sessions.close(); await db.close(); }
 });
 

@@ -24,6 +24,17 @@ type ImportState = Pick<UserDataValues, 'LastPlayedDate' | 'PlayCount' | 'Played
 const importState = ({ LastPlayedDate, PlayCount, Played }: ImportState): ImportState =>
   ({ LastPlayedDate, PlayCount, Played });
 
+interface Activation {
+  controller: AbortController;
+  track<T>(value: PromiseLike<T>): Promise<Awaited<T>>;
+}
+
+// Only the host supplies the final transaction guard. It runs both before
+// loading the row and after the write, immediately before commit.
+interface ImportService extends PluginUserDataCapability {
+  mutate(...args: [...Parameters<PluginUserDataCapability['mutate']>, current?: () => boolean]): Promise<unknown>;
+}
+
 // UserDataService attaches all persisted account rows to its own working item
 // after committing. Never let it write those rows onto a plugin-owned object.
 function importItem(source: object, includeSeries = true): object {
@@ -32,7 +43,7 @@ function importItem(source: object, includeSeries = true): object {
     'SupportsPlayedStatus', 'SupportsPositionTicksResume', 'SourceType', 'ExternalId', 'IsSeries',
     'EpisodeTitle', 'Name', 'ParentIndexNumber', 'IndexNumber', 'Album', 'AlbumArtists', 'ProviderIds',
     'SeriesId', 'PrimaryVersionId']) {
-    if (key in source) item[key] = failureProperty(source, key);
+    if (key in source) item[key] = structuredClone(failureProperty(source, key));
   }
   if (includeSeries && Object.hasOwn(source, 'Series')) {
     const series = failureProperty(source, 'Series');
@@ -41,24 +52,44 @@ function importItem(source: object, includeSeries = true): object {
   return item;
 }
 
-export function userDataAccess(service: PluginUserDataCapability): PluginUserDataCapability {
+export function userDataAccess(service: ImportService, owner?: Activation): PluginUserDataCapability {
+  const check = () => { owner?.controller.signal.throwIfAborted(); return true; };
+  async function run<T>(operation: () => Promise<T>) {
+    check();
+    const result = operation();
+    return owner ? owner.track(result) : result;
+  }
   const api: PluginUserDataCapability = {
-    ...operations(service, ['userExists']),
-    async readTransient(userId, item) {
-      return importState(await service.readTransient(userId, importItem(item)));
+    ...(typeof service.userExists === 'function' && {
+      userExists: (id: string) => run(async () => {
+        const exists = await service.userExists!(id);
+        check();
+        return exists;
+      }),
+    }),
+    readTransient(userId, item) {
+      return run(async () => {
+        const current = await service.readTransient(userId, importItem(item));
+        check();
+        return importState(current);
+      });
     },
-    async mutate(userId, item, change, reason) {
-      if (reason !== 'Import' || typeof change !== 'function') throw new TypeError('Expected a user data import.');
-      await service.mutate(userId, importItem(item), async current => {
-        // The domain callback also receives its transaction. The plugin gets
-        // one detached value and can only apply the three import fields.
-        const draft = importState(current);
-        await change(draft);
-        const { Played, PlayCount, LastPlayedDate } = draft;
-        if (typeof Played !== 'boolean' || !Number.isInteger(PlayCount) || PlayCount < -2147483648 || PlayCount > 2147483647 ||
-          LastPlayedDate !== null && typeof LastPlayedDate !== 'string') throw new TypeError('Invalid imported playback state.');
-        Object.assign(current, { Played, PlayCount, LastPlayedDate });
-      }, 'Import');
+    mutate(userId, item, change, reason) {
+      return run(async () => {
+        if (reason !== 'Import' || typeof change !== 'function') throw new TypeError('Expected a user data import.');
+        await service.mutate(userId, importItem(item), async current => {
+          // The domain callback also receives its transaction. The plugin gets
+          // one detached value and can only apply the three import fields.
+          check();
+          const draft = importState(current);
+          await change(draft);
+          check();
+          const { Played, PlayCount, LastPlayedDate } = draft;
+          if (typeof Played !== 'boolean' || !Number.isInteger(PlayCount) || PlayCount < -2147483648 || PlayCount > 2147483647 ||
+            LastPlayedDate !== null && typeof LastPlayedDate !== 'string') throw new TypeError('Invalid imported playback state.');
+          Object.assign(current, { Played, PlayCount, LastPlayedDate });
+        }, 'Import', owner ? check : undefined);
+      });
     },
   };
   return Object.freeze(api);
@@ -152,10 +183,8 @@ export function tunerAccess(service: TunerConfigurationService): TunerConfigurat
   });
 }
 
-interface TunerOwner {
-  controller: AbortController;
+interface TunerOwner extends Activation {
   closeFailures: unknown[];
-  track<T>(value: PromiseLike<T>): Promise<Awaited<T>>;
 }
 
 /** Tuner reads reserve the configuration service until released. Reclaim
