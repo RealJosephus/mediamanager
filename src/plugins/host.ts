@@ -23,7 +23,7 @@ import { buildPluginCapabilities, type PluginCapabilities, type PluginConfigurat
 import type { PluginFrameSource, PluginMediaFramesCapability } from './media-frames.js';
 import { scopedArchives } from './archives.js';
 import { scopedMemberLinks } from './member-links.js';
-import { activeSegmentServices, activeTunerAccess, userDataAccess } from './domain-capabilities.js';
+import { activeSegmentServices, activeTunerAccess, libraryAccess, userDataAccess } from './domain-capabilities.js';
 import { segmentProvider, SegmentProviderRegistry, type SegmentProviderActivation } from './segment-providers.js';
 import { hostedPlaybackObserver, type HostedPlaybackObserver } from './playback-observer.js';
 import { hostedLibraryObserver, type HostedLibraryObserver } from './library-observer.js';
@@ -553,7 +553,7 @@ class PluginScope {
 // use them. Activation-only services are exposed exclusively by wrappers below.
 const capabilityLifetime = {
   liveTv: 'activation', liveTvSources: 'service', fileSystem: 'service', metadataFiles: 'service',
-  users: 'service', userData: 'activation', library: 'service', mediaSegments: 'activation', mediaAnalysis: 'activation',
+  users: 'service', userData: 'activation', library: 'activation', mediaSegments: 'activation', mediaAnalysis: 'activation',
   mediaFrames: 'activation', channelImages: 'activation', folderArtwork: 'activation', albumArtwork: 'activation',
   memberLinks: 'activation', imageSize: 'activation', archives: 'activation',
   metadata: 'service', metadataEnabled: 'service', folderValidationEnabled: 'service', seriesLifecycle: 'activation',
@@ -563,7 +563,9 @@ const capabilityLifetime = {
 
 function metadataCapabilities(services: unknown, scope: PluginScope) {
   const userData = failureProperty(services, 'userData') as PluginCapabilities['userData'];
-  return { ...metadataLifecycleAccess(services, scope), ...userData && { userData: userDataAccess(userData, scope) } };
+  const library = failureProperty(services, 'library') as PluginCapabilities['library'];
+  return { ...metadataLifecycleAccess(services, scope), ...userData && { userData: userDataAccess(userData, scope) },
+    ...library && { library: libraryAccess(library, scope) } };
 }
 
 function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScope,

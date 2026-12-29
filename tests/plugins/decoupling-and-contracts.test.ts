@@ -16,7 +16,7 @@ import { validateSubtitleExtension, type SubtitleExtension, type SubtitleRespons
 import { activate as activateSegments, scanSegments } from '../../plugins/skip-segments/index.js';
 import { testDouble } from '../helpers/test-double.ts';
 import { fixturePackage, pluginFixture } from './fixture.ts';
-import type { PluginStateStore } from '@mediamanager/plugin-sdk/plugin-context';
+import type { PluginCapabilities, PluginLibraryRepositoryCapability, PluginStateStore } from '@mediamanager/plugin-sdk/plugin-context';
 
 test('a replaced package drains its writes and cannot modify state through a retired store', { timeout: 30000 }, async t => {
   const stores: PluginStateStore[] = [];
@@ -194,6 +194,79 @@ test('domain capabilities keep their receivers but drop nested stores, adapters 
   await Promise.all([batch.state.dispose(), batch.state.dispose()]);
   assert.equal(releases, 2);
   assert.equal(closed, 0);
+});
+
+test('provider batches and recursive validation belong to the plugin that opened them', { timeout: 30000 }, async t => {
+  const active: PluginLibraryRepositoryCapability[] = [], maintenance: PluginCapabilities[] = [];
+  const fixture = await pluginFixture(t, { options: { fixture: {
+    ready: (catalog: PluginLibraryRepositoryCapability) => active.push(catalog),
+    cleanup: (api: PluginCapabilities) => maintenance.push(api),
+  } } });
+  const source = await fixturePackage(fixture.root);
+  await fs.writeFile(path.join(source, 'index.js'), [
+    'export function activate(context) { context.onReady(api => context.options.ready(api.library)); }',
+    'export function clearCache(context, api) { context.options.cleanup(api); }',
+  ].join('\n'));
+  const item = newNativeItemEntity('MediaBrowser.Controller.Entities.TV.Series');
+  const releases: string[] = [], progress: number[] = [];
+  const pending = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>(), interrupted = Promise.withResolvers<void>();
+  const batch = (id: string) => ({ total: 1, candidateIds: [id], state: {
+    byId: new Map([[id, item]]), async dispose() { releases.push(id); },
+  } });
+  const library: PluginLibraryRepositoryCapability = {
+    async queryProviderItemsBatch({ types }) { return batch(types[0]); },
+    async queryProviderSeriesMaintenanceBatch({ enabledLibraryKeys }) {
+      pending.resolve();
+      await finish.promise;
+      return batch(enabledLibraryKeys[0]);
+    },
+    async countSeasonEpisodes() { return 7n; },
+    async validateChildren(target, options) {
+      assert.equal(target, item);
+      assert.equal('allowRemoveRoot' in options, false);
+      assert.equal('collectionType' in options, false);
+      options.reportProgress(30);
+      assert.ok(options.signal);
+      await new Promise<void>(resolve => options.signal!.addEventListener('abort', () => resolve(), { once: true }));
+      interrupted.resolve();
+      assert.throws(() => options.reportProgress(90), { name: 'AbortError' });
+    },
+  };
+  await fixture.host.connect({ library });
+  await fixture.host.install(source);
+  const { queryProviderItemsBatch: items, queryProviderSeriesMaintenanceBatch: series, validateChildren, countSeasonEpisodes } = active[0];
+  assert.ok(items && series && validateChildren && countSeasonEpisodes);
+  const closed = await items({ types: ['Movie'] }), abandoned = await items({ types: ['Episode'] });
+  await Promise.all([closed.state.dispose(), closed.state.dispose()]);
+  assert.deepEqual(releases, ['Movie']);
+  const options = { MetadataRefreshMode: 'Default', ImageRefreshMode: 'ValidationOnly', IsAutomated: true, recursive: true,
+    reportProgress(value: number) { progress.push(value); }, allowRemoveRoot: true, collectionType: 'movies' } as const;
+  const caller = new AbortController();
+  const cancelled = assert.rejects(Promise.resolve(validateChildren(item, { ...options, signal: caller.signal })), { name: 'AbortError' });
+  const keys = ['Series'];
+  const late = assert.rejects(series({ providerId: 'Example', enabledLibraryKeys: keys }), { name: 'AbortError' });
+  await pending.promise;
+  keys[0] = 'Changed';
+  const replacement = fixture.host.clearCache('fixture');
+  try {
+    await interrupted.promise;
+    assert.equal(caller.signal.aborted, false);
+    assert.deepEqual(progress, [30]);
+    assert.equal(active.length, 1);
+    assert.equal(maintenance.length, 0);
+    await assert.rejects(items({ types: ['Movie'] }), { name: 'AbortError' });
+    await assert.rejects(countSeasonEpisodes(item), { name: 'AbortError' });
+    await assert.rejects(Promise.resolve(validateChildren(item, options)), { name: 'AbortError' });
+  } finally { finish.resolve(); }
+  await Promise.all([late, cancelled, replacement]);
+  await abandoned.state.dispose();
+  assert.deepEqual(releases.sort(), ['Episode', 'Movie', 'Series']);
+  assert.equal('library' in maintenance[0], false);
+  assert.equal(await active[1].countSeasonEpisodes!(item), 7n);
+  const last = await active[1].queryProviderItemsBatch!({ types: ['Season'] });
+  await fixture.host.uninstall('fixture');
+  await last.state.dispose();
+  assert.deepEqual(releases, ['Episode', 'Movie', 'Series', 'Season']);
 });
 
 test('the global segment scan and the provider schedule serialize access to the analysis cache', async () => {

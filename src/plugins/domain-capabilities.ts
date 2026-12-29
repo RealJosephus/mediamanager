@@ -1,4 +1,4 @@
-import { failureProperty } from '../core/operation-failure.js';
+import { failureProperty, withCleanup } from '../core/operation-failure.js';
 import type { UserDataValues } from '../sessions/user-data-contracts.js';
 import type { PluginCapabilities, PluginLibraryRepositoryCapability, PluginMediaAnalysisCapability, PluginMediaSegmentsCapability, PluginUserDataCapability } from './plugin-context.js';
 import type { SegmentProviderActivation } from './segment-providers.js';
@@ -29,6 +29,12 @@ interface Activation {
   track<T>(value: PromiseLike<T>): Promise<Awaited<T>>;
 }
 
+async function admitted<T>(owner: Activation | undefined, operation: () => Promise<T>) {
+  owner?.controller.signal.throwIfAborted();
+  const result = operation();
+  return owner ? owner.track(result) : result;
+}
+
 // Only the host supplies the final transaction guard. It runs both before
 // loading the row and after the write, immediately before commit.
 interface ImportService extends PluginUserDataCapability {
@@ -54,28 +60,23 @@ function importItem(source: object, includeSeries = true): object {
 
 export function userDataAccess(service: ImportService, owner?: Activation): PluginUserDataCapability {
   const check = () => { owner?.controller.signal.throwIfAborted(); return true; };
-  async function run<T>(operation: () => Promise<T>) {
-    check();
-    const result = operation();
-    return owner ? owner.track(result) : result;
-  }
   const api: PluginUserDataCapability = {
     ...(typeof service.userExists === 'function' && {
-      userExists: (id: string) => run(async () => {
+      userExists: (id: string) => admitted(owner, async () => {
         const exists = await service.userExists!(id);
         check();
         return exists;
       }),
     }),
     readTransient(userId, item) {
-      return run(async () => {
+      return admitted(owner, async () => {
         const current = await service.readTransient(userId, importItem(item));
         check();
         return importState(current);
       });
     },
     mutate(userId, item, change, reason) {
-      return run(async () => {
+      return admitted(owner, async () => {
         if (reason !== 'Import' || typeof change !== 'function') throw new TypeError('Expected a user data import.');
         await service.mutate(userId, importItem(item), async current => {
           // The domain callback also receives its transaction. The plugin gets
@@ -95,19 +96,58 @@ export function userDataAccess(service: ImportService, owner?: Activation): Plug
   return Object.freeze(api);
 }
 
-export function libraryAccess(service: PluginLibraryRepositoryCapability): PluginLibraryRepositoryCapability {
-  const api: PluginLibraryRepositoryCapability = { ...operations(service, ['validateChildren', 'countSeasonEpisodes']) };
-  function project(batch: Awaited<ReturnType<NonNullable<PluginLibraryRepositoryCapability['queryProviderItemsBatch']>>>) {
-    const { state, candidateIds, total } = batch;
-    let closing: Promise<void> | undefined;
-    return {
-      candidateIds: [...candidateIds], total,
-      state: Object.freeze({ byId: new Map(state.byId), dispose: () => closing ??= Promise.resolve().then(() => state.dispose()) }),
-    };
+interface LibraryOwner extends Activation {
+  resources: Set<() => unknown>;
+  closeFailures: unknown[];
+}
+
+export function libraryAccess(service: PluginLibraryRepositoryCapability, owner?: LibraryOwner): PluginLibraryRepositoryCapability {
+  const api: PluginLibraryRepositoryCapability = {};
+  const signal = owner?.controller.signal;
+  type Batch = ReturnType<NonNullable<PluginLibraryRepositoryCapability['queryProviderItemsBatch']>>;
+  function page(load: () => Batch): Batch {
+    return admitted(owner, async () => {
+      const { state, candidateIds, total } = await load();
+      let closing: Promise<void> | undefined;
+      const dispose = () => closing ??= Promise.resolve().then(() => state.dispose()).finally(() => owner?.resources.delete(dispose));
+      try {
+        signal?.throwIfAborted();
+        const result = { candidateIds: [...candidateIds], total, state: Object.freeze({ byId: new Map(state.byId), dispose }) };
+        signal?.throwIfAborted();
+        owner?.resources.add(dispose);
+        return result;
+      } catch (failure) {
+        // A result arriving after retirement has no caller to release it.
+        return withCleanup(() => { throw failure; }, [async () => {
+          try { await dispose(); }
+          catch (error) { if (signal?.aborted) owner?.closeFailures.push(error); throw error; }
+        }]);
+      }
+    });
   }
-  const items = service.queryProviderItemsBatch, series = service.queryProviderSeriesMaintenanceBatch;
-  if (typeof items === 'function') api.queryProviderItemsBatch = async selection => project(await items.call(service, selection));
-  if (typeof series === 'function') api.queryProviderSeriesMaintenanceBatch = async selection => project(await series.call(service, selection));
+  if (typeof service.queryProviderItemsBatch === 'function') api.queryProviderItemsBatch = selection => page(() => {
+    const { types, virtual, providerId, afterId, limit } = selection;
+    return service.queryProviderItemsBatch!({ types: [...types], virtual, providerId, afterId, limit });
+  });
+  if (typeof service.queryProviderSeriesMaintenanceBatch === 'function') api.queryProviderSeriesMaintenanceBatch = selection => page(() => {
+    const { providerId, enabledLibraryKeys, afterId, limit } = selection;
+    return service.queryProviderSeriesMaintenanceBatch!({ providerId, enabledLibraryKeys: [...enabledLibraryKeys], afterId, limit });
+  });
+  if (typeof service.countSeasonEpisodes === 'function') api.countSeasonEpisodes = (season, options) => admitted(owner, async () => {
+    const count = await service.countSeasonEpisodes!(season, { physicalSeriesId: options?.physicalSeriesId });
+    signal?.throwIfAborted();
+    return count;
+  });
+  if (typeof service.validateChildren === 'function') api.validateChildren = (item, options) => admitted(owner, async () => {
+    const { MetadataRefreshMode, ImageRefreshMode, IsAutomated, recursive, signal: caller, reportProgress } = options;
+    if (MetadataRefreshMode !== 'Default' || ImageRefreshMode !== 'ValidationOnly' || IsAutomated !== true || recursive !== true
+      || typeof reportProgress !== 'function') throw new TypeError('Expected an automated recursive provider validation.');
+    const active = caller && signal ? AbortSignal.any([signal, caller]) : signal ?? caller;
+    active?.throwIfAborted();
+    await service.validateChildren!(item, { MetadataRefreshMode, ImageRefreshMode, IsAutomated, recursive, signal: active,
+      reportProgress(value) { active?.throwIfAborted(); return reportProgress(value); } });
+    active?.throwIfAborted();
+  });
   return Object.freeze(api);
 }
 
