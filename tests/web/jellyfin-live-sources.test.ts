@@ -97,6 +97,9 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     const detailSources = (await read('/LiveTv/Recordings/' + entry.Id)).MediaSources;
     assert.ok(detailSources.length > 0);
     assert.ok(detailSources.every((source: { Type: string }) => source.Type === 'Placeholder'));
+    // The dynamic playback probe must not persist a partial scan on the library item.
+    assert.equal(detailSources[0].RunTimeTicks, undefined);
+    assert.deepEqual(detailSources[0].MediaStreams, []);
     const live = playback.MediaSources.find((source: { IsInfiniteStream?: boolean }) => source.IsInfiniteStream);
     assert.ok(live?.Id && live.Id !== entry.Id);
     assert.equal(live.Id, linked.ExternalId);
@@ -225,6 +228,8 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     assert.equal(finished.Type, 'Movie');
     assert.equal(finished.TimerId, undefined);
     assert.equal(finished.CanDownload, true);
+    assert.ok(finished.MediaSources.length > 0);
+    assert.ok(finished.MediaSources.every((source: { Type: string }) => source.Type === 'Default'));
     assert.ok((await read(info)).MediaSources.every((source: { Id: string; IsInfiniteStream: boolean }) =>
       source.Id !== live.Id && !source.IsInfiniteStream));
     assert.equal((await userRequest('/Videos/' + entry.Id + '/stream.ts?Static=true&MediaSourceId=' + live.Id)).status, 404);

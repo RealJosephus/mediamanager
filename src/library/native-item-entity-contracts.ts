@@ -18,6 +18,7 @@ export interface NativeItemEntity extends Record<PropertyKey, unknown> {
   readonly Type: string;
   readonly IsFolder?: boolean;
   readonly IsHidden?: boolean;
+  readonly IsCompleteMedia?: boolean;
   ParentId: string;
   OwnerId: string;
   ChannelId: string;

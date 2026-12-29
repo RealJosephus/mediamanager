@@ -83,7 +83,7 @@ const dateStates = new WeakMap<object, NativeItemDateState>();
 const readonlyFields = new WeakMap<object, Set<string>>();
 const privateStateFields = new Set(['LinkedChildren', 'LinkedChildrenLoaded', 'VirtualChildren']);
 const sortStateFields = new Set(['Name', 'ForcedSortName', 'SortName']);
-const deferredNativeGetters = new Set(['EnableMediaSourceDisplay']);
+const deferredNativeGetters = new Set(['EnableMediaSourceDisplay', 'IsCompleteMedia']);
 const repositoryColumnsField = 'NativeRepositoryColumns';
 type ItemLocalization = { findLanguage(language: string): { TwoLetterISOLanguageName: string } | null };
 const localization = new AsyncLocalStorage<ItemLocalization | null>();
@@ -270,6 +270,12 @@ function addDerivedGetters(item: NativeItemEntity, descriptor: NativeItemDescrip
   defineGetter(item, 'SourceType', () => ['LiveTvProgram', 'LiveTvChannel'].includes(descriptor.type)
     || descriptor.family === 'video' && recordingAccess.get(item)?.(item)
     ? 'LiveTV' : descriptor.type === 'Channel' || nonemptyId(item.ChannelId) ? 'Channel' : 'Library');
+  if (descriptor.family === 'video') defineGetter(item, 'IsCompleteMedia', () => {
+    const source = item.SourceType;
+    return source === 'Channel'
+      ? !item.Tags.some(tag => tag != null && ordinalIgnoreCaseKey(tag) === 'LIVESTREAM')
+      : source !== 'LiveTV';
+  }, false);
   defineGetter(item, 'LocationType', () => descriptor.type === 'LiveTvChannel' ? 'Remote'
     : !item.Path ? item.SourceType === 'Channel' ? 'Remote' : 'Virtual'
       : item.Path.includes('://') && !/^file:\/\//iu.test(item.Path) ? 'Remote' : 'FileSystem');

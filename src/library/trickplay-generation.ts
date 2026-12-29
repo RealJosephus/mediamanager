@@ -46,7 +46,8 @@ interface TrickplayGenerationOptions {
   playback: {
     library: {
       store: TrickplayStore;
-      options: { dataPath?: string | null; libraryOptions?: LibraryOptionsMap; expandPath?(path: string | null): string | null | undefined };
+      options: { dataPath?: string | null; libraryOptions?: LibraryOptionsMap; expandPath?(path: string | null): string | null | undefined;
+        isActiveRecording?(item: NativeItemEntity): boolean };
       getCollectionFolders(item: TrickplayItem): Work<readonly Pick<NativeItemEntity, 'Id' | 'Type'>[]>;
       getMediaSources(id: string): Work<readonly TrickplaySource[]>;
     };
@@ -83,9 +84,10 @@ const layoutName = ({ Width, TileWidth, TileHeight }: Pick<TrickplayInfoRow, 'Wi
 const bandwidth = (bytes: number, { TileWidth, TileHeight, Interval }: Pick<TrickplayInfoRow, 'TileWidth' | 'TileHeight' | 'Interval'>) =>
   Math.ceil(bytes * 8000 / TileWidth / TileHeight / Interval);
 const roundEven = (value: number) => { const floor = Math.floor(value); return value - floor === 0.5 ? floor + floor % 2 : Math.round(value); };
-const eligible = (item: TrickplayItem, interval: number | undefined): interval is number =>
+const eligible = (item: TrickplayItem, interval: number | undefined, options: TrickplayGenerationOptions['playback']['library']['options']): interval is number =>
   Number.isSafeInteger(interval) && BigInt(item.RunTimeTicks ?? 0) >= BigInt(interval!) * 10000n
-  && Boolean(item.Path && !item.Path.includes('://') && !item.IsPlaceHolder && !item.IsShortcut && (!item.VideoType || item.VideoType === 'VideoFile'));
+  && Boolean(item.Path && !item.Path.includes('://') && !item.IsPlaceHolder && !item.IsShortcut && (!item.VideoType || item.VideoType === 'VideoFile'))
+  && item.IsCompleteMedia !== false && !options.isActiveRecording?.(item);
 const isTrickplayVideo = (stream: TrickplayStream | null): stream is TrickplayVideo => stream?.Type === 'Video' && !stream.IsAttachedPic;
 
 function abortReason(signal?: AbortSignal): unknown {
@@ -371,7 +373,7 @@ export class TrickplayGeneration {
 
   async #move(item: TrickplayItem, signal: AbortSignal) {
     signal.throwIfAborted();
-    if (!eligible(item, this.getConfiguration().TrickplayOptions!.Interval)) return;
+    if (!eligible(item, this.getConfiguration().TrickplayOptions!.Interval, this.playback.library.options)) return;
     const options = await this.#libraryOptions(item);
     if (!options?.EnableTrickplayImageExtraction) return;
     const { library } = this.playback;
@@ -429,7 +431,7 @@ export class TrickplayGeneration {
     const { library } = this.playback, { store } = library;
     const configuration = this.getConfiguration();
     const options = { ...configuration.TrickplayOptions };
-    if (!eligible(item, options.Interval)) return;
+    if (!eligible(item, options.Interval, library.options)) return;
     const runtime = BigInt(item.RunTimeTicks ?? 0);
     libraryOptions ??= await this.#libraryOptions(item);
     if (!libraryOptions) return;

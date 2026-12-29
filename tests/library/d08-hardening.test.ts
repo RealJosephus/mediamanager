@@ -7,6 +7,7 @@ import { OwnedExtraDiscovery } from '../../src/library/owned-extra-discovery.js'
 import { setResolverProviderIdsFromPath } from '../../src/library/resolver-initial-values.js';
 import { configuredTypeForPath } from '../../src/library/scan-context.js';
 import { TrickplayGeneration } from '../../src/library/trickplay-generation.js';
+import { createVirtualPathExpander } from '../../src/library/options.js';
 import { StorageRegistry, VirtualFileSystem } from '../../src/storage/index.js';
 import { MemoryStorageAdapter } from '../../src/storage/testing/memory-adapter.js';
 
@@ -289,6 +290,33 @@ test('a preview retry never joins the cancelled operation draining for the same 
   await retry;
   await gen.close();
   assert.equal(started, 2);
+});
+
+test('scheduled preview refresh and relocation defer mapped recordings until the writer finishes', async () => {
+  type Options = ConstructorParameters<typeof TrickplayGeneration>[0];
+  const expand = createVirtualPathExpander({ programDataPath: '/state', dataPath: '/data' });
+  let recording = true, folderReads = 0;
+  const gen = new TrickplayGeneration(testDouble<Options>({
+    playback: { library: {
+      store: { runDetached: (fn: () => Promise<void>) => fn() },
+      options: { isActiveRecording: (item: { Path: string | null }) => recording && expand(item.Path) === '/data/live/Film.ts' },
+      getCollectionFolders: () => { folderReads++; return []; },
+    } },
+    getConfiguration: () => ({ TrickplayOptions: { Interval: 10000 } }),
+  }));
+  const row = testDouble<Parameters<typeof gen.refresh>[0]>({
+    Id: '11111111-1111-1111-1111-111111111111', Type: 'Movie', Path: '%AppDataPath%/live/Film.ts',
+    RunTimeTicks: 600_000_000n, IsFileProtocol: true, IsCompleteMedia: true,
+  });
+  try {
+    await gen.refresh(row, { replace: true });
+    await gen.move(row);
+    assert.equal(folderReads, 0);
+    recording = false;
+    await gen.refresh(row, { replace: true });
+    await gen.move(row);
+    assert.equal(folderReads, 2);
+  } finally { await gen.close(); }
 });
 
 test('D-5: TrickplayGeneration replace validates stream before clearing existing data and move populates an empty target directory', async () => {

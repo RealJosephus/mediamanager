@@ -2,6 +2,7 @@ import { testDouble } from '../helpers/test-double.ts';
 import type { WritableTestDouble } from '../helpers/test-double.ts';
 import {randomUUID} from 'node:crypto';
 import {PostgresDatabase} from '../../src/database/postgres.js';
+import { missingProbeInfo, probeFetchDecision } from '../../src/storage/probe-lifecycle.js';
 import {PostgresLinkedChildrenStore,EMPTY_NATIVE_LINKS} from '../../src/library/postgres-linked-children.js';
 import {releaseNativeItemLinks,publishNativeItemLinks,acquireNativeItemLinkOwner,acquireNativeItemLinkBranch,setNativeItemResource} from '../../src/library/native-item-entity.js';
 import test from 'node:test';
@@ -437,9 +438,18 @@ test('Video source type reads the current recording association for this exact e
   const active = new WeakSet(); let observed;
   bindNativeItemRecordingAccess(source, candidate => { observed = candidate; return active.has(candidate); });
   assert.equal(source.SourceType, 'Channel'); assert.equal(observed, source);
+  assert.equal(source.IsCompleteMedia, true);
+  source.Tags = ['LivEStReAm'];
+  assert.equal(source.IsCompleteMedia, false);
+  source.Tags = [];
   active.add(source); assert.equal(source.SourceType, 'LiveTV');
+  assert.equal(source.IsCompleteMedia, false);
+  assert.equal(Object.keys(source).includes('IsCompleteMedia'), false);
+  assert.equal(missingProbeInfo(source), false);
+  assert.equal(probeFetchDecision(source, { MetadataRefreshMode: 'FullRefresh' }), 'incomplete-media');
   const clone = cloneNativeItemEntity(source);
   assert.equal(clone.SourceType, 'Channel'); assert.equal(observed, clone);
+  assert.equal(clone.IsCompleteMedia, true);
   assert.equal(clone.UnratedType, 'ChannelContent'); assert.equal(source.UnratedType, 'Other');
   assert.throws(() => { clone.SourceType = 'Library'; }, TypeError);
   assert.throws(() => { clone.UnratedType = 'Movie'; }, TypeError);
@@ -449,15 +459,19 @@ test('Video source type reads the current recording association for this exact e
   assert.equal(target.UnratedType, 'ChannelContent');
   active.add(target); copyNativeItemState(target, clone);
   assert.equal(target.SourceType, 'LiveTV'); assert.equal(observed, target);
+  assert.equal(target.IsCompleteMedia, false);
   assert.equal(target.UnratedType, 'Other'); assert.equal(clone.UnratedType, 'ChannelContent');
   active.add(clone); assert.equal(clone.SourceType, 'LiveTV');
   active.delete(source); assert.equal(source.SourceType, 'Channel');
   source.ChannelId = EMPTY_ID; assert.equal(source.SourceType, 'Library');
+  assert.equal(source.IsCompleteMedia, true);
+  assert.equal(probeFetchDecision(source), null);
   active.add(source); assert.equal(source.SourceType, 'LiveTV');
   assert.equal(source.EnableMediaSourceDisplay, true, 'An active Video never performs the empty ChannelId getter lookup.');
   const audio = newNativeItemEntity(byName.Audio); audio.ChannelId = channel;
   bindNativeItemRecordingAccess(audio, () => { throw new Error('BaseItem does not query Video recording association.'); });
   assert.equal(audio.SourceType, 'Channel');
+  assert.equal('IsCompleteMedia' in audio, false);
 });
 
 test('hydration accepts branded map results, ignores raw search columns and applies complete relations', () => {

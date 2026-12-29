@@ -39,7 +39,8 @@ interface ChapterLibrary {
   store: Pick<DomainStore<PostgresDatabase>, 'run' | 'transaction'>;
   getCollectionFolders(item: ChapterItem): Work<readonly Pick<NativeItemEntity, 'Id' | 'Type'>[]>;
   getMediaSources(id: string): Work<readonly ChapterMediaSource[]>;
-  options: { libraryOptions?: LibraryOptionsMap; expandPath?(path: string | null): string | null | undefined };
+  options: { libraryOptions?: LibraryOptionsMap; expandPath?(path: string | null): string | null | undefined;
+    isActiveRecording?(item: NativeItemEntity): boolean };
 }
 interface ChapterImagesOptions {
   playback: { library: ChapterLibrary; accessPath(item: ChapterItem): string };
@@ -111,6 +112,7 @@ export class ChapterImages {
     if (extract == null) extract = options?.ExtractChapterImagesDuringLibraryScan === true;
     let video: ChapterVideoStream | null | undefined, source: ChapterMediaSource | undefined, virtualPath: string | undefined;
     if (enabled && canExtract && extract && item.Path && !item.IsPlaceHolder && !item.IsShortcut
+      && item.IsCompleteMedia !== false && !library.options.isActiveRecording?.(item)
       && (!item.VideoType || item.VideoType === 'VideoFile') && !item.Path.includes('://')) {
       source = (await library.getMediaSources(item.Id)).find(value => idKey(value.Id) === idKey(item.Id));
       video = source?.MediaStreams!.find(stream => stream!.Type === 'Video' && stream!.Index === item.DefaultVideoStreamIndex);

@@ -22,7 +22,7 @@ import { persistMetadataInDatabase, insertVideoVersions } from '../metadata/pers
 import { invalidateVideoParent } from './video-version-discovery.js';
 import { defaultLibraryOptions } from './options.js';
 import { internalImagePath } from '../metadata/image-paths.js';
-import { supportsProbeMetadata, probeItemType, probeIsVideo, probeFileProtocol, probeFileChanged, missingProbeInfo, probeExternalFilesChanged, probeFetchDecision, normalizeProbeFileDate } from '../storage/probe-lifecycle.js';
+import { supportsProbeMetadata, probeItemType, probeIsVideo, probeFileProtocol, probeFileChanged, probeCompleteMedia, missingProbeInfo, probeExternalFilesChanged, probeFetchDecision, normalizeProbeFileDate } from '../storage/probe-lifecycle.js';
 import { ExternalDataManager } from './external-data.js';
 import { mapRecord, nonemptyId } from './records.js';
 import { ItemUpdateType } from '../metadata/save-manager.js';
@@ -438,6 +438,7 @@ export class ProbeService {
     try {
     const libraryOptions = loaded?.libraryOptions ?? defaultLibraryOptions();
     if (item.IsFolder || item.IsVirtualItem || data!.IsPlaceHolder || !['Video', 'Audio'].includes(item.MediaType!)) return { changed: false, reason: 'not-probeable' };
+    if (loaded && item.MediaType === 'Video' && !probeCompleteMedia(loaded.item)) return { changed: false, reason: 'incomplete-media' };
     const shortcut = Boolean(failureProperty(loaded?.item ?? { ...data, ...item }, 'IsShortcut'));
     const videoType = data!.VideoType;
     const dvd = videoType === 'Dvd' || videoType === 2;

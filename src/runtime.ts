@@ -883,7 +883,9 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
         queueRecordingRefresh: filename => libraryMonitorHost?.recordingStarted(filename),
         queueLibraryScan: () => { void tasks.queueScheduled(refreshLibraryTaskId).catch(onError); } });
       liveTvTimers.dvr = dvr;
-      library.options.isActiveRecording = item => dvr.isActiveRecording(item);
+      // Scheduled metadata tasks also consume mapped rows directly, before
+      // LibraryService has expanded the native virtual path.
+      library.options.isActiveRecording = item => dvr.isActiveRecording(library.options.expandPath?.(item.Path) ?? item.Path);
       library.options.activeRecordingInfo = item => dvr.activeRecordingInfo(item);
       library.options.activeRecordingPaths = () => dvr.activeRecordingPaths();
       rollback.push(() => dvr.close());
