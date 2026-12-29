@@ -87,16 +87,25 @@ export async function streamProxyProfiles(filename: string | undefined, definiti
       if (!proxy) throw new TypeError('Choose a configured stream proxy.');
       const deadline = AbortSignal.timeout(10_000);
       const combined = AbortSignal.any([signal, deadline]);
-      try {
+      async function probe(target: ProxyCredentials, windows: boolean) {
         const nonce = randomUUID();
-        const url = new URL(await buildSignedProxyUrl({ proxyBaseUrl: proxy.url,
+        const url = new URL(await buildSignedProxyUrl({ proxyBaseUrl: target.url,
           upstreamUrl: 'https://check.mediamanager.invalid/' + nonce, mode: 'server-proxy',
-          signingSecret: proxy.signingSecret, sealingSecret: proxy.sealingSecret, sealUpstreamUrl: true, ttlSeconds: 30 }));
+          signingSecret: target.signingSecret, sealingSecret: target.sealingSecret, sealUpstreamUrl: true, ttlSeconds: 30,
+          ...windows && { keepTracks: [1, 3], mediaScope: { start: 0, end: 1023, layout: 'sparse', method: 'GET' } as const } }));
         url.pathname = url.pathname.replace(/\/stream$/u, '/health');
         const result = await fetch(url, { signal: combined, redirect: 'manual', cache: 'no-store' });
         await result.body?.cancel();
         if (result.status === 401 || result.status === 403) return 'rejected';
         return result.status === 204 && result.headers.get('X-Stream-Check') === nonce ? 'verified' : 'invalid-response';
+      }
+      try {
+        const windows = selected.mode === 'external' && selected.proxy === proxy;
+        const result = await probe(proxy, windows);
+        // A legacy relay can recognize the shared keys while rejecting a
+        // scoped ticket. The diagnostic retry never grants access to media.
+        if (windows && result === 'rejected' && await probe(proxy, false) === 'verified') return 'incompatible';
+        return result;
       } catch {
         signal.throwIfAborted();
         return deadline.aborted ? 'timeout' : 'unavailable';

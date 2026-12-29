@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createProxyFetchHandler } from '@mediamanager/proxy';
 import { LocalAdapter } from '../../plugins/local/adapter.js';
 import { withArchivedStorage } from '../../src/storage-bootstrap.js';
 import { openStorageFixture } from './configured-fixture.ts';
@@ -119,6 +120,38 @@ test('proxy changes stay with the admitted mount generation and retain sealed ke
   for (const streamProxy of ['UNKNOWN', { url: 'https://other.example' }]) {
     await assert.rejects(reopened.configure({ ...reopened.configuration(), streamProxy }), TypeError);
   }
+});
+
+test('checking the active filter distinguishes an obsolete relay from invalid keys without probing media', async t => {
+  const directory = await fixtureDirectory(t), filename = path.join(directory, 'storage.json');
+  await writeFile(filename, JSON.stringify({ instances: [], mounts: [], prefixes: [] }));
+  const storage = await openStorageFixture(t, filename);
+  const key = 'window-service-signing-key';
+  const profile = await storage.manage({ action: 'create-proxy', revision: storage.deliveryStatus().revision, id: 'tracks',
+    url: 'https://edge.example/mount', secrets: { signingSecret: key } });
+  const handler = createProxyFetchHandler(), probes: [string, string | null][] = [];
+  let legacy = true, signingSecret = key, upstream = 0;
+  t.mock.method(globalThis, 'fetch', (input: URL) => {
+    const window = input.searchParams.get('window');
+    probes.push([input.pathname, window]);
+    if (legacy && window) return new Response(null, { status: 401 });
+    return handler(new Request(input), { PROXY_SIGNING_SECRET: signingSecret,
+      upstreamFetch: async () => { upstream++; throw Error('Unexpected upstream request'); } });
+  });
+  const check = async (revision: string) => (await storage.checkProxy('tracks', revision, t.signal)).result;
+  const ordinary = ['/mount/health', null], scoped = ['/mount/health', '0-1023'];
+  assert.equal(await check(profile.revision), 'verified');
+  assert.deepEqual(probes.splice(0), [ordinary]);
+  const { revision } = await storage.updateDelivery({ revision: profile.revision, matroskaProxy: { mode: 'external', profile: 'tracks' } });
+  assert.equal(await check(revision), 'incompatible');
+  assert.deepEqual(probes.splice(0), [scoped, ordinary]);
+  legacy = false;
+  assert.equal(await check(revision), 'verified');
+  assert.deepEqual(probes.splice(0), [scoped]);
+  signingSecret = 'different-signing-key';
+  assert.equal(await check(revision), 'rejected');
+  assert.deepEqual(probes, [scoped, ordinary]);
+  assert.equal(upstream, 0);
 });
 
 test('Matroska delivery survives restart independently of VFS forwarding and only publishes committed selections', async t => {
