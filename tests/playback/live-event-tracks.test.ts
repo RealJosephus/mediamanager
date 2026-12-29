@@ -75,9 +75,9 @@ test('a tuned MPEG-TS event survives track discovery and can switch audio withou
     const origin = 'http://127.0.0.1:' + runtime.networkHost.listeners.find(row => row.scheme === 'http')!.port;
     const headers = { Authorization: 'MediaBrowser Client="Concert", Device="HTTP", DeviceId="tuned", Version="1"',
       'Content-Type': 'application/json' };
-    const request = async (route: string | URL, body?: unknown, expected = 200) => {
-      const response = await fetch(new URL(route, origin), { signal: t.signal, headers,
-        ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }) });
+    const request = async (route: string | URL, body?: unknown, expected = 200, client = headers, method = body === undefined ? 'GET' : 'POST') => {
+      const response = await fetch(new URL(route, origin), { signal: t.signal, headers: client, method,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
       if (response.status !== expected) assert.fail('Unexpected ' + response.status + ' from ' + new URL(response.url).pathname + ': ' + await response.text());
       return response;
     };
@@ -117,6 +117,49 @@ test('a tuned MPEG-TS event survives track discovery and can switch audio withou
     assert.ok(first.length >= 3);
     const playing = { ItemId: channel.Id, PlaySessionId, MediaSourceId: source.Id, LiveStreamId, PlayMethod: 'Transcode' };
     await request('/Sessions/Playing', { ...playing, PositionTicks: 0 }, 204);
+    // Both clients use the same account on other devices. Emby sends the
+    // selection in the query and only the profile and token in the body.
+    const join = async (emby: boolean) => {
+      const name = emby ? 'Emby Web' : 'Jellyfin Web', prefix = emby ? '/emby' : '';
+      const client = { ...headers, Authorization: 'MediaBrowser Client="' + name + '", Device="HTTP", DeviceId="' +
+        (emby ? 'tablet' : 'lounge') + '", Version="1"' };
+      const call = (path: string, body?: unknown, expected = 200) => request(prefix + path, body, expected, client, 'POST');
+      const user = await (await call('/Users/AuthenticateByName', { Username: admin.Name, Pw: 'controlled' })).json();
+      client.Authorization += ', Token="' + user.AccessToken + '"';
+      const { DeviceProfile, UserId } = negotiation;
+      const selection = emby ? '?' + new URLSearchParams({ UserId, IsPlayback: 'true', AutoOpenLiveStream: 'false',
+        EnableDirectPlay: 'false', EnableDirectStream: 'true', MaxStreamingBitrate: String(MaxStreamingBitrate) }) : '';
+      const info = await (await call('/Items/' + channel.Id + '/PlaybackInfo' + selection,
+        emby ? { DeviceProfile } : { ...negotiation, AutoOpenLiveStream: false })).json();
+      const { OpenToken } = info.MediaSources[0];
+      assert.ok(OpenToken && info.PlaySessionId && info.PlaySessionId !== PlaySessionId);
+      const ids = { UserId, ItemId: channel.Id, PlaySessionId: info.PlaySessionId };
+      const options = emby ? '?' + new URLSearchParams({ ...ids, StartTimeTicks: '0', EnableDirectPlay: 'false' }) : '';
+      const { MediaSource } = await (await call('/LiveStreams/Open' + options,
+        emby ? { DeviceProfile, OpenToken } : { ...negotiation, ...ids, OpenToken })).json();
+      assert.equal(MediaSource.LiveStreamId, LiveStreamId);
+      assert.equal(MediaSource.Id, source.Id);
+      assert.equal(MediaSource.Path, source.Path);
+      const url = new URL(MediaSource.TranscodingUrl, origin);
+      assert.match(url.pathname, /\/master\.m3u8$/iu);
+      assert.equal(url.searchParams.get('PlaySessionId'), info.PlaySessionId);
+      assert.equal(url.searchParams.get('LiveStreamId'), LiveStreamId);
+      assert.ok(url.searchParams.get(emby ? 'api_key' : 'ApiKey') === user.AccessToken);
+      return { call, playing: { ...playing, PlaySessionId: info.PlaySessionId, PositionTicks: 0 } };
+    };
+    const tablet = await join(true), lounge = await join(false);
+    assert.equal(runtime.liveStreams!.snapshot()[0].ConsumerCount, 3);
+    // The tablet abandons its player before reading. The newest owner must
+    // still be able to start and stop even if the tablet repeats Close.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await tablet.call('/LiveStreams/Close?LiveStreamId=' + encodeURIComponent(LiveStreamId), undefined, 204);
+      assert.equal(runtime.liveStreams!.snapshot()[0].ConsumerCount, 2);
+    }
+    await lounge.call('/Sessions/Playing', lounge.playing, 204);
+    await lounge.call('/Sessions/Playing/Stopped', lounge.playing, 204);
+    assert.equal(runtime.liveStreams!.snapshot()[0].ConsumerCount, 1);
+    assert.equal(opens, 1);
+    assert.equal(closes, 0);
     const inspect = async () => (await request('/LiveStreams/MediaInfo', { LiveStreamId })).json();
     const [info, concurrent] = await Promise.all([inspect(), inspect()]);
     for (const result of [info, concurrent]) {

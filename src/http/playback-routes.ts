@@ -218,6 +218,7 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
     await playback.closeLiveStream(context.queryInput, {
       userId: context.auth.UserId ?? null,
       isAdmin: Boolean(context.auth.IsApiKey || context.auth.IsAdministrator),
+      closeDeviceId: context.auth.IsApiKey ? undefined : context.auth.DeviceId,
     });
     return new HttpResult(204);
   }, { bindQuery: bindCloseLiveStreamQuery });

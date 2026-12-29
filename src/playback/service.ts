@@ -609,7 +609,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     return source;
   }
 
-  closeLiveStream(id: string, access?: { userId?: string | null; isAdmin?: boolean }) {
+  closeLiveStream(id: string, access?: { userId?: string | null; isAdmin?: boolean; closeDeviceId?: string | null }) {
     const service = this.getLiveStreams?.(); if (!service) throw httpError(503, 'Live streams have not been configured.');
     return service.closeLiveStream(id, access);
   }

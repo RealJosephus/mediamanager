@@ -26,6 +26,7 @@ interface LiveOpenSignal { signal?: AbortSignal; ownerUserId?: string | null; ow
 interface LiveAccess {
   userId?: string | null;
   isAdmin?: boolean;
+  closeDeviceId?: string | null;
   session?: { deviceId?: string | null; playSessionId?: string | null };
 }
 interface LiveMediaInfoAccess extends LiveAccess {
@@ -156,9 +157,12 @@ export class LiveStreamsService {
         ?? matching.findLast(candidate => !candidate.playSessionId);
     }
     const owner = owners.findLast(candidate => candidate.ownerUserId === viewer);
-    if (access.isAdmin) return owner ?? owners.at(-1);
-    if (!viewer || !owner) throw libraryError(403, 'User is not permitted to access this live stream.');
-    return owner;
+    if (!access.isAdmin && (!viewer || !owner)) throw libraryError(403, 'User is not permitted to access this live stream.');
+    // Close has no PlaySessionId. A device abandoning an unopened player
+    // must not release a newer reservation on another device of this user.
+    if (access.closeDeviceId) return owners.findLast(candidate => candidate.ownerUserId === viewer
+      && (!candidate.ownerDeviceId || candidate.ownerDeviceId === access.closeDeviceId));
+    return owner ?? owners.at(-1);
   }
   assertPlaybackOwner(id: string, itemId: string | undefined, access: LiveAccess) {
     const entry = this.#entries.get(key(id));
