@@ -101,7 +101,7 @@ const streamFields = {
   DeliveryMethod: enumeration(['Encode', 'Embed', 'External', 'Hls', 'Drop'], true),
 };
 
-function mediaSourceDefaults() {
+export function mediaSourceDefaults() {
   return { Protocol: 'File', Type: 'Default', IsRemote: false, ReadAtNativeFramerate: false, IgnoreDts: false, IgnoreIndex: false,
     GenPtsInput: false, SupportsTranscoding: true, SupportsDirectStream: true, SupportsDirectPlay: true, IsInfiniteStream: false,
     UseMostCompatibleTranscodingProfile: false, RequiresOpening: false, RequiresClosing: false, RequiresLooping: false, SupportsProbing: true,

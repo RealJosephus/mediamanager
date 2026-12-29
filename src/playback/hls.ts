@@ -964,7 +964,7 @@ export class HlsService {
       }
       const ownerItemId = itemId ?? source.Id ?? undefined;
       const key = createHash('sha256').update(json(['event', cacheDirectory, ownerItemId ? normalizeHlsId(ownerItemId) : null,
-        source.LiveStreamId ? [source.LiveStreamId, source.Path] : virtualPath,
+        source.LiveStreamId || openRead ? [source.LiveStreamId ?? source.Id, source.Path] : virtualPath,
         version, disc ? undefined : this.#versionOwner(virtualPath, version), request.headers['user-agent'], options.DeviceId, options.PlaySessionId, options.PlaybackUserId, cachePlan(plan)])).digest('hex');
       const current = this.#jobs.get(key);
       const job = current ?? this.#createJob({ key, plan, options, source, virtualPath, version, cacheDirectory, openRead, disc,

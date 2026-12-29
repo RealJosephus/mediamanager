@@ -32,6 +32,7 @@ import type { TranscodeJob, TranscodeSession } from './transcode-jobs.js';
 export { remuxArguments, remuxPlan };
 
 export interface RemuxSource extends RemuxPlaybackSource {
+  Id?: string | null;
   BufferMs?: number | null;
   MediaAttachments?: readonly ({ Index: number; FileName?: string | null } | null)[] | null;
 }
@@ -270,7 +271,7 @@ export class RemuxService {
     const { disc, before, sidecars } = input;
     // As in Native, a seek or a different requested codec in the same session
     // can read the existing output. Its VFS inputs still have to match.
-    const key = JSON.stringify([directory, source.LiveStreamId, source.Path, virtualPath, disc?.version ?? before?.version,
+    const key = JSON.stringify([directory, source.LiveStreamId ?? (plan.live ? source.Id : null), source.Path, virtualPath, disc?.version ?? before?.version,
       request.headers['user-agent'], options.DeviceId, options.PlaySessionId, plan.container, userId,
       options.PermitAudioEncoding, options.PermitVideoEncoding, [...sidecars].map(([identity, input]) => [identity, input.path, input.version])]);
     const reusable = () => [...this.#jobs].find(job => job.key === key && !job.liveOutput?.start);

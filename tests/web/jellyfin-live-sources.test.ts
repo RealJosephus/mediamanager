@@ -34,6 +34,8 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
       '-t', '18', '-map', '0:v:0', '-map', '0:a:0', '-c', 'copy', '-f', 'mpegts', 'pipe:1'], [], t.signal);
     assert.ok(bytes.length > 20000 && bytes.length % 188 === 0 && bytes[0] === 0x47);
     const name = 'Recording channel';
+    const split = Math.floor(bytes.length * 0.7 / 188) * 188;
+    const resume = Promise.withResolvers<void>();
     let connections = 0;
     const source = createServer((request, response) => {
       if (request.url === '/channels.m3u') {
@@ -46,7 +48,8 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
       if (request.method === 'HEAD') { response.end(); return; }
       connections++;
       response.once('close', () => { connections--; });
-      response.write(bytes);
+      response.write(bytes.subarray(0, split));
+      void resume.promise.then(() => { if (!response.destroyed) response.write(bytes.subarray(split)); });
     });
     await new Promise<void>((resolve, reject) => source.once('error', reject).listen(0, '127.0.0.1', resolve));
     t.after(() => new Promise<void>((resolve, reject) => {
@@ -84,6 +87,45 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     assert.notEqual(entry.Id, linked.Id);
     assert.ok(entry.ServerId && connections > 0);
 
+    phase = 'discover a live source and read through a growing file without opening a second tuner';
+    const info = '/Items/' + entry.Id + '/PlaybackInfo';
+    const playback = await read(info);
+    const live = playback.MediaSources.find((source: { IsInfiniteStream?: boolean }) => source.IsInfiniteStream);
+    assert.ok(live?.Id && live.Id !== entry.Id);
+    assert.equal(live.Id, linked.ExternalId);
+    assert.equal(live.Protocol, 'File');
+    assert.equal(live.EncoderProtocol, 'Http');
+    assert.equal(new URL(live.EncoderPath).pathname, '/LiveTv/LiveRecordings/' + live.Id + '/stream');
+    assert.equal(live.SupportsDirectPlay, false);
+    assert.equal(live.RequiresOpening, false);
+    assert.equal(live.RequiresClosing, false);
+    assert.equal(live.BufferMs, 0);
+    assert.equal(live.RunTimeTicks, undefined);
+    assert.ok(live.MediaStreams.some((stream: { Type: string }) => stream.Type === 'Video'));
+    assert.ok(live.MediaStreams.some((stream: { Type: string }) => stream.Type === 'Audio'));
+    const query = new URLSearchParams({ MediaSourceId: live.Id, VideoCodec: 'h264', AudioCodec: 'aac', SegmentContainer: 'ts' });
+    const master = await userRequest('/Videos/' + entry.Id + '/master.m3u8?' + query);
+    assert.equal(master.status, 200);
+    assert.match(await master.text(), /^live\.m3u8\?/mu);
+    const watching = await userRequest('/Videos/' + entry.Id + '/stream.ts?Static=true&MediaSourceId=' + live.Id);
+    assert.equal(watching.status, 200);
+    assert.equal(watching.headers.get('content-type'), 'video/mp2t');
+    const reader = watching.body!.getReader();
+    let received = 0;
+    async function readThrough(end: number) {
+      while (received < end) {
+        const { done, value } = await reader.read();
+        assert.ok(!done && value);
+        assert.deepEqual(Buffer.from(value), bytes.subarray(received, received + value.length));
+        received += value.length;
+      }
+      assert.equal(received, end);
+    }
+    await readThrough(split);
+    resume.resolve();
+    await readThrough(bytes.length);
+    assert.equal(connections, 1);
+
     phase = 'stop only the linked timer in the unmodified Web detail';
     page.on('request', request => {
       const url = new URL(request.url());
@@ -99,6 +141,7 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
       return url.origin === fixture.origin && url.pathname === timerPath && response.request().method() === 'DELETE';
     }), stop.click()]);
     assert.equal(cancel.status(), 204);
+    assert.equal((await reader.read()).done, true);
     await until(() => connections, count => count === 0, 'the released M3U input');
     await stop.waitFor({ state: 'hidden' });
     assert.deepEqual(deletes, [timerPath]);
@@ -108,6 +151,9 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     assert.equal(finished.Type, 'Movie');
     assert.equal(finished.TimerId, undefined);
     assert.equal(finished.CanDownload, true);
+    assert.ok((await read(info)).MediaSources.every((source: { Id: string; IsInfiniteStream: boolean }) =>
+      source.Id !== live.Id && !source.IsInfiniteStream));
+    assert.equal((await userRequest('/Videos/' + entry.Id + '/stream.ts?Static=true&MediaSourceId=' + live.Id)).status, 404);
     const copy = await userRequest('/Items/' + entry.Id + '/Download');
     assert.equal(copy.status, 200);
     assert.deepEqual(Buffer.from(await copy.arrayBuffer()), bytes);

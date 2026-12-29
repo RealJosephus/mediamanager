@@ -3,14 +3,20 @@ import { idKey, libraryError } from './records.js';
 import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
 import { projectLiveStream } from './media-streams.js';
 import { failureProperty } from '../core/operation-failure.js';
-import type { LiveReadHandle } from '../playback/live-stream-bridge.js';
-import type { LiveStreamValues } from '../playback/live-stream-info.js';
-import type { LiveProbeSource } from '../playback/live-stream-probe.js';
+import type { LiveReadHandle, OpenLiveRead } from '../playback/live-stream-bridge.js';
+import { mediaSourceDefaults, type LiveStreamValues } from '../playback/live-stream-info.js';
+import type { LiveProbeSource, LiveStreamProbe } from '../playback/live-stream-probe.js';
 import type { StorageBytes } from '../storage/contracts.js';
+import type { BinaryResult } from '../http/binary-result.js';
 import type { DtoMediaSource } from './dto-contracts.js';
 import type { NativeItemEntity } from './native-item-entity-contracts.js';
 
 export interface LiveTvMediaSource extends LiveProbeSource {
+  EncoderPath?: string | null;
+  EncoderProtocol?: string | null;
+  IgnoreIndex?: boolean;
+  IgnoreDts?: boolean;
+  SupportsDirectPlay?: boolean;
   Type?: string | null;
   BufferMs?: number | null;
   FallbackMaxStreamingBitrate?: number | null;
@@ -26,6 +32,20 @@ export interface LiveTvMediaSource extends LiveProbeSource {
   TranscodingContainer?: string | null;
 }
 export type LiveTvDiscoveredSource = LiveTvMediaSource | DtoMediaSource;
+
+export interface LiveRecordingInput {
+  id: string;
+  path: string;
+  current(): boolean;
+  stream(): BinaryResult | null;
+  openRead: OpenLiveRead;
+  probeRead: OpenLiveRead;
+}
+
+// Only an object issued by the current DVR job can select its reader. An
+// incoming media source ID or encoder URL alone cannot grant file access.
+const recordingReaders = new WeakMap<object, OpenLiveRead>();
+export const recordingReader = (source: object) => recordingReaders.get(source);
 
 export interface LiveTvCandidate {
   mode: 'native' | 'device';
@@ -58,6 +78,7 @@ export interface LiveTvTunerSources {
 
 interface LiveTvMediaSourcesOptions {
   tuners: LiveTvTunerSources;
+  getRecording?(item: LiveTvChannelItem): { input: LiveRecordingInput; probe: Pick<LiveStreamProbe, 'addMediaInfo'> } | undefined;
   library: { itemCreation: { getItemById(id: string): PromiseLike<NativeItemEntity | null | undefined> };
     getLiveMediaSources(item: NativeItemEntity | null | undefined): PromiseLike<LiveTvDiscoveredSource[]> };
   getLocalApiUrl(): string;
@@ -99,6 +120,8 @@ export class LiveTvMediaSources {
   #closed = false;
   #closing: Promise<void> | undefined;
   #work = new Set<Promise<LiveTvDiscoveredSource[]>>();
+  #recordings = new WeakMap<LiveRecordingInput, LiveTvMediaSource>();
+  declare readonly getRecording?: LiveTvMediaSourcesOptions['getRecording'];
 
   declare readonly tuners: LiveTvMediaSourcesOptions['tuners'];
   declare readonly library: LiveTvMediaSourcesOptions['library'];
@@ -111,14 +134,40 @@ export class LiveTvMediaSources {
       || typeof library?.itemCreation?.getItemById !== 'function' || typeof getLocalApiUrl !== 'function' || typeof onError !== 'function') {
       throw new TypeError('Live TV media sources require the default tuner service, typed library and local API address.');
     }
-    Object.assign(this, { tuners, library, getLocalApiUrl, onError });
+    Object.assign(this, { tuners, library, getLocalApiUrl, onError, getRecording: options.getRecording });
+  }
+
+  async #recording(item: LiveTvChannelItem, signal?: AbortSignal): Promise<LiveTvDiscoveredSource[]> {
+    const active = this.getRecording?.(item);
+    if (!active || active.input.path !== item.Path || !active.input.current()) return [];
+    const { input, probe } = active;
+    let template = this.#recordings.get(input);
+    if (!template) {
+      const source: LiveTvMediaSource = {
+        ...mediaSourceDefaults(), Id: input.id, Path: input.path, EncoderProtocol: 'Http',
+        SupportsDirectPlay: false, IsInfiniteStream: true, BufferMs: 0, IgnoreDts: true, IgnoreIndex: true,
+      };
+      await probe.addMediaInfo(source, { openRead: input.probeRead, signal, addProbeDelay: false });
+      signal?.throwIfAborted();
+      if (!input.current()) return [];
+      if (!source.MediaStreams?.some(stream => stream?.Type === 'Video' || stream?.Type === 'Audio')) return [];
+      this.#recordings.set(input, source);
+      template = source;
+    }
+    // Default tracks and playback permissions are negotiated per viewer.
+    const source = structuredClone(template);
+    source.EncoderPath = this.getLocalApiUrl().replace(/\/$/u, '') + '/LiveTv/LiveRecordings/' + encodeURIComponent(input.id) + '/stream';
+    recordingReaders.set(source, input.openRead);
+    return [source];
   }
 
   getMediaSources(item: LiveTvChannelItem, { signal }: { signal?: AbortSignal } = {}) {
     if (this.#closed) return Promise.reject(libraryError(503, 'Live TV media source discovery has closed.'));
     const pending = Promise.resolve().then(async () => {
-      if (item.Type !== 'LiveTvChannel' || item.SourceType !== 'LiveTV' || item.Path) return [];
+      if (item.SourceType !== 'LiveTV') return [];
       try {
+        if (item.Path) return await this.#recording(item, signal);
+        if (item.Type !== 'LiveTvChannel') return [];
         let sources: LiveTvDiscoveredSource[], forceOpening = false;
         try {
           if (!ordinalIgnoreCaseEquals(item.ServiceName, this.tuners.name)) throw libraryError(500, 'Sequence contains no matching element.');

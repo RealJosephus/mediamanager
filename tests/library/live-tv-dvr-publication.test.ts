@@ -131,12 +131,62 @@ test('DVR admits one live directory refresh after metadata and the first local b
   assert.equal(run.dvr.activeRecordingInfo({ Path: filename })?.timer.Id, fixture.timer.Id);
   assert.deepEqual(await fixture.fileSystem.readFile(filename), footage);
   assert.deepEqual(fixture.scans, []);
+  const input = run.dvr.recordingInput({ Path: filename });
+  assert.ok(input && input.current());
+  assert.equal(input.id, fixture.timer.Id);
+  assert.equal(run.dvr.recordingInput({ Path: filename }), input);
+  const prefix = await input.probeRead({ signal: t.signal });
+  assert.ok(prefix.stream);
+  assert.deepEqual(await buffer(Readable.from(prefix.stream)), footage);
+  await prefix.close();
+  const abort = new AbortController();
+  const cancelled = await input.openRead({ signal: abort.signal });
+  assert.ok(cancelled.stream);
+  const stopped = assert.rejects(buffer(Readable.from(cancelled.stream)), { name: 'AbortError' });
+  abort.abort();
+  await stopped;
+  await cancelled.close();
+  assert.ok(input.current());
+  const live = await input.openRead({ signal: t.signal });
+  assert.ok(live.stream);
+  const playback = buffer(Readable.from(live.stream));
   finish.resolve();
+  assert.deepEqual(await playback, Buffer.concat([footage, footage]));
+  await live.close();
   await run.completed;
+  assert.equal(input.current(), false);
+  assert.equal(input.stream(), null);
+  await assert.rejects(async () => input.openRead({ signal: t.signal }), { status: 404 });
   assert.deepEqual(fixture.failures, []);
   assert.deepEqual(paths, [filename]);
   assert.deepEqual(fixture.scans, [filename]);
   assert.deepEqual(await fixture.fileSystem.readFile(filename), Buffer.concat([footage, footage]));
+});
+
+test('DVR readers reject a different file at an active recording path', { timeout: 20000 }, async t => {
+  const active = Promise.withResolvers<string>(), finish = Promise.withResolvers<void>();
+  const fixture = await recordingFixture(t, { local: true, endIn: 60000, beforeClose: finish.resolve,
+    stream: async function* () { yield footage; await finish.promise; } });
+  const run = fixture.newDvr(100);
+  (run.dvr as WritableTestDouble<typeof run.dvr>).queueRecordingRefresh = active.resolve;
+  await run.dvr.start();
+  const filename = await active.promise;
+  const input = run.dvr.recordingInput({ Path: filename });
+  assert.ok(input);
+  await rename(filename, filename + '.moved');
+  try {
+    await writeFile(filename, foreign);
+    await assert.rejects(async () => input.openRead({ signal: t.signal }), { status: 404 });
+    await assert.rejects(async () => input.probeRead({ signal: t.signal }), { status: 404 });
+    assert.deepEqual(await readFile(filename), foreign);
+  } finally {
+    await rm(filename, { force: true });
+    await rename(filename + '.moved', filename);
+    finish.resolve();
+  }
+  await run.completed;
+  assert.deepEqual(fixture.failures, []);
+  assert.deepEqual(await readFile(filename), footage);
 });
 
 test('DVR recreates a remote recording directory removed during capture', { timeout: 20000 }, async t => {

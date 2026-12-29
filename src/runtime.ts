@@ -844,6 +844,10 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
     liveTvManagement = new LiveTvChannelManagement({ store, serverId, tuners, sources });
     rollback.push(() => tuners.close());
     const mediaSources = liveTvMediaSources = new LiveTvMediaSources({ tuners, library, onError,
+      getRecording: item => {
+        const input = liveTvDvr?.recordingInput(item);
+        return input && liveStreamProbe ? { input, probe: liveStreamProbe } : undefined;
+      },
       getLocalApiUrl: () => listenerHost.getListeningApiUrl('127.0.0.1') });
     rollback.push(() => mediaSources.close());
     const liveProbe = liveStreamProbe = new LiveStreamProbe({ get cachePath() { return applicationPaths.cachePath; }, mediaEncoder, probeOptions, onError,

@@ -24,7 +24,7 @@ import type { LiveReadHandle, OpenLiveRead } from '../playback/live-stream-bridg
 import type { LiveStreamsService } from '../playback/live-streams.js';
 import type { StorageReadHandle } from '../storage/contracts.js';
 import type { StorageFileStat, StorageFileSystem } from '../storage/files.js';
-import type { LiveTvDiscoveredSource, LiveTvMediaSources } from './live-tv-media-sources.js';
+import type { LiveRecordingInput, LiveTvDiscoveredSource, LiveTvMediaSources } from './live-tv-media-sources.js';
 import type { RecordingAssetOptions } from './live-tv-recording-assets.js';
 import type { LiveTvTimersService, RecordingTimer } from './live-tv-timers-service.js';
 import type { NativeItemEntity } from './native-item-entity-contracts.js';
@@ -74,6 +74,7 @@ interface PendingJob {
   finishing: boolean;
   writing: boolean;
   channel?: NativeItemEntity;
+  playback?: LiveRecordingInput;
   path?: string;
   readPath?: string;
   spool?: string | null;
@@ -288,6 +289,22 @@ export class LiveTvDvr {
       // The recording DTO follows the exact path and live timer. The broader
       // deletion guard below also protects aliases during cancellation.
       if (job.path === item.Path) return this.#activeCapture(id, job);
+    }
+  }
+
+  recordingInput(item: { Path?: string | null }): LiveRecordingInput | undefined {
+    if (!item.Path) return;
+    for (const [id, job] of this.#jobs) {
+      if (item.Path !== job.path) continue;
+      const active = this.#activeCapture(id, job);
+      if (!active) continue;
+      return job.playback ??= {
+        id: active.timer.Id, path: item.Path,
+        current: () => this.#jobs.get(id) === job && !!this.#activeCapture(id, job),
+        stream: () => this.#jobs.get(id) === job && this.#activeCapture(id, job) ? this.streamFile(active.timer.Id) : null,
+        openRead: ({ signal }) => this.#readCapture(job, signal, false),
+        probeRead: ({ signal }) => this.#readCapture(job, signal, true),
+      };
     }
   }
 
@@ -874,38 +891,74 @@ export class LiveTvDvr {
       }], 'Recording finalization failed.');
   }
 
+  // Keep the opened file and its publication alive together. A probe reads
+  // the current prefix, while a viewer follows the writer through final EOF.
+  async #readCapture(job: PendingJob, stop: AbortSignal, snapshot: boolean): Promise<StorageReadHandle> {
+    const signal = AbortSignal.any([stop, this.#lifetime.signal]);
+    signal.throwIfAborted();
+    const missing = () => libraryError(404, 'The active recording was not found.');
+    if (!job.writing || job.controller.signal.aborted || !job.storage || !job.publication) throw missing();
+    const completion = Promise.withResolvers<void>();
+    job.readers.add(completion.promise);
+    let handle: FileHandle | undefined, closing: Promise<void> | undefined;
+    const close = () => closing ??= (async () => {
+      try { await handle?.close(); } finally { job.readers.delete(completion.promise); completion.resolve(); }
+    })();
+    try {
+      let end: bigint | undefined;
+      if (job.publication.fileIdentity) {
+        const capture = await this.#openLocalCapture(job.storage.mediaFileSystem, job.publication, 'r');
+        if (!capture?.handle) throw missing();
+        handle = capture.handle;
+        if (snapshot) end = capture.size;
+      } else {
+        if (snapshot) throw missing();
+        handle = await job.storage.fileSystem.open(job.readPath!, 'r');
+      }
+      signal.throwIfAborted();
+      if (job.controller.signal.aborted || !job.writing) throw missing();
+      const file = handle;
+      async function* read() {
+        const buffer = Buffer.allocUnsafe(65536);
+        let position = 0;
+        try {
+          while (end === undefined || BigInt(position) < end) {
+            signal.throwIfAborted();
+            const length = end === undefined ? buffer.length : Math.min(buffer.length, Number(end - BigInt(position)));
+            const { bytesRead } = await file.read(buffer, 0, length, position);
+            if (!bytesRead) {
+              if (!job.writing || end !== undefined) break;
+              await delay(100, undefined, { signal });
+              continue;
+            }
+            position += bytesRead;
+            yield Buffer.from(buffer.subarray(0, bytesRead));
+          }
+        } finally { await close(); }
+      }
+      return { stream: read(), contentType: 'video/mp2t', close };
+    } catch (error) { await close(); throw error; }
+  }
+
   streamFile(id: string) {
     const job = this.#jobs.get(key(id));
     if (!job?.writing) return null;
     return BinaryResult.stream(async (request, response) => {
-      if (!job.writing) throw libraryError(404, 'The active recording was not found.');
-      const completion = Promise.withResolvers<void>();
-      job.readers.add(completion.promise);
       const abort = new AbortController(), signal = AbortSignal.any([abort.signal, this.#lifetime.signal]);
       const stop = () => abort.abort();
       request.once('aborted', stop); response.once('close', stop);
-      let handle: FileHandle | undefined;
+      let handle: StorageReadHandle | undefined;
       try {
-        const fileSystem = job.publication!.fileIdentity ? job.storage!.mediaFileSystem : job.storage!.fileSystem;
-        handle = await fileSystem.open(job.readPath!, 'r');
+        handle = await this.#readCapture(job, signal, false);
         response.setHeader('Content-Type', 'video/mp2t');
-        const buffer = Buffer.allocUnsafe(65536);
-        let position = 0;
-        if (request.method !== 'HEAD') while (!signal.aborted) {
-          const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
-          if (!bytesRead) {
-            if (!job.writing) break;
-            await delay(100, undefined, { signal });
-            continue;
-          }
-          position += bytesRead;
-          if (!response.write(Buffer.from(buffer.subarray(0, bytesRead)))) await once(response, 'drain', { signal });
+        if (request.method !== 'HEAD') for await (const bytes of handle.stream) {
+          if (!response.write(bytes)) await once(response, 'drain', { signal });
         }
         response.end();
       } catch (error) { if (signal.aborted || response.headersSent) response.destroy(); else throw error; }
       finally {
         request.removeListener('aborted', stop); response.removeListener('close', stop);
-        try { await handle?.close(); } finally { job.readers.delete(completion.promise); completion.resolve(); }
+        await handle?.close();
       }
     });
   }

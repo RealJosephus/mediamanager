@@ -33,7 +33,7 @@ import type { ActivityLogManager } from '../activity/manager.js';
 import type { PostgresDatabase } from '../database/postgres.js';
 import type { PostgresStore } from '../database/query-contracts.js';
 import type { RouteAuthentication } from '../http/route-contracts.js';
-import type { LiveTvDiscoveredSource, LiveTvMediaSources } from '../library/live-tv-media-sources.js';
+import { recordingReader, type LiveTvDiscoveredSource, type LiveTvMediaSources } from '../library/live-tv-media-sources.js';
 import type { PlaybackStream } from '../media-execution/streaming.js';
 import type { SessionService } from '../sessions/service.js';
 import type { UserDataItem, UserDataState } from '../sessions/user-data-contracts.js';
@@ -104,7 +104,7 @@ interface PlaybackDependencies<Library extends PlaybackLibrary = PlaybackLibrary
   hls?: Pick<HlsService, 'supports' | 'initialize' | 'plan' | 'mediaTools' | 'getEncodingOptions' | 'mediaEncoder' | 'eventPlaylist' | 'eventArtifact' | 'segment' | 'onError' | 'stop'>
     & Partial<Pick<HlsService, 'hasEventPlaylist'>>;
   keyframes?: Pick<MatroskaKeyframeService, 'get'>;
-  getLiveTvMediaSources?(): Pick<LiveTvMediaSources, 'getMediaSources'> | null | undefined;
+  getLiveTvMediaSources?(): Pick<LiveTvMediaSources, 'getMediaSources' | 'getRecording'> | null | undefined;
   getLiveStreams?(): (Pick<LiveStreamsService, 'getLiveStream' | 'hasByteReader' | 'openRead' | 'open' | 'closeLiveStream' | 'streamFile'>
     & Partial<Pick<LiveStreamsService, 'getTunerHostId'>>) | null | undefined;
 }
@@ -338,13 +338,15 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
   }
 
   #canUseLiveInput(source: PlaybackSourcePayload): boolean {
+    if (recordingReader(source)) return true;
     if (!source.LiveStreamId) return false;
     const readsBytes = this.getLiveStreams?.()?.hasByteReader?.(source.LiveStreamId);
     return isHlsManifest(source.Container) ? !readsBytes && Boolean(liveHttpHlsUrl(source)) : readsBytes || this.#canResolveSource(source);
   }
 
   async sources(item: PlaybackItem, user?: PlaybackUser, { signal }: { signal?: AbortSignal } = {}) {
-    const dynamicSources = await this.getLiveTvMediaSources?.()?.getMediaSources(item, { signal }) ?? [];
+    const restricted = item.Path && item.SourceType === 'LiveTV' && user && !user.Policy.IsAdministrator && user.Policy.EnableLiveTvAccess === false;
+    const dynamicSources = restricted ? [] : await this.getLiveTvMediaSources?.()?.getMediaSources(item, { signal }) ?? [];
     let sources = await this.library.getMediaSources(item.Id, { user, dynamicSources });
     const primary = sources[0];
     const shortcut = /\.strm$/iu.test(item.Path ?? '');
@@ -482,9 +484,9 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
           PermitAudioEncoding: policy.EnableAudioPlaybackTranscoding === true, PermitVideoEncoding: policy.EnableVideoPlaybackTranscoding === true,
           CanEncodeAudio: mediaEncoder?.canEncodeAudio?.bind(mediaEncoder),
           CanRemux: (source, requested) => (this.#canUseLiveInput(source) || !source.RequiresOpening && this.#canResolveSource(source))
-            && this.remux?.supports(source, { ...requested, LiveInput: Boolean(source.LiveStreamId) }) === true,
+            && this.remux?.supports(source, { ...requested, LiveInput: Boolean(source.LiveStreamId || recordingReader(source)) }) === true,
           CanHls: (source, requested) => (this.#canUseLiveInput(source) || !source.RequiresOpening && this.#canResolveSource(source))
-            && this.hls?.supports(source, { ...requested, LiveInput: Boolean(source.LiveStreamId),
+            && this.hls?.supports(source, { ...requested, LiveInput: Boolean(source.LiveStreamId || recordingReader(source)),
               CanDeliverHlsSubtitle: stream => this.canDeliverHlsSubtitle(source, stream) }) === true,
           CanExtractSubtitle: (stream, format) => this.extraction?.supportsSubtitle(source, stream, format) === true,
           AudioStreamIndex: specific ? options.AudioStreamIndex : undefined,
@@ -603,6 +605,15 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const selected = mediaSourceId ? sourceIdKey(mediaSourceId) : idKey(item.Id);
     const version = selected !== idKey(item.Id);
     const channel = playback && item.SourceType === 'Channel';
+    if (playback && version && item.SourceType === 'LiveTV' && item.Path) {
+      const active = this.getLiveTvMediaSources?.()?.getRecording?.(item)?.input;
+      if (active && sourceIdKey(active.id) === selected) {
+        if (user && !user.Policy.IsAdministrator && user.Policy.EnableLiveTvAccess === false) throw httpError(403, 'Live TV access is not allowed.');
+        const stream = active.stream();
+        if (!stream) throw notFound();
+        return stream;
+      }
+    }
     let source: PlaybackSourcePayload | undefined;
     if (playback || version) {
       // Resolve the source on the visible parent. A channel can use an opaque
@@ -702,7 +713,12 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     }
     if (!source) throw httpError(404, 'Media source not found.');
     if (!this.remux) throw httpError(503, 'Media remuxing has not been configured.');
-    const openRead: OpenLiveRead | undefined = liveId && liveStreams?.hasByteReader?.(liveId) ? input => liveStreams.openRead(liveId, input) : undefined;
+    const recording = recordingReader(source);
+    if (recording) {
+      options.LiveInput = true;
+      options.Container ??= 'ts';
+    }
+    const openRead: OpenLiveRead | undefined = liveId && liveStreams?.hasByteReader?.(liveId) ? input => liveStreams.openRead(liveId, input) : recording;
     return this.#remuxSource(source, options, user?.Id, openRead);
   }
 
@@ -747,7 +763,8 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     options.PermitAudioEncoding = user?.Policy.EnableAudioPlaybackTranscoding;
     options.PermitVideoEncoding = user?.Policy.EnableVideoPlaybackTranscoding;
     options.CanDeliverHlsSubtitle = stream => this.canDeliverHlsSubtitle(source, stream);
-    options.LiveInput = Boolean(liveId);
+    const recording = recordingReader(source);
+    options.LiveInput = Boolean(liveId || recording);
     if (liveId && item.MediaType === 'Audio') {
       // The audio master and the native EVENT handler live under sibling
       // routes. Keep the public proxy prefix and the radio's audio-only plan.
@@ -762,7 +779,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     }
     // Keyframe and preview rows belong to library GUIDs. A provider ID
     // still identifies the stream, but has no corresponding database row.
-    const sourceItemId = !liveId && source.Id && /^[\da-f]{32}$/u.test(sourceIdKey(source.Id)) ? guid(source.Id) : undefined;
+    const sourceItemId = !options.LiveInput && source.Id && /^[\da-f]{32}$/u.test(sourceIdKey(source.Id)) ? guid(source.Id) : undefined;
     let keyframeRequest: { itemId: string; extract: boolean } | undefined;
     if ((kind === 'main' || kind === 'segment') && sourceItemId && options.MediaSourceId?.trim()
       && mediaStreams<PlaybackStream | null>(source, 'some').some(stream => hasStreamType(stream, 'Video'))) {
@@ -779,7 +796,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       try {
         if (!await hls.initialize()) throw httpError(503, 'The HLS process is unavailable.');
         if (kind === 'event') {
-          const openRead: OpenLiveRead | undefined = liveId && liveStreams?.hasByteReader?.(liveId) ? input => liveStreams.openRead(liveId, input) : undefined;
+          const openRead: OpenLiveRead | undefined = liveId && liveStreams?.hasByteReader?.(liveId) ? input => liveStreams.openRead(liveId, input) : recording;
           const accessPath = openRead || liveHttpHlsUrl(source) ? undefined : this.accessPath({ Id: source.Id, Path: source.Path });
           await hls.eventPlaylist(source, accessPath, options, request, response, {
             openRead, itemId: item.Id, tunerHostId: liveId ? liveStreams?.getTunerHostId?.(liveId) : undefined,
