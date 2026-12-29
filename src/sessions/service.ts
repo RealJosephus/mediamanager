@@ -113,6 +113,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
   #timers = new Map<string, NodeJS.Timeout>();
   #reports = new Map<string, SessionPlaybackPosition>();
   #users = new Map<string, SessionUser>();
+  #userReads = new Set<{ id: string; deleted: boolean }>();
   #liveStreamSessions = new Map<string, Map<unknown, unknown>>();
   #idleTimer: NodeJS.Timeout | null | undefined;
   #inactiveTimer: NodeJS.Timeout | null | undefined;
@@ -196,7 +197,11 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
   };
   #forgetUser = (user: SessionUser | null | undefined) => {
     if (!user?.Id) return;
-    this.#users.delete(guidN(user.Id));
+    const id = guidN(user.Id);
+    this.#users.delete(id);
+    // The first lookup of a viewer can start and finish with an empty
+    // cache even though that account was deleted during the database read.
+    for (const read of this.#userReads) if (read.id === id) read.deleted = true;
     // Primary tokens were revoked before deletion. Capture any remaining
     // shared sessions before endByUser removes their additional membership.
     void this.sendMessageToUserSessions([user.Id], 'UserDeleted', guidN(user.Id))
@@ -212,13 +217,21 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
   }
   async #user(id: string): Promise<SessionUser | null | undefined> {
     const key = guidN(id), previous = this.#users.get(key);
-    const user = this.users ? await this.users.getUser(id)
-      : previous ?? await this.store.run(async db => (await db.rows('Users', {
-        where: { Id: guidD(id) }, limit: 1
-      }))[0]);
-    if (previous !== this.#users.get(key)) return this.#users.get(key);
-    this.#cacheUser(user);
-    return user;
+    const read = { id: key, deleted: false };
+    this.#userReads.add(read);
+    try {
+      const user = this.users ? await this.users.getUser(id)
+        : previous ?? await this.store.run(async db => (await db.rows('Users', {
+          where: { Id: guidD(id) }, limit: 1
+        }))[0]);
+      if (read.deleted) return null;
+      if (previous !== this.#users.get(key)) return this.#users.get(key);
+      this.#cacheUser(user);
+      return user;
+    } finally { this.#userReads.delete(read); }
+  }
+  #currentAdditionalUser(session: SessionRecord, member: SessionRecord['AdditionalUsers'][number]) {
+    return this.#sessions.get(session.Id) === session && this.#users.has(member.UserId) && session.AdditionalUsers.includes(member);
   }
   countUserSessions(userId: string, { excludingDeviceId }: { excludingDeviceId?: string | null } = {}) {
     return [...this.#sessions.values()].filter(session => sameGuid(session.UserId, userId)
@@ -423,7 +436,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
   logPlayedActivity(auth: SessionAuthentication, remoteEndPoint: string | null) {
     return this.#activity(auth, remoteEndPoint, session => session.AdditionalUsers.map(member => ({
       UserId: member.UserId,
-      isCurrentViewer: () => this.#sessions.get(session.Id) === session && session.AdditionalUsers.includes(member),
+      isCurrentViewer: () => this.#currentAdditionalUser(session, member),
     })));
   }
   #activity<Result>(auth: SessionAuthentication, remoteEndPoint: string | null, project: (session: SessionRecord) => Result) {
@@ -639,10 +652,11 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
         throw failure(403, 'Forbidden');
       if (!await this.#user(session.UserId)) throw failure(403, 'Forbidden');
     }
-    const viewer = reviewing || operation === 'add' ? await this.#user(userId) : undefined;
+    const loaded = reviewing || operation === 'add' ? await this.#user(userId) : undefined;
     // Account reads can race a replacement session or a revoked grant.
     // Check both endpoints, the revision and the edit in one synchronous turn.
     this.#checkControl(session, controller, attaching);
+    const viewer = loaded && this.#users.get(guidN(userId));
     if (reviewing || operation === 'add') {
       if (!viewer) throw failure(400, 'The requested user does not exist.');
       if (viewer.Policy?.IsDisabled) throw failure(403, 'Forbidden');
@@ -838,7 +852,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
       }
       // Rejoining creates a new membership even when the account id is the
       // same. A report that was already queued belongs to the old one.
-      viewers.push({ user, current: () => member === session || session.AdditionalUsers.includes(member) });
+      viewers.push({ user, current: () => member === session || this.#currentAdditionalUser(session, member) });
     }
     const primaryUser = viewers[0]?.user ?? null;
     const item = info.ItemId && guidN(info.ItemId) !== emptyGuid

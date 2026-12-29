@@ -451,6 +451,32 @@ test('controllable session lists drop ended instances and recheck delegated acce
   } finally { await sessions.close(); db.close(); }
 });
 
+test('deleting a previously uncached viewer revokes a pending attachment', async t => {
+  const db = await createPostgresTestDatabase(t, 'session_deleted_viewer');
+  const { sessions, users } = await services(db);
+  try {
+    const auth = { Client: 'App', DeviceId: 'living-room', Version: '1', User: await users.getUser(USER) };
+    const { Id } = await sessions.logActivity(auth);
+    const lookup = users.getUser;
+    let removed = false;
+    users.getUser = async id => {
+      const current = await lookup(id);
+      if (sameGuid(id, SECOND)) {
+        users.getUser = lookup;
+        await db.deleteWhere('Users', { Id: SECOND });
+        users.emit('UserDeleted', current);
+        removed = true;
+      }
+      return current;
+    };
+    try { await assert.rejects(sessions.addUser(Id, SECOND, { controllingSessionId: Id }), { status: 400 }); }
+    finally { users.getUser = lookup; }
+    assert.equal(removed, true);
+    assert.deepEqual(sessions.getSession(Id).AdditionalUsers, []);
+    await assert.rejects(sessions.getSessionUserSnapshot(Id, SECOND, { controllingSessionId: Id }), { status: 400 });
+  } finally { await sessions.close(); await db.close(); }
+});
+
 test('a shared viewer cannot inherit a pending attachment or playback write after rejoining', async t => {
   const db = await createPostgresTestDatabase(t, 'session_shared_playback');
   const { sessions, users, userData } = await services(db);
