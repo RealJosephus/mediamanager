@@ -68,6 +68,8 @@ export interface RouteOptions<Body, QueryInput, Parameters extends RouteParamete
   optionalBody?: boolean;
   bindBody?: RouteBodyBinder<Body>;
   bindQuery?: RouteQueryBinder<QueryInput, Parameters>;
+  /** Bind a path to the authenticated caller before reading a body. */
+  bindAuthorizedPath?: (params: Parameters, auth: RouteAuthentication) => QueryInput;
   bodyParameter?: string;
   bodyType?: string;
   bodyDocument?: boolean;

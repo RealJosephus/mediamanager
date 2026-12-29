@@ -6,9 +6,9 @@ import { emptyGuid, int64 } from '../sessions/user-data.js';
 import { failureProperty } from '../core/operation-failure.js';
 import type { SessionService } from '../sessions/service.js';
 import type { TranscodeStopOwnership } from '../playback/transcode-jobs.js';
-import type { RouteContext, RouteRegistrar } from './route-contracts.js';
+import type { RouteAuthentication, RouteContext, RouteRegistrar } from './route-contracts.js';
 
-type SessionControlService = Pick<SessionService, 'logActivity' | 'sendPlaystate' | 'sendPlay' | 'sendGeneralCommand' | 'reportViewing'
+type SessionControlService = Pick<SessionService, 'logActivity' | 'sendPlaystate' | 'sendPlay' | 'prepareGeneralCommand' | 'reportViewing'
   | 'playbackStart' | 'playbackProgress' | 'playbackStopped'>;
 interface SessionControlRouteServices {
   sessions: SessionControlService;
@@ -63,8 +63,13 @@ export function registerSessionControlRoutes(add: RouteRegistrar, { sessions, hl
   // disconnect does not cancel accepted remote-control delivery; the WS
   // transport still owns every real write through its completion callback.
   const current = (context: Pick<RouteContext, 'auth' | 'remoteEndPoint'>) => sessions.logActivity(context.auth, { remoteEndPoint: context.remoteEndPoint });
-  const general = (context: RouteContext & { params: { sessionId: string } }, command: object, attributed = true) => sessions.sendGeneralCommand(
-    context.params.sessionId, context.auth, command, { remoteEndPoint: context.remoteEndPoint, signal: context.signal, attributed });
+  type Delivery = ReturnType<SessionService['prepareGeneralCommand']>;
+  // Bind the path to the authenticated endpoints before reading a possibly
+  // fragmented request body. Only a successfully bound command may be sent.
+  const bindAuthorizedPath = (params: { sessionId: string }, auth: RouteAuthentication) =>
+    sessions.prepareGeneralCommand(params.sessionId, auth);
+  const general = (context: RouteContext<unknown, Delivery>, command: object, attributed = true) =>
+    context.queryInput(command, { remoteEndPoint: context.remoteEndPoint, signal: context.signal, attributed });
   add('POST', '/Sessions/{sessionId}/Playing/{command}', async context => {
     const command = context.embyClient && context.params.command.toLowerCase() === 'seekrelative'
       ? 'SeekRelative' : enumeration(context.params.command, 'command', playstateCommands);
@@ -86,11 +91,11 @@ export function registerSessionControlRoutes(add: RouteRegistrar, { sessions, hl
     const name = context.embyClient ? context.params.command : enumeration(context.params.command, 'command', generalCommands);
     await general(context, { Name: name, Arguments: new Map() });
     return noContent();
-  });
+  }, { bindAuthorizedPath });
   add('POST', '/Sessions/{sessionId}/Command', async context => {
     await general(context, context.body);
     return noContent();
-  }, { body: true, bindBody: validateGeneralCommandBody });
+  }, { body: true, bindAuthorizedPath, bindBody: validateGeneralCommandBody });
   add('POST', '/Sessions/{sessionId}/Viewing', async context => {
     const values = { itemId: query(context, 'itemId'), itemName: query(context, 'itemName'), itemType: query(context, 'itemType') };
     const errors: Record<string, string[]> = {};
@@ -108,14 +113,14 @@ export function registerSessionControlRoutes(add: RouteRegistrar, { sessions, hl
     const args = new Map([['ItemId', values.itemId], ['ItemName', values.itemName], ['ItemType', type]]);
     await general(context, { Name: 'DisplayContent', Arguments: args }, false);
     return noContent();
-  });
+  }, { bindAuthorizedPath });
   add('POST', '/Sessions/{sessionId}/Message', async context => {
     const header = typeof context.body.Header !== 'string' || !context.body.Header.trim() ? 'Message from Server' : context.body.Header;
     const argumentsMap = new Map([['Header', header], ['Text', context.body.Text]]);
     if (context.body.TimeoutMs != null) argumentsMap.set('TimeoutMs', context.body.TimeoutMs.toString());
     await general(context, { Name: 'DisplayMessage', Arguments: argumentsMap }, false);
     return noContent();
-  }, { body: true, bindBody: validateMessageCommandBody });
+  }, { body: true, bindAuthorizedPath, bindBody: validateMessageCommandBody });
   add('POST', '/Sessions/Viewing', async context => {
     const itemId = guidValue(required(context, 'itemId'), 'itemId', '');
     const controller = await current(context);

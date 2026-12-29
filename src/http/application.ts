@@ -166,6 +166,7 @@ export interface RegisteredRoute {
   optionalBody: boolean;
   bindBody?: RouteBodyBinder<unknown>;
   bindQuery?(query: URLSearchParams, params: RouteParameters): unknown;
+  bindAuthorizedPath?(params: RouteParameters, auth: RouteAuthentication): unknown;
   bodyParameter?: string;
   bodyType?: string;
   bodyDocument: boolean;
@@ -188,8 +189,9 @@ export async function createApplication(services?: ApplicationServices) {
   function register<Body, QueryInput, Parameters extends RouteParameters>(method: string, paths: string | readonly string[],
     run: RouteHandler<Body, QueryInput, Parameters>,
     { policy = 'Default', public: isPublic = false, body = false, allowForm = false, optionalBody = false, bindBody,
-      bindQuery, bodyParameter, bodyType, bodyDocument = false, constraints = {}, abortOnDisconnect = false,
+      bindQuery, bindAuthorizedPath, bodyParameter, bodyType, bodyDocument = false, constraints = {}, abortOnDisconnect = false,
       corsExposeHeaders, cachePublicImage, isAdmitted }: RouteOptions<unknown, QueryInput, Parameters> = {}) {
+    if (bindQuery && bindAuthorizedPath) throw new TypeError('Only one URL binder may supply the route input.');
     for (const path of typeof paths === 'string' ? [paths] : paths) {
       const names: string[] = [];
       const expression = path.split(/(\{\w+\})/).map(part => {
@@ -203,7 +205,7 @@ export async function createApplication(services?: ApplicationServices) {
         const parameter = /^\{(\w+)\}$/.exec(segment);
         return parameter && !constraints[parameter[1]] ? '2' : '1';
       }).join('');
-      routes.push({ method, path, precedence, pattern: new RegExp(`^${expression}/?$`, 'i'), names, run, policy, isPublic, body, allowForm, optionalBody, bindBody, bindQuery, bodyParameter, bodyType, bodyDocument, constraints, abortOnDisconnect, corsExposeHeaders, cachePublicImage, isAdmitted });
+      routes.push({ method, path, precedence, pattern: new RegExp(`^${expression}/?$`, 'i'), names, run, policy, isPublic, body, allowForm, optionalBody, bindBody, bindQuery, bindAuthorizedPath, bodyParameter, bodyType, bodyDocument, constraints, abortOnDisconnect, corsExposeHeaders, cachePublicImage, isAdmitted });
     }
   }
   const add: RouteRegistrar = register;
@@ -552,9 +554,9 @@ export async function createApplication(services?: ApplicationServices) {
         if (blocked()) { send(new HttpResult(503)); return; }
         if (startupBlocked()) return;
         let body: unknown, queryInput: unknown, queryError: BindingError | undefined;
-        if (route.bindQuery) {
+        if (route.bindQuery || route.bindAuthorizedPath) {
           phase = 'query-binding';
-          try { queryInput = route.bindQuery(url.searchParams, params); }
+          try { queryInput = route.bindAuthorizedPath ? route.bindAuthorizedPath(params, auth) : route.bindQuery?.(url.searchParams, params); }
           catch (error) { if (!(error instanceof BindingError)) throw error; queryError = error; }
         }
         if (route.body) {

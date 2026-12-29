@@ -7,6 +7,7 @@ import type { LosslessJsonValue } from '../../src/core/json.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { request as httpRequest } from 'node:http';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -443,6 +444,10 @@ test('private general commands follow the original player connection and the cur
     } finally { runtime.users.getUser = lookup; }
   }
   assert.equal(await duringOwnerLookup(() => runtime.users.updatePolicy(actor.Id, denied)), 403);
+  await runtime.users.updatePolicy(actor.Id, grant);
+  assert.equal(await duringOwnerLookup(() => runtime.users.updatePolicy(actor.Id, {
+    ...grant, EnableAllDevices: false, EnabledDevices: ['player'],
+  })), 403);
   await screen.barrier();
   assert.equal(screen.messages.length, commands.length);
   await runtime.users.updatePolicy(actor.Id, grant);
@@ -475,6 +480,43 @@ test('private general commands follow the original player connection and the cur
   assert.deepEqual(replacement.messages.map(frame => frame.Data), [
     { Name: 'SendString', ControllingUserId: actor.Id, Arguments: { String: text } },
   ]);
+
+  // Hold back the final JSON byte until after a same-ID login replacement.
+  // Neither text route may pick the new endpoints while consuming the body.
+  const pendingToken = newRemote.AccessToken;
+  const delayed = async <Result>(path: string, value: object, change: () => Promise<Result>) => {
+    const admission = Promise.withResolvers<void>(), complete = Promise.withResolvers<number>();
+    const prepare = runtime.sessions.prepareGeneralCommand.bind(runtime.sessions);
+    runtime.sessions.prepareGeneralCommand = (...args) => {
+      const delivery = prepare(...args);
+      admission.resolve();
+      return delivery;
+    };
+    const request = httpRequest(origin + '/Sessions/' + id + '/' + path, { method: 'POST', signal: t.signal,
+      headers: { 'X-Emby-Token': pendingToken, 'Content-Type': 'application/json' } }, response => {
+      response.resume();
+      complete.resolve(response.statusCode!);
+    });
+    request.on('error', complete.reject);
+    try {
+      request.write(JSON.stringify(value).slice(0, -1));
+      await Promise.race([admission.promise, complete.promise.then(status => assert.fail('Unexpected early response ' + status))]);
+      const fresh = await change();
+      request.end('}');
+      assert.equal(await complete.promise, 404);
+      return fresh;
+    } finally {
+      runtime.sessions.prepareGeneralCommand = prepare;
+      request.destroy();
+    }
+  };
+  const freshScreen = await delayed('Command', { Name: 'SendString', Arguments: { String: text } }, loginScreen);
+  const freshRemote = await delayed('Message', { Header: 'Private', Text: text }, loginRemote);
+  await freshScreen.barrier();
+  assert.equal(freshScreen.messages.length, 0);
+  assert.equal(await send('SendString', freshRemote.AccessToken), 204);
+  await freshScreen.barrier();
+  assert.equal(freshScreen.messages[0]?.Data.Arguments.String, text);
 });
 
 test('remote play and browse query binding matches the recorded native required and comma-collection branches', async () => {

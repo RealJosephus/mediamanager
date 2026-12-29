@@ -303,37 +303,40 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     const messageId = randomUUID().replaceAll('-', '');
     await this.#deliver([...session.Controllers], messageType, messageId, data, { signal });
   }
-  async sendGeneralCommand(sessionId: string, auth: SessionAuthentication, data: object,
-    { remoteEndPoint = null, signal, attributed = true }: {
-      remoteEndPoint?: string | null; signal?: AbortSignal; attributed?: boolean;
-    } = {}) {
+  prepareGeneralCommand(sessionId: string, auth: SessionAuthentication) {
     // SendString and DisplayMessage can contain private text. Capture both
-    // logins and the receiving sockets before activity or policy reads yield.
-    const target = this.#session(sessionId);
+    // logins and the receiving sockets without effects or validation errors
+    // until the transport has finished parsing the command.
+    const target = this.#session(sessionId, false);
     const existing = this.#sessions.get(activityId(auth));
-    const receivers = target.Controllers.map(source => ({
+    const receivers = target?.Controllers.map(source => ({
       source, receiver: source.captureCommandReceiver ? source.captureCommandReceiver() : source,
     }));
-    const controller = await this.#activity(auth, remoteEndPoint, session => session, existing);
-    if (controller.UserId !== emptyGuid && !await this.#user(controller.UserId)) throw failure(403, 'Forbidden');
-    this.#checkControl(target, controller);
-    if (target.UserId !== emptyGuid && target.UserId !== controller.UserId && !await this.#user(target.UserId)) {
-      throw failure(403, 'Forbidden');
-    }
-    // The final authorization check and socket selection must share one turn.
-    this.#checkControl(target, controller);
-    const actor = this.#users.get(controller.UserId), owner = this.#users.get(target.UserId);
-    if (controller.UserId !== emptyGuid && (!actor || !permittedDevice(target, actor))
-        || target.UserId !== emptyGuid && (!owner || owner.Policy?.IsDisabled)) throw failure(403, 'Forbidden');
-    const selected: SessionController[] = [];
-    for (const { source, receiver } of receivers) {
-      if (!target.Controllers.includes(source) || source.captureCommandReceiver && !receiver?.isActive()) {
-        throw failure(404, `Session ${sessionId} not found.`);
+    return async (data: object, { remoteEndPoint = null, signal, attributed = true }: {
+      remoteEndPoint?: string | null; signal?: AbortSignal; attributed?: boolean;
+    } = {}) => {
+      if (!target || !receivers || this.#sessions.get(sessionId) !== target) throw failure(404, `Session ${sessionId} not found.`);
+      const controller = await this.#activity(auth, remoteEndPoint, session => session, existing);
+      if (controller.UserId !== emptyGuid && !await this.#user(controller.UserId)) throw failure(403, 'Forbidden');
+      this.#checkControl(target, controller);
+      if (target.UserId !== emptyGuid && target.UserId !== controller.UserId && !await this.#user(target.UserId)) {
+        throw failure(403, 'Forbidden');
       }
-      if (receiver) selected.push(receiver);
-    }
-    const command = { ...data, ControllingUserId: attributed ? controller.UserId : emptyGuid };
-    await this.#deliver(selected, 'GeneralCommand', randomUUID().replaceAll('-', ''), command, { signal });
+      // The final authorization check and socket selection must share one turn.
+      this.#checkControl(target, controller);
+      const actor = this.#users.get(controller.UserId), owner = this.#users.get(target.UserId);
+      if (controller.UserId !== emptyGuid && (!actor || !permittedDevice(controller, actor) || !permittedDevice(target, actor))
+          || target.UserId !== emptyGuid && (!owner || owner.Policy?.IsDisabled)) throw failure(403, 'Forbidden');
+      const selected: SessionController[] = [];
+      for (const { source, receiver } of receivers) {
+        if (!target.Controllers.includes(source) || source.captureCommandReceiver && !receiver?.isActive()) {
+          throw failure(404, `Session ${sessionId} not found.`);
+        }
+        if (receiver) selected.push(receiver);
+      }
+      const command = { ...data, ControllingUserId: attributed ? controller.UserId : emptyGuid };
+      await this.#deliver(selected, 'GeneralCommand', randomUUID().replaceAll('-', ''), command, { signal });
+    };
   }
   async sendMessageToUserSessions<Value>(userIds: readonly string[], messageType: string, data: MessageData<Value>,
     options?: SessionMessageOptions) {
