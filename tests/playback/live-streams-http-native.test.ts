@@ -147,11 +147,31 @@ test('public live Open Close and PlaybackInfo match actual native HTTP and real 
     report.cacheFiles.push({ name: engine.name + '/original', filename: cache, length: cacheBytes.length, sha256: sha(cacheBytes), base64: cacheBytes.toString('base64') });
     const second = await record('same reservation retained from API key', '/LiveStreams/Open', { method: 'POST', body: { OpenToken: openToken, UserId: '00000000-0000-0000-0000-000000000000' } });
     assert.equal(second.status, 200); assert.equal((fixtureValue(second.value!, "MediaSource") as Record<string, unknown>).LiveStreamId, identity); assert.deepEqual(await readFile(cache), cacheBytes);
+    // The pinned Web client calls MediaInfo, but the corresponding native
+    // controller only exposes Open and Close. Keep this intentional difference
+    // separate from the identical HTTP cases below, using the same real lease.
+    const refresh = () => request(engine.origin, '/LiveStreams/MediaInfo', { method: 'POST', body: { LiveStreamId: identity.toUpperCase() } });
+    const upstreamBeforeRefresh = report.upstream.length;
+    const info = await refresh();
+    report.stages.push({ label: engine.name + '/Web MediaInfo on open direct source', response: info });
+    if (engine.name === 'native') assert.equal(info.status, 404);
+    else {
+      assert.equal(info.status, 200);
+      for (const field of ['Id', 'LiveStreamId', 'Path', 'MediaStreams', 'Container', 'Bitrate']) {
+        assert.deepEqual(fixtureValue(info.value, field), fixtureValue(second.value, 'MediaSource', field), field);
+      }
+      assert.equal(fixtureValue(info.value, 'MediaStreams', 0, 'Codec'), 'pcm_s16le');
+    }
+    assert.equal(report.upstream.length, upstreamBeforeRefresh, 'Direct URL polling must never reopen the original.');
+    assert.deepEqual(await readFile(cache), cacheBytes);
     const readOpen = () => record('existing opened PlaybackInfo', '/Items/' + channelId + '/PlaybackInfo', { method: 'POST', body: { LiveStreamId: identity.toUpperCase(), MediaSourceId: 'ignored-by-existing-stream' } });
     assert.equal((await readOpen()).status, 200);
     assert.equal((await record('first counter close ignores case', '/LiveStreams/Close?liveStreamId=' + identity.toUpperCase(), { method: 'POST' })).status, 204);
     assert.equal((await readOpen()).status, 200);
     assert.equal((await record('last public close', '/LiveStreams/Close?liveStreamId=' + identity, { method: 'POST' })).status, 204);
+    const expired = await refresh();
+    report.stages.push({ label: engine.name + '/Web MediaInfo after last close', response: expired });
+    assert.equal(expired.status, 404);
     assert.equal((await readOpen()).status, 500);
     assert.equal((await record('unknown counter close', '/LiveStreams/Close?liveStreamId=' + identity, { method: 'POST' })).status, 204);
     const blank = openToken.slice(0, openToken.lastIndexOf('_') + 1);

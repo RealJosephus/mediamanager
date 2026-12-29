@@ -10,6 +10,7 @@ using Jellyfin.LiveTv.TunerHosts;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Extensions;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Streaming;
 using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Dto;
@@ -34,10 +35,22 @@ var publicId = typeof(Jellyfin.LiveTv.LiveTvMediaSourceProvider).FullName!.GetMD
 const string unique = "a9c000000000000000000000000000ab";
 var status = typeof(ExceptionMiddleware).GetMethod("GetStatusCode", BindingFlags.NonPublic | BindingFlags.Static)!;
 object Error(Exception error) => new { type = error.GetType().Name, status = (int)status.Invoke(null, [error])!, error.Message };
-MediaSourceManager Manager() => new(null!, null!, null!, null!, null!, null!, NullLogger<MediaSourceManager>.Instance, null!, null!, null!, null!, null!, null!);
+MediaSourceManager Manager(IMediaEncoder? encoder = null) => new(null!, null!, null!, null!, null!, null!, NullLogger<MediaSourceManager>.Instance, null!, null!, encoder!, null!, null!, null!);
 ConcurrentDictionary<string, ILiveStream> Entries(MediaSourceManager manager) => (ConcurrentDictionary<string, ILiveStream>)typeof(MediaSourceManager).GetField("_openStreams", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(manager)!;
 var lookups = new List<object>();
-using (var manager = Manager()) {
+var probes = new List<MediaInfoRequest>();
+var encoder = Stub.Make<IMediaEncoder>((method, values) => {
+    if (method.Name != "GetMediaInfo") return Stub.Default(method.ReturnType);
+    probes.Add((MediaInfoRequest)values![0]!);
+    ((CancellationToken)values[1]!).ThrowIfCancellationRequested();
+    return Task.FromResult(new MediaInfo {
+        Id = "do-not-publish", LiveStreamId = "do-not-publish", RunTimeTicks = 4321,
+        Container = "mpegts", Bitrate = 192000,
+        MediaStreams = [new() { Type = MediaBrowser.Model.Entities.MediaStreamType.Audio, Index = 3, BitRate = 192000 }]
+    });
+});
+object refresh;
+using (var manager = Manager(encoder)) {
     var source = new ControlledLive(bytes, unique); Entries(manager)[publicId] = source;
     foreach (var id in new string?[] { publicId, publicId.ToUpperInvariant(), "missing", "", null }) {
         object? error = null; bool found = false, sameSource = false, directProvider = false, infoMatched = false, getLiveStreamMatched = false;
@@ -53,6 +66,18 @@ using (var manager = Manager()) {
     var plain = new PlainLive(bytes, "plain"); Entries(manager)["plain"] = plain;
     var pairPlain = await manager.GetLiveStreamWithDirectStreamProvider("plain", CancellationToken.None);
     lookups.Add(new { id = "plain", found = ReferenceEquals(pairPlain.Item1, plain.MediaSource), sameSource = true, directProvider = pairPlain.Item2 is not null, error = (object?)null });
+    var unchanged = await manager.GetLiveStreamMediaInfo("PLAIN", CancellationToken.None);
+    if (!ReferenceEquals(unchanged, plain.MediaSource) || probes.Count != 0) throw new InvalidOperationException("Plain streams are not probed.");
+    source.MediaSource.LiveStreamId = publicId;
+    var updated = await manager.GetLiveStreamMediaInfo(publicId.ToUpperInvariant(), CancellationToken.None);
+    var probe = probes.Single();
+    if (probe.ExtractChapters || probe.MediaType.ToString() != "Video" || !ReferenceEquals(probe.MediaSource, source.MediaSource)
+        || !ReferenceEquals(updated, source.MediaSource)) throw new InvalidOperationException("Unexpected retained probe request.");
+    object? missingError = null;
+    try { await manager.GetLiveStreamMediaInfo("missing", CancellationToken.None); }
+    catch (Exception cause) { missingError = Error(cause); }
+    refresh = new { probes = probes.Count, updated.Id, updated.LiveStreamId, updated.Container, updated.Bitrate, updated.RunTimeTicks,
+        MediaStreams = updated.MediaStreams.Select(stream => new { Type = stream.Type.ToString(), stream.Index, stream.BitRate }), missingError };
 }
 var services = new ServiceCollection(); services.AddLogging(); services.AddMvcCore();
 using var provider = services.BuildServiceProvider();
@@ -115,7 +140,7 @@ foreach (var sample in input.GetProperty("fileCases").EnumerateArray()) {
 File.WriteAllText(args[1], JsonSerializer.Serialize(new { actualRetainedMediaSourceManager = true, actualLiveTvController = true,
     actualFileStreamResultExecutor = true, actualProgressiveFileStream = true, controlledMemoryLiveStream = true,
     sharedHttpStreamOpened = false, tunerOrRecordingStarted = false, nativeEfOpened = false,
-    inputSha256 = Hash(inputBytes), publicId, bytes = bytes.Length, payloadSha256 = Hash(bytes), lookups, results, timeout, fileCases,
+    inputSha256 = Hash(inputBytes), publicId, bytes = bytes.Length, payloadSha256 = Hash(bytes), lookups, refresh, results, timeout, fileCases,
     assemblies = new[] { typeof(MediaSourceManager).Assembly, typeof(LiveTvController).Assembly, typeof(ProgressiveFileStream).Assembly, typeof(LiveStream).Assembly,
         typeof(FileStreamResult).Assembly }.Distinct().Select(assembly => new { filename = assembly.Location, sha256 = Hash(File.ReadAllBytes(assembly.Location)) }) }, json));
 

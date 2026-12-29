@@ -88,7 +88,7 @@ class Response extends Writable {
   override _write(chunk: ArrayLike<number> | { valueOf(): ArrayLike<number>; }, _encoding: unknown, done: () => void) { this.headersSent = true; this.chunks.push(Buffer.from(chunk)); setImmediate(done); }
 }
 
-async function observe(sample: typeof input['controllerCases'][number], bytes: Buffer<ArrayBuffer>, native: { publicId: string; lookups: { slice: (arg1: number, arg2: number) => Array<{ id: string; found: unknown; error: { status?: unknown } }> } }) {
+async function observe(sample: typeof input['controllerCases'][number], bytes: Buffer<ArrayBuffer>, native: { publicId: string; refresh: { missingError: { status: number } }; lookups: { slice: (arg1: number, arg2: number) => Array<{ id: string; found: unknown; error: { status?: unknown } }> } }) {
   const owners: Array<{ reader: boolean; reads: number; bytes: number; closed: boolean; closes: number; offset: number; }> = [] as { reader: boolean; reads: number; bytes: number; closed: boolean; closes: number; offset: number; }[], diagnostics: string[] = [], response = new Response();
   const request = new IncomingMessage(new Socket());
   request.method = sample.method;
@@ -116,11 +116,17 @@ async function observe(sample: typeof input['controllerCases'][number], bytes: B
       async close() { if (owner.closed) return; owner.closed = true; owner.closes++; } });
   }
   try {
+    let probes = 0;
     streams = new LiveStreamsService(testDouble<NonNullable<ConstructorParameters<typeof LiveStreamsService>[0]>>({ tuners: { name: 'Emby',
       async getChannelStreamMediaSources() { return [{ mode: 'native', mediaSource: structuredClone(source) }]; }, async getChannelStream() { return lease(); } },
       library: { itemCreation: { async getItemById(id: string) { assert.equal(id.replaceAll('-', ''), channelId);
-        return testDouble<NonNullable<import('../../src/library/live-tv-media-sources.js').LiveTvChannelItem>>({ Type: 'LiveTvChannel', ChannelType: 'TV', ExternalId: 'retained', ServiceName: 'Emby' }); } } },
-      probe: { async addMediaInfo<Source extends LiveProbeSource>(source: Source) { return source; } }, getLocalApiUrl: () => 'http://127.0.0.1:1', onError: error => diagnostics.push(inspect(error, { depth: null })) }));
+        return testDouble<NonNullable<import('../../src/library/live-tv-media-sources.js').LiveTvChannelItem>>({ Id: channelId, Type: 'LiveTvChannel', ChannelType: 'TV', ExternalId: 'retained', ServiceName: 'Emby' }); } } },
+      probe: { async addMediaInfo<Source extends LiveProbeSource>(source: Source, options?: { refreshTracks?: boolean }) {
+        if (!options?.refreshTracks) return source;
+        probes++;
+        return Object.assign(source, { Id: 'do-not-publish', LiveStreamId: 'do-not-publish', RunTimeTicks: 4321,
+          Container: 'mpegts', Bitrate: 192000, MediaStreams: [{ Type: 'Audio', Index: 3, BitRate: 192000 }] });
+      } }, getLocalApiUrl: () => 'http://127.0.0.1:1', onError: error => diagnostics.push(inspect(error, { depth: null })) }));
     const opened = await streams.open({ OpenToken: providerId + '_LiveTvChannel_' + channelId + '_' + source.Id });
     assert.equal(opened.MediaSource.LiveStreamId, native.publicId);
     const unique = streams.snapshot()[0].UniqueId;
@@ -135,6 +141,15 @@ async function observe(sample: typeof input['controllerCases'][number], bytes: B
       publicLookups.push({ found, status, source: value });
     }
     assert.equal(streams.snapshot()[0].ConsumerCount, 1);
+    const updated = await streams.getLiveStreamMediaInfo(native.publicId.toUpperCase(), { isAdmin: true });
+    const refresh = { probes, Id: updated.Id, LiveStreamId: updated.LiveStreamId, RunTimeTicks: updated.RunTimeTicks ?? null,
+      Bitrate: updated.Bitrate, Container: updated.Container, MediaStreams: updated.MediaStreams };
+    const { missingError, ...expected } = native.refresh;
+    assert.deepEqual(refresh, expected);
+    assert.deepEqual(streams.getLiveStream(native.publicId), updated);
+    assert.equal(missingError.status, 404);
+    await assert.rejects(streams.getLiveStreamMediaInfo('missing', { isAdmin: true }), { status: missingError.status });
+    assert.equal(probes, 1);
     const playback = createTestPlaybackService({ getLiveStreams: () => streams });
     const selected = sample.missing ? 'missing' : sample.upperUnique ? unique.toUpperCase() : unique;
     const delivery = observationVariants(playback.liveStreamFile(selected, sample.container));
@@ -156,7 +171,7 @@ async function observe(sample: typeof input['controllerCases'][number], bytes: B
       contentRange: missingHttp ? missingHttp.contentRange : response.headers.get('content-range') ?? null,
       bytes: payload.length, sha256: hash(payload), readers: readers.map(owner => ({ reads: owner.reads, bytes: owner.bytes, closes: owner.closes })),
       consumerCountAfterResult: streams.snapshot()[0].ConsumerCount, readerCountAfterResult: streams.snapshot()[0].ReaderCount,
-      originalOwnerReads: owners.filter(owner => !owner.reader).map(owner => owner.reads), publicLookups, diagnostics: [...diagnostics] };
+      originalOwnerReads: owners.filter(owner => !owner.reader).map(owner => owner.reads), publicLookups, refresh, diagnostics: [...diagnostics] };
     if (missingHttp) { result.http = missingHttp; result.controller = missingController; }
     if (sample.cancelAfter != null) result.explicitCancellation = { responseDestroyed: response.destroyed, readerReleased: readers.every(owner => owner.closed) };
     assert.equal(result.consumerCountAfterResult, 1); assert.equal(result.readerCountAfterResult, 0);
