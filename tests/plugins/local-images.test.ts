@@ -73,7 +73,7 @@ test('a provider can select only files from this discovery and retirement drains
   assert.ok(Object.isFrozen(last) && Object.isFrozen(last.item) && Object.isFrozen(entry));
   assert.ok(!('Path' in last.item) && !('Path' in entry) && !('version' in entry));
   await assert.rejects(last.list('media'), { name: 'AbortError' });
-  for (const reason of ['Invented', 'Reused', 'Directory', 'Unknown']) {
+  for (const reason of ['Invented', 'Reused', 'Directory', 'Unknown', 'Chapter']) {
     await assert.rejects(discover(reason), /observed file and a valid image type/u);
   }
   await assert.rejects(discover('Nested'), /observed child directory/u);

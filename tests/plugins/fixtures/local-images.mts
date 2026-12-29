@@ -23,6 +23,7 @@ export async function activate(context: PluginActivationContext<ImageControls>) 
         case 'Reused': return [{ file: controls.entry!, type: 'Primary' }];
         case 'Directory': return [{ file: art, type: 'Primary' }];
         case 'Unknown': return [{ file, type: 'Unknown' }];
+        case 'Chapter': return [{ file, type: 'Chapter' }];
         case 'Nested': await view.list(files.find(child => child.name === 'nested')!); break;
         case 'Pending': controls.opened.resolve(view.signal); await controls.release.promise; break;
       }

@@ -182,17 +182,28 @@ test('createRuntime starts metadata hosts and saves committed user data through 
   // ValidationOnly fills empty fields and preserves the existing nonempty name.
   assert.equal(row.Name, 'Runtime movie');
   await database.insert('BaseItemImageInfos', { ...empty('BaseItemImageInfos'), Id: 'E1111111-1111-1111-1111-111111111114', ItemId: itemId, ImageType: 4, Path: 'Z:\\Fixture\\missing-logo.png', Width: 100, Height: 100 });
-  await vfs.write('/fixture/movie-poster.png', Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), { modified: '2026-09-26T13:00:00Z' });
+  const poster = await readFile(new URL('../images/fixtures/processor/original-http.png', import.meta.url));
+  await vfs.write('/fixture/movie-poster.png', poster, { modified: '2026-09-26T13:00:00Z' });
   const imageFailures: Array<{ pathname: string; error: unknown }> = [], stat = vfs.stat.bind(vfs);
   vfs.stat = async (pathname, ...args) => {
     try { return await stat(pathname, ...args); }
     catch (error) { if (pathname === '/fixture/missing-logo.png') imageFailures.push({ pathname, error }); throw error; }
   };
   phase = 'image-validation';
-  const validate = await fetch(`${base}/Items/${itemId}/Refresh?metadataRefreshMode=None&imageRefreshMode=ValidationOnly`, { method: 'POST', headers: { Authorization: `MediaBrowser Token="${token}"` } });
-  assert.equal(validate.status, 204); await runtime.metadata!.drain();
-  const images = await database.rows('BaseItemImageInfos', { where: { ItemId: itemId } });
+  const validate = async () => {
+    const request = await fetch(`${base}/Items/${itemId}/Refresh?metadataRefreshMode=None&imageRefreshMode=ValidationOnly`, { method: 'POST', headers: { Authorization: `MediaBrowser Token="${token}"` } });
+    assert.equal(request.status, 204);
+    await runtime.metadata!.drain();
+    return database.rows('BaseItemImageInfos', { where: { ItemId: itemId } });
+  };
+  await runtime.plugins.setEnabled('local-images', false);
+  assert.deepEqual(await validate(), [], 'Validation still removes the missing logo without a discovery provider.');
+  await runtime.plugins.setEnabled('local-images', true);
+  const images = await validate();
   assert.deepEqual(images.map(image => [image.ImageType, image.Path, image.Width, image.Height]), [[0, 'Z:\\Fixture\\movie-poster.png', 0, 0]]);
+  await runtime.plugins.setEnabled('local-images', false);
+  assert.deepEqual((await validate()).map(image => [image.ImageType, image.Path]), [[0, 'Z:\\Fixture\\movie-poster.png']]);
+  await runtime.plugins.setEnabled('local-images', true);
   vfs.stat = stat;
   assert.ok(imageFailures.some(({ error }) => failureProperty(error, 'code') === 'not-found'), 'The actual missing stored image must fail its storage read.');
   phase = 'missing-item';

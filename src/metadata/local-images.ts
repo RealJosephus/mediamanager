@@ -1,5 +1,5 @@
 import { imagePathApi } from './image-assets.js';
-import { containingImageFolder, imageTypes, internalImagePath } from './image-paths.js';
+import { containingImageFolder, internalImagePath, singularArtwork } from './image-paths.js';
 import { failureProperty } from '../core/operation-failure.js';
 import { getMimeType } from '../http/mime-types.js';
 import type { ImagePathItem } from './image-paths.js';
@@ -128,7 +128,7 @@ export function hostedLocalImageProvider(extension: object, lifetime: AbortSigna
           const candidates: LocalImageCandidate[] = [];
           for (const { file, type } of selected) {
             const entry = entries.get(file);
-            if (entry?.kind !== 'file' || typeof type !== 'string' || !imageTypes.includes(type)) {
+            if (entry?.kind !== 'file' || typeof type !== 'string' || type !== 'Backdrop' && !singularArtwork.includes(type)) {
               throw new TypeError('A local image selection requires an observed file and a valid image type.');
             }
             candidates.push({ ...entry, Type: type });

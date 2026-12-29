@@ -4,6 +4,7 @@ import { nativeContainingFolderPath } from '../library/native-path.js';
 import { mimeToExtension } from '../http/mime-types.js';
 
 export const imageTypes = ['Primary', 'Art', 'Backdrop', 'Banner', 'Logo', 'Thumb', 'Disc', 'Box', 'Screenshot', 'Menu', 'Chapter', 'BoxRear', 'Profile'];
+export const singularArtwork = Object.freeze(['Primary', 'Art', 'Banner', 'Box', 'BoxRear', 'Disc', 'Logo', 'Menu', 'Thumb']);
 export const multipleImages = (type: unknown) => type === 'Backdrop' || type === 'Chapter';
 const directoryImageTypes: ReadonlySet<unknown> = new Set(['Person', 'Genre', 'MusicGenre', 'Studio', 'Year', 'MusicArtist']);
 const discTypes: ReadonlySet<unknown> = new Set(['Dvd', 'BluRay']);

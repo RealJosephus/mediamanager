@@ -1,7 +1,7 @@
 import { imagePathApi, imageIdentityPath, isPhotoOriginal, readImageMetadataBytes, sameImageModification } from './image-assets.js';
 import { isIsoBmffImageHeader } from '../images/xml-image.js';
 import { checkSvg } from '../images/processor.js';
-import { imageSavePaths, internalImagePath, multipleImages, containingImageFolder } from './image-paths.js';
+import { imageSavePaths, internalImagePath, multipleImages, containingImageFolder, singularArtwork as singular } from './image-paths.js';
 import type { ListingsArtworkRequest } from '../plugins/listings-provider-types.js';
 import { safeOutboundFetch } from './outbound-fetch.js';
 import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
@@ -167,7 +167,6 @@ const unavailableDownload = (error: unknown) => {
   return status === 403 || status === 404;
 };
 const decodeBlurhash = (value: Uint8Array | string) => (typeof value === 'string' ? Buffer.from(value) : Buffer.from(value)).toString('utf8');
-const singular = ['Primary', 'Art', 'Banner', 'Box', 'BoxRear', 'Disc', 'Logo', 'Menu', 'Thumb'];
 const allImageTypes = [...singular, 'Backdrop', 'Screenshot', 'Chapter', 'Profile'];
 export const defaultImageOptions: Readonly<Record<string, Readonly<Record<string, readonly [number, number]>> | undefined>> = {
   Movie: { Backdrop: [1, 1280], Art: [0, 0], Disc: [0, 0], Primary: [1, 0], Banner: [0, 0], Thumb: [1, 0], Logo: [1, 0] },
