@@ -510,4 +510,45 @@ test('Emby continuation keeps the authorized tail across seasons and spoken book
   for (const tail of ['Ancestors', 'LocalTrailers', 'SpecialFeatures', 'ThemeMedia', 'ThemeMedia?EnableThemeSongs=false&EnableThemeVideos=false']) {
     assert.equal((await request('/Items/' + spokenId + '/' + tail)).status, 404);
   }
+
+  // The missing-episode dialog is separate from the inline playback queue.
+  for (const [key, number, slot, folder, date] of [
+    ['missing', 1, 3, 'folder', '2020-04-04'], ['unaired', 1, 4, 'folder', '2099-12-01'],
+    ['restrictedGap', 1, 5, 'hidden', '2020-04-05'], ['specialGap', 0, 4, 'folder', '2020-01-01'],
+    ['otherGap', 2, 3, 'folder', '2021-04-04'],
+  ] as const) {
+    const season = 'season' + number;
+    ids[key] = nativeGuid(randomUUID());
+    await database.insert('BaseItems', item(key, 'TV.Episode', season, 'Video', { SeriesId: ids.series,
+      SeasonId: ids[season], SeriesPresentationUniqueKey: ids.series, SeriesName: 'series', TopParentId: ids[folder],
+      IndexNumber: slot, ParentIndexNumber: number, Path: null, IsVirtualItem: true, Overview: 'Synopsis ' + key,
+      PremiereDate: date + ' 00:00:00' }));
+    await database.insertBatch('AncestorIds', [season, 'series', folder].map(parent =>
+      postgresTestRow('AncestorIds', { ItemId: ids[key], ParentItemId: ids[parent] })));
+  }
+  const missingPath = '/Shows/Missing?ImageTypeLimit=1&EnableImageTypes=Primary,Backdrop,Thumb&Fields=Overview';
+  const gaps = async (parent: string, extra: string, expected: string[], count = expected.length, credential = token) => {
+    const response = await request(missingPath + (parent && '&ParentId=' + id(parent)) + extra, credential);
+    const body = await response.text();
+    assert.equal(response.status, 200, body);
+    const page = JSON.parse(body);
+    assert.equal(page.TotalRecordCount, count, body);
+    assert.equal(Object.hasOwn(page, 'StartIndex'), false);
+    assert.deepEqual(page.Items.map((row: { Id: string; Overview: string }) => [row.Id, row.Overview]),
+      expected.map(name => [id(name), 'Synopsis ' + name]), body);
+  };
+  await gaps('series', '&IncludeSpecials=false&IncludeUnaired=false', ['missing', 'otherGap']);
+  await gaps('season1', '&IncludeUnaired=true', ['missing', 'unaired']);
+  await gaps('series', '&IncludeSpecials=true', ['specialGap', 'missing', 'otherGap']);
+  await gaps('series', '&IncludeSpecials=true&IncludeUnaired=true&StartIndex=1&Limit=2', ['missing', 'unaired'], 4);
+  await gaps('series', '&IncludeSpecials=true&IncludeUnaired=true&StartIndex=9&Limit=2', [], 4);
+  await gaps('series', '&UserId=' + other.Id + '&IsMissing=false&LocationTypes=FileSystem&Filters=IsResumable',
+    ['missing', 'otherGap']);
+  await gaps('series', '', ['missing', 'restrictedGap', 'otherGap'], 3, otherToken);
+  await gaps('library', '&EnableTotalRecordCount=false', ['missing', 'otherGap'], 0);
+  await gaps('', '', ['missing', 'otherGap']);
+  await episodes('', ['standalone', 'e1', 'before', 'e2', 'after', 'e3', 'e4']);
+  assert.equal((await request(missingPath + '&IncludeUnaired=bad')).status, 400);
+  assert.equal((await request(missingPath, randomUUID())).status, 401);
+  assert.equal((await request(missingPath, token, false)).status, 404);
 });

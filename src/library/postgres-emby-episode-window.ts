@@ -36,7 +36,8 @@ export function buildEmbyEpisodeWindow(db: PostgresDatabase, query: PostgresItem
   const sql = nativeTextSql(db.schemaName);
   const scope = series && buildPostgresSeriesEpisodePageQuery(db, {
     mode: series.seasonId ? 'season' : 'series', seriesId: series.id, seriesKey: series.key, seasonId: series.seasonId,
-    includeSpecials: true, groupByPresentationKey: !!options.userId, visibility: episodeVisibility(visibility),
+    includeSpecials: true, includeMissing: query.ismissing === true, groupByPresentationKey: !!options.userId,
+    visibility: episodeVisibility(visibility),
   }).relation;
   const source = buildPostgresItemPageQuery(db, filters, { ...options, includeOrdinal: true,
     ...(scope && { scope: {}, itemIdsPlan: scope, visibility }) });

@@ -746,6 +746,30 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     requireSupportedDtoFields(input);
     return library.queryUpcomingEpisodes(input, { user });
   });
+  add('GET', '/Shows/Missing', async context => {
+    if (!context.embyClient) return notFound();
+    const user = await requestUser(context, { currentEmbyUser: true });
+    const specials = boolean(context, 'includeSpecials', false);
+    const upcoming = boolean(context, 'includeUnaired', false);
+    const count = boolean(context, 'enableTotalRecordCount', true);
+    // The dialog always lists missing episodes. It is independent of the
+    // normal episode browser's preferences and never expands playable queues.
+    const fixed = new Set(['includeitemtypes', 'recursive', 'ismissing', 'locationtypes', 'excludelocationtypes',
+      'mediatypes', 'collapseboxsetitems', 'filters', 'adjacentto', 'ids']);
+    if (!upcoming) fixed.add('isunaired');
+    const input = bindItemCollections(context, publicItemQueryEntries(context.query)
+      .filter(([name]) => !fixed.has(name.toLowerCase())));
+    input.set('IncludeItemTypes', 'Episode');
+    input.set('Recursive', 'true');
+    input.set('IsMissing', 'true');
+    input.set('CollapseBoxSetItems', 'false');
+    if (!specials) input.set('IsSpecialEpisode', 'false');
+    if (!upcoming) input.set('IsUnaired', 'false');
+    if (![...input.keys()].some(name => name.toLowerCase() === 'sortby'))
+      input.set('SortBy', 'SeriesSortName,ParentIndexNumber,IndexNumber,SortName');
+    const result = await library.queryItems(input, { user, embyClient: true, signal: context.signal });
+    return embyLibraryPage({ Items: result.Items, TotalRecordCount: count ? result.TotalRecordCount : 0 });
+  }, { abortOnDisconnect: true });
   const continuation = async (context: RouteContext, kind: 'series' | 'album') => {
     const id = guid(context, kind === 'series' ? 'seriesId' : 'albumId');
     const input = { ...controllerDtoOptions(context), startIndex: integer(context, 'startIndex'), limit: integer(context, 'limit') };
