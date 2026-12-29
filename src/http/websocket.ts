@@ -8,6 +8,7 @@ import { UserDataChangeNotifier } from '../sessions/user-data-notifier.js';
 import { LibraryChangedNotifier } from '../sessions/library-changed-notifier.js';
 import { RefreshProgressNotifier } from '../sessions/refresh-progress-notifier.js';
 import { isEmbyClient } from './client-protocol.js';
+import { canReceiveMatroskaProxy, matroskaProxyMessage, type MatroskaProxySource } from './matroska-proxy.js';
 import { embySessionEvents } from './emby-session-events.js';
 import { playerCommand, playerSession } from './session-queue-protocol.js';
 import { booleanValue, integerValue } from './binding.js';
@@ -88,6 +89,7 @@ type SocketSessions = Pick<SessionService, 'logActivity' | 'getSessions' | 'atta
 
 export interface WebSocketOptions {
   authentication: WebSocketAuthentication;
+  matroskaProxy?: MatroskaProxySource;
   sessions: SocketSessions;
   activities?: { on(event: 'EntryCreated', listener: () => void): unknown; off(event: 'EntryCreated', listener: () => void): unknown };
   tasks?: SocketTasks;
@@ -118,6 +120,7 @@ interface SocketConnection extends Record<SnapshotField, Subscription[]> {
   lastActivity: number;
   lastKeepAlive: number;
   activitySubscriptions: Subscription[];
+  matroskaAuthorized?: boolean;
   embyClient?: boolean;
   player?: ReturnType<typeof embySessionEvents>;
   controller?: SocketController;
@@ -165,6 +168,7 @@ export function createWebSocketServer(options: WebSocketOptions) {
       connection.activitySubscriptions.length = 0;
     }
     connection.auth = { ...connection.auth, User: user, IsAdministrator: user.Policy.IsAdministrator };
+    if (connection.matroskaAuthorized !== undefined) publishMatroska(connection, false);
     connection.player?.refresh();
   };
   const userChanged = (id: string, current: UserSnapshot | null) => {
@@ -288,6 +292,20 @@ export function createWebSocketServer(options: WebSocketOptions) {
       if (signal.aborted) abort();
     });
   };
+  function publishMatroska(connection: SocketConnection, changed: boolean) {
+    if (!options.matroskaProxy || connection.socket.readyState !== WebSocket.OPEN) return;
+    const authorized = canReceiveMatroskaProxy(connection.auth);
+    const previous = connection.matroskaAuthorized;
+    connection.matroskaAuthorized = authorized;
+    if (authorized ? previous && !changed : !previous) return;
+    const data = matroskaProxyMessage(authorized ? options.matroskaProxy.current() : { mode: 'disabled' });
+    void send(connection, 'MatroskaProxyChanged', data).catch(report);
+  }
+  const unsubscribeMatroska = options.matroskaProxy?.subscribe(() => {
+    for (const connection of connections) {
+      if (connection.matroskaAuthorized !== undefined) publishMatroska(connection, true);
+    }
+  });
   function snapshotPublisher<T>(subscriptionField: SnapshotField, type: string,
     getData: (auth: SocketAuthentication, locale: LocalizationContext, emby: boolean) => Promise<T>,
     project?: (data: T, filter: Subscription, auth: SocketAuthentication, now: number) => T) {
@@ -550,6 +568,8 @@ export function createWebSocketServer(options: WebSocketOptions) {
         } catch (error) { report(error); }
       }));
       await send(connection, 'ForceKeepAlive', 60);
+      const windows = requestUrl(request).searchParams.getAll('matroskaWindows');
+      if (accepting && windows.length === 1 && windows[0] === '1') publishMatroska(connection, true);
     } catch (error) { report(error); socket.close(1000, 'System Shutdown'); }
   }
   const handleUpgradeRequest = async (request: IncomingMessage, socket: Duplex, head: Buffer) => {
@@ -656,6 +676,7 @@ export function createWebSocketServer(options: WebSocketOptions) {
         accepting = false;
         closed = true;
         clearInterval(watch);
+        unsubscribeMatroska?.();
         options.apiKeys?.off?.('revoked', keyRevoked);
         users?.off?.('UserUpdated', userUpdated);
         users?.off?.('UserLockedOut', userUpdated);

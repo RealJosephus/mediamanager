@@ -32,6 +32,18 @@ export interface ApiSchema {
 
 const models: Record<string, Model> = {
   ...projection.models,
+  MatroskaProxyMode: { values: ['Disabled', 'BuiltIn', 'External'] },
+  MatroskaProxyInfo: { fields: { Mode: 'MatroskaProxyMode', ProxyUrl: 'string?' } },
+  StorageMatroskaMode: { values: ['disabled', 'built-in', 'external'] },
+  StorageMatroskaProxy: { fields: { mode: 'StorageMatroskaMode', profile: 'string?' } },
+  StorageStreamMode: { values: ['server', 'proxy-via-server', 'redirect-302', 'redirect-proxy'] },
+  StorageStreamRule: { fields: { pathPrefix: 'string', mode: 'StorageStreamMode' } },
+  StorageDeliveryMountUpdate: { fields: { path: 'string', streamDelivery: 'StorageStreamRule[]' } },
+  StorageDeliveryMount: { base: 'StorageDeliveryMountUpdate', fields: { instanceId: 'string', available: 'bool', caseSensitive: 'bool', writes: 'string[]' } },
+  StorageProxyProfile: { fields: { id: 'string', url: 'string', separateKey: 'bool' } },
+  StorageStreamProxy: { fields: { selected: 'string', profiles: 'StorageProxyProfile[]' } },
+  StorageDeliveryUpdate: { fields: { revision: 'string', mounts: 'StorageDeliveryMountUpdate[]', streamProxy: 'string', matroskaProxy: 'StorageMatroskaProxy' } },
+  StorageDelivery: { fields: { revision: 'string', mounts: 'StorageDeliveryMount[]', streamProxy: 'StorageStreamProxy', matroskaProxy: 'StorageMatroskaProxy' } },
   OutboundProxyMode: { values: ['system', 'manual', 'direct'] },
   OutboundProxySettings: { fields: { Mode: 'OutboundProxyMode', Url: 'string', Bypass: 'string[]', HasCredentials: 'bool' } },
   OutboundProxyUpdate: { fields: { Mode: 'OutboundProxyMode', Url: 'string', Bypass: 'string[]', Credentials: 'OutboundProxyCredentials?' } },
@@ -123,6 +135,8 @@ export class ApiModels {
 const native: Record<string, Contract> = projection.routes;
 const paging = { startIndex: 'int', limit: 'int', sortBy: 'string', sortOrder: 'SortOrder', searchTerm: 'string' };
 const extra: Record<string, Contract> = {
+  'GET /playback/matroskaproxy': { result: 'MatroskaProxyInfo', status: ['200', '401', '403'] },
+  'PATCH /storage/configuration': { body: 'StorageDeliveryUpdate', result: 'StorageDelivery', status: ['200', '400', '401', '403', '409'] },
   'GET /health': { result: 'string', media: 'text/plain', status: ['200', '503'] },
   'GET /metrics': { result: 'string', media: 'text/plain' },
   'GET /features': { result: 'object[]', query: { featureType: 'string' } },

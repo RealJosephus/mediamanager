@@ -4,6 +4,72 @@ import { createMetadataHttpFixture } from '../helpers/metadata-http-fixture.ts';
 
 export const requiredValidationServices = ['postgres'];
 
+test('Matroska selection is revision protected, defaults off and accepts only configured external profiles', async t => {
+  const { runtime, request, reader } = await createMetadataHttpFixture(t);
+  const settings = '/Storage/Configuration', management = '/Storage/Management', playback = '/Playback/MatroskaProxy';
+  const disabled = { mode: 'disabled' }, builtIn = { mode: 'built-in' }, external = { mode: 'external', profile: 'scenes' };
+  const page = await request(management);
+  const spec = (await request('/api-docs/openapi.json')).body;
+  assert.ok(spec.paths[playback].get.responses['403']);
+  assert.ok(spec.paths[settings].patch.responses['409']);
+  assert.deepEqual(spec.components.schemas.MatroskaProxyMode.enum, ['Disabled', 'BuiltIn', 'External']);
+  assert.deepEqual(spec.components.schemas.StorageMatroskaMode.enum, ['disabled', 'built-in', 'external']);
+  assert.deepEqual(Object.keys(spec.components.schemas.MatroskaProxyInfo.properties), ['Mode', 'ProxyUrl']);
+  assert.deepEqual(page.body.matroskaProxy, disabled);
+  assert.deepEqual((await request('/Storage/Status')).body.delivery.matroskaProxy, disabled);
+  assert.equal((await request(playback, { token: null })).status, 401);
+  assert.equal((await request(playback)).status, 403, 'An administrator API key is not a playback user.');
+  const view = () => request(playback, { token: reader });
+  const initial = await view();
+  assert.equal(initial.status, 200);
+  assert.equal(initial.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(initial.body, { Mode: 'Disabled' });
+  const create = await request(management, { method: 'POST', body: { action: 'create-proxy', id: 'scenes',
+    revision: page.body.revision, url: 'https://proxy.example/edge/', secrets: { signingSecret: 'never-publish-this-key' } } });
+  assert.equal(create.status, 200);
+  const revision = create.body.revision;
+  const patch = (matroskaProxy: unknown, token?: string | null) => request(settings, {
+    method: 'PATCH', token, body: { revision, matroskaProxy },
+  });
+  assert.equal((await patch(builtIn, null)).status, 401);
+  assert.equal((await patch(builtIn, reader)).status, 403);
+  for (const invalid of [null, 'built-in', {}, [], { mode: 'unknown' }, { ...builtIn, profile: 'scenes' },
+    { ...disabled, profile: null }, { mode: 'external' }, { mode: 'external', profile: 'missing' },
+    { ...external, profile: 'https://proxy.example/edge/' }, { ...external, url: 'https://other.example/' },
+    { ...external, proxy: { signingSecret: 'never-publish-this-key' } }]) {
+    assert.equal((await patch(invalid)).status, 400);
+    assert.equal(runtime.storage.deliveryStatus().revision, revision);
+  }
+  const edits = await Promise.all([patch(external), patch(external)]);
+  assert.deepEqual(edits.map(edit => edit.status).sort(), [200, 409]);
+  const selected = edits.find(edit => edit.status === 200)!.body;
+  assert.deepEqual(selected.matroskaProxy, external);
+  assert.equal(selected.streamProxy.selected, 'disabled');
+  assert.deepEqual((await request(management)).body.matroskaProxy, external);
+  assert.deepEqual((await request('/Storage/Status')).body.delivery, selected);
+  assert.deepEqual((await view()).body, { Mode: 'External', ProxyUrl: 'https://proxy.example/edge/' });
+  const remove = await request(management, { method: 'POST',
+    body: { action: 'remove-proxy', id: 'scenes', revision: selected.revision } });
+  assert.equal(remove.status, 400);
+  const document = (await request(settings)).body;
+  assert.deepEqual(document.matroskaProxy, external);
+  const upload = (body: object) => request(settings, { method: 'POST', body });
+  assert.equal((await upload({ ...document, matroskaProxy: disabled })).status, 400);
+  delete document.matroskaProxy;
+  assert.equal((await upload({ ...document, streamProxies: [] })).status, 400);
+  const saved = await upload(document);
+  assert.equal(saved.status, 200);
+  assert.deepEqual(saved.body.matroskaProxy, external);
+  assert.equal((await patch(disabled)).status, 409);
+  const updated = await request(settings, { method: 'PATCH', body: {
+    revision: runtime.storage.deliveryStatus().revision, mounts: [], matroskaProxy: builtIn, streamProxy: 'scenes',
+  } });
+  assert.equal(updated.status, 200);
+  assert.equal(updated.body.streamProxy.selected, 'scenes');
+  assert.deepEqual(updated.body.matroskaProxy, builtIn);
+  assert.deepEqual((await view()).body, { Mode: 'BuiltIn' });
+});
+
 test('only elevated users can inspect or change provisioned stream proxies with a current storage revision', async t => {
   const secret = 'fixture-proxy-key-never-returned';
   const { runtime, request, reader } = await createMetadataHttpFixture(t);

@@ -5,6 +5,7 @@ import { stringifyNativeJson } from '../core/json.js';
 import { HttpResult, BindingError, readBody, queryValue } from './binding.js';
 import { registerDomainRoutes, type DomainRouteServices } from './routes.js';
 import { registerPlaybackRoutes } from './playback-routes.js';
+import { registerMatroskaProxyRoute } from './matroska-proxy.js';
 import { registerCrossSourceWatchRoutes } from './cross-source-watch-routes.js';
 import { registerLegacyHlsCacheRoutes } from './legacy-hls-cache-routes.js';
 import { registerSubtitleManagementRoutes } from './subtitle-management-routes.js';
@@ -271,6 +272,7 @@ export async function createApplication(services?: ApplicationServices) {
   registerPluginRoutes(add, services);
   registerDomainRoutes(add, services);
   registerPlaybackRoutes(add, services);
+  registerMatroskaProxyRoute(add, services.matroskaProxy);
   registerCrossSourceWatchRoutes(add, services);
   registerLegacyHlsCacheRoutes(add, services);
   registerSubtitleManagementRoutes(add, services);

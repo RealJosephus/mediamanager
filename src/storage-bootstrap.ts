@@ -1,5 +1,6 @@
 import * as fs from 'node:fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { isDeepStrictEqual } from 'node:util';
 import type { Readable } from 'node:stream';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -10,7 +11,7 @@ import { isMountCaseInsensitive } from './storage/vfs.js';
 import { assertPortableMountStorageConfiguration } from './storage/portable-mount-contract.js';
 import { isWithin, joinPath, normalizePath } from './storage/paths.js';
 import { parseSourceUri } from './storage/uri.js';
-import { streamProxyProfiles, type ProxyProfile } from './playback/stream-proxy.js';
+import { matroskaProxySelection, streamProxyProfiles, type MatroskaProxyInfo, type MatroskaProxySelection, type ProxyProfile } from './playback/stream-proxy.js';
 import { openCredentials, type Credentials } from './storage/credentials.js';
 import { describeConnection, instanceScope, secretNames } from './storage/instance-settings.js';
 import { managedConfiguration, managementView, restoreCredentials } from './storage/management.js';
@@ -37,6 +38,7 @@ export interface StorageConfiguration {
   ignorePrefixes?: ConfiguredPrefix[];
   streamProxy?: string;
   streamProxies?: ProxyProfile[];
+  matroskaProxy?: MatroskaProxySelection;
 }
 
 type PathBinding = Omit<ConfiguredPrefix, 'accessRoot'> & {
@@ -119,8 +121,15 @@ const fields = (value: unknown, keys: readonly string[]): value is Configuration
   object(value) && Object.keys(value).every(key => keys.includes(key));
 const writeCapabilities = ['create', 'replace', 'mkdir', 'delete', 'rename', 'atomicReplace', 'conditionalWrite'] as const;
 function validate(configuration: unknown): asserts configuration is StorageConfiguration {
-  if (!fields(configuration, ['instances','mounts','prefixes','bindings','ignorePrefixes','streamProxy','streamProxies'])) {
+  if (!fields(configuration, ['instances','mounts','prefixes','bindings','ignorePrefixes','streamProxy','streamProxies','matroskaProxy'])) {
     throw new TypeError('Storage configuration requires instances, mounts and prefixes arrays.');
+  }
+  if (configuration.matroskaProxy !== undefined) {
+    const selection = matroskaProxySelection(configuration.matroskaProxy);
+    if (selection.mode === 'external' && (!Array.isArray(configuration.streamProxies) ||
+      !configuration.streamProxies.some((entry: unknown) => object(entry) && entry.id === selection.profile))) {
+      throw new TypeError('Choose a configured Matroska proxy profile.');
+    }
   }
   const { instances, mounts, prefixes, bindings, ignorePrefixes } = configuration;
   if (!Array.isArray(instances) || !Array.isArray(mounts) || !Array.isArray(prefixes)
@@ -323,7 +332,7 @@ function binding(owner: { definition: StorageConfiguration }, resolved: { mount:
 async function buildStorage(definition: unknown, { extensions, extensionAdmissions, configurationFile, portableMountContract, tolerateUnavailable, strictType,
   spoolRoot, adapterOptions = {}, openPinnedRead, retainLazyStream }: StorageBuildOptions) {
   validate(definition);
-  const proxy = await streamProxyProfiles(configurationFile, definition.streamProxies, definition.streamProxy);
+  const proxy = await streamProxyProfiles(configurationFile, definition.streamProxies, definition.streamProxy, definition.matroskaProxy);
   const registry = new StorageRegistry(), unavailable: { id: string; type: string; error: unknown }[] = [];
   const instanceAdmissions = new Map(definition.instances.map(instance => [instance.id, extensionAdmissions?.get(instance.type)]));
   const isInstanceAdmitted = (id: string) => instanceAdmissions.get(id)?.isAdmitted() !== false;
@@ -486,6 +495,8 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
   type Admissions = (Admission | null | undefined)[];
   type ChangeListener = (context: Admissions | undefined) => unknown;
   const listeners = new Set<ChangeListener>(), beforeListeners = new Set<ChangeListener>();
+  const matroskaListeners = new Set<() => void>();
+  let publishedMatroska: MatroskaProxyInfo = Object.freeze({ mode: 'disabled' });
   const admissionListeners = new Set<() => Admission | null | undefined>(), retiring = new Set<Promise<void>>();
   const readerShutdown = new AbortController(), readers = new Set<() => Promise<void>>();
   const notify = async (context: Admissions | undefined) => { for (const listener of listeners) await listener(context); };
@@ -568,7 +579,8 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
         writes: available ? writeCapabilities.filter(name => mount.capabilities[name]) : [],
         streamDelivery: clone(declaration.streamDelivery ?? []) };
     });
-    return { revision: owner.revision, mounts, streamProxy: clone(owner.proxy.status) };
+    return { revision: owner.revision, mounts, streamProxy: clone(owner.proxy.status),
+      matroskaProxy: clone(owner.definition.matroskaProxy ?? { mode: 'disabled' as const }) };
   };
   const checkProxy = async (id: string, revision: string, signal: AbortSignal) => {
     const owner = requireRevision(revision);
@@ -662,6 +674,17 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
         try { await change(previous.definition, true, undefined, false, { admissions }); }
         catch (recovery) { throw operationFailure([error, recovery], 'Storage reconfiguration and recovery failed.'); }
         throw error;
+      }
+    }
+    // Keep the public view independent of pinned I/O generations. No client
+    // sees a candidate that failed activation or the recovery that follows.
+    const selected = candidate.proxy.matroska();
+    if (recover && (!isDeepStrictEqual(previous?.proxy.matroska(), selected) ||
+      !isDeepStrictEqual(previous?.definition.matroskaProxy ?? { mode: 'disabled' }, candidate.definition.matroskaProxy ?? { mode: 'disabled' }))) {
+      publishedMatroska = Object.freeze(selected.mode === 'external'
+        ? { mode: 'external', url: selected.proxy.url } : { mode: selected.mode });
+      for (const listener of matroskaListeners) {
+        try { listener(); } catch (error) { await report(error); }
       }
     }
     return clone(configuration);
@@ -788,6 +811,14 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
       },
       get configurationHash() { return activeOwner().configurationHash; },
       deliveryStatus, checkMount, checkProxy, getStreamProxy: () => activeOwner().proxy.active(),
+      getMatroskaProxy: () => activeOwner().proxy.matroska(),
+      matroskaProxy: {
+        current: () => publishedMatroska,
+        subscribe(listener: () => void) {
+          matroskaListeners.add(listener);
+          return () => matroskaListeners.delete(listener);
+        },
+      },
       management: () => managementView(currentOwner(), admitted()),
       manage: (input: unknown) => enqueue(async admissions => {
         if (!object(input) || typeof input.revision !== 'string') throw new TypeError('Expected a storage revision.');
@@ -797,18 +828,20 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
         return managementView(currentOwner(), admitted());
       }, { admit: true }),
       updateDelivery: (input: unknown) => enqueue(async admissions => {
-        if (!fields(input, ['revision', 'mounts', 'streamProxy']) || typeof input.revision !== 'string'
-          || !Array.isArray(input.mounts) || (!input.mounts.length && input.streamProxy === undefined))
+        if (!fields(input, ['revision', 'mounts', 'streamProxy', 'matroskaProxy']) || typeof input.revision !== 'string'
+          || input.mounts !== undefined && !Array.isArray(input.mounts)
+          || (!input.mounts?.length && input.streamProxy === undefined && input.matroskaProxy === undefined))
           throw new TypeError('Expected a storage revision and delivery changes.');
         // Check inside the same queue that publishes replacements, including plugin lifecycle changes.
         const next = clone(requireRevision(input.revision).definition);
+        if (input.matroskaProxy !== undefined) next.matroskaProxy = matroskaProxySelection(input.matroskaProxy);
         if (input.streamProxy !== undefined) {
           if (typeof input.streamProxy !== 'string') throw new TypeError('Choose a configured stream proxy.');
           if (input.streamProxy === 'disabled') delete next.streamProxy;
           else next.streamProxy = input.streamProxy;
         }
         const remaining = new Map(next.mounts.map(mount => [normalizePath(mount.path), mount]));
-        for (const edit of input.mounts as unknown[]) {
+        for (const edit of (input.mounts ?? []) as unknown[]) {
           if (!fields(edit, ['path', 'streamDelivery']) || typeof edit.path !== 'string' || !Array.isArray(edit.streamDelivery))
             throw new TypeError('Expected a mount path and delivery rules.');
           const mount = remaining.get(edit.path);
@@ -903,7 +936,7 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
         closed=true;
         readerShutdown.abort();
         return closing=(async()=>{
-          unsubscribe(); listeners.clear(); beforeListeners.clear();
+          unsubscribe(); listeners.clear(); beforeListeners.clear(); matroskaListeners.clear();
           await tail;
           const owner = currentOwner();
           const results = await Promise.allSettled([

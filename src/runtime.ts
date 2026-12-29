@@ -984,7 +984,7 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
   const stopStorageObserver = () => { stopStorageAdmission(); stopBeforeStorageObserver(); stopAfterStorageObserver(); };
   rollback.push(stopStorageObserver);
   const baseServices = {
-    storage, storageReadiness, fileSystem, previewMediaFiles: mediaFiles, environmentFileSystem: mediaFiles,
+    storage, storageReadiness, matroskaProxy: storage.matroskaProxy, fileSystem, previewMediaFiles: mediaFiles, environmentFileSystem: mediaFiles,
     libraryBrowseRoots: storage.libraryBrowseRoots,
     get configuration() { return currentConfiguration(); },
     get networkConfiguration() { return getNetworkConfiguration(); }, getNetworkConfiguration, getSmartApiUrl, network, baseUrl, publicAddress,

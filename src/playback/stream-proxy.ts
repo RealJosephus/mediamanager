@@ -16,6 +16,20 @@ export interface ProxyCredentials {
   sealingSecret?: string;
 }
 
+type LocalMatroskaMode = { mode: 'disabled' } | { mode: 'built-in' };
+export type MatroskaProxySelection = LocalMatroskaMode | { mode: 'external'; profile: string };
+export type MatroskaProxy = LocalMatroskaMode | { mode: 'external'; proxy: ProxyCredentials };
+export type MatroskaProxyInfo = LocalMatroskaMode | { mode: 'external'; url: string };
+
+export function matroskaProxySelection(value: unknown): MatroskaProxySelection {
+  if (only(value, ['mode']) && (value.mode === 'disabled' || value.mode === 'built-in')) return { mode: value.mode };
+  if (only(value, ['mode', 'profile']) && value.mode === 'external') {
+    connectionId(value.profile);
+    return { mode: 'external', profile: value.profile };
+  }
+  throw new TypeError('Choose a Matroska proxy mode and an existing profile for external delivery.');
+}
+
 export function validStreamUrl(url: URL) {
   return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password && !url.hash;
 }
@@ -36,7 +50,8 @@ export async function saveProxy(filename: string, id: string, address: unknown, 
   return { id, url, credentials };
 }
 
-export async function streamProxyProfiles(filename: string | undefined, definitions: readonly ProxyProfile[] = [], selection: unknown = 'disabled') {
+export async function streamProxyProfiles(filename: string | undefined, definitions: readonly ProxyProfile[] = [], selection: unknown = 'disabled',
+  matroska: MatroskaProxySelection = { mode: 'disabled' }) {
   if (!Array.isArray(definitions)) throw new TypeError('Expected configured stream proxies.');
   const credentials = new Map<string, ProxyCredentials>();
   const profiles = [];
@@ -56,9 +71,17 @@ export async function streamProxyProfiles(filename: string | undefined, definiti
   if (typeof selection !== 'string' || selection !== 'disabled' && !credentials.has(selection)) {
     throw new TypeError('Choose a configured stream proxy.');
   }
+  const resolveMatroska = (): MatroskaProxy => {
+    if (matroska.mode !== 'external') return { mode: matroska.mode };
+    const proxy = credentials.get(matroska.profile);
+    if (!proxy) throw new TypeError('Choose a configured Matroska proxy profile.');
+    return { mode: 'external', proxy };
+  };
+  const selected = Object.freeze(resolveMatroska());
   return {
     status: { selected: selection, profiles },
     active: () => credentials.get(selection),
+    matroska: () => selected,
     async check(id: string, signal: AbortSignal) {
       const proxy = credentials.get(id);
       if (!proxy) throw new TypeError('Choose a configured stream proxy.');

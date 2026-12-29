@@ -121,6 +121,63 @@ test('proxy changes stay with the admitted mount generation and retain sealed ke
   }
 });
 
+test('Matroska delivery survives restart independently of VFS forwarding and only publishes committed selections', async t => {
+  const directory = await fixtureDirectory(t), filename = path.join(directory, 'storage.json');
+  await writeFile(filename, JSON.stringify({ instances: [], mounts: [], prefixes: [] }));
+  const storage = await openStorageFixture(t, filename);
+  const disabled = { mode: 'disabled' }, builtIn = { mode: 'built-in' }, external = { mode: 'external', profile: 'tracks' };
+  assert.deepEqual(storage.getMatroskaProxy(), disabled);
+  assert.deepEqual(storage.management().matroskaProxy, disabled);
+  assert.deepEqual(storage.deliveryStatus().matroskaProxy, disabled);
+  const published: unknown[] = [];
+  const unsubscribe = storage.matroskaProxy.subscribe(() => published.push(storage.matroskaProxy.current()));
+  const relay = await storage.manage({ action: 'create-proxy', revision: storage.deliveryStatus().revision, id: 'relay',
+    url: 'https://relay.example/', secrets: { signingSecret: 'relay-only-signing-key' } });
+  const profile = await storage.manage({ action: 'create-proxy', revision: relay.revision, id: 'tracks',
+    url: 'https://tracks.example/edge', secrets: { signingSecret: 'tracks-only-signing-key', sealingSecret: 'tracks-only-sealing-key' } });
+  const vfs = await storage.updateDelivery({ revision: profile.revision, mounts: [], streamProxy: 'relay' });
+  assert.deepEqual(published, []);
+  const enabled = await storage.updateDelivery({ revision: vfs.revision, matroskaProxy: builtIn });
+  assert.deepEqual(enabled.matroskaProxy, builtIn);
+  const selected = await storage.withGeneration(async () => {
+    const saved = await storage.updateDelivery({ revision: enabled.revision, matroskaProxy: external });
+    assert.deepEqual(storage.getMatroskaProxy(), builtIn);
+    assert.deepEqual(storage.matroskaProxy.current(), { mode: 'external', url: 'https://tracks.example/edge' });
+    return saved;
+  });
+  assert.deepEqual(selected.matroskaProxy, external);
+  assert.equal(storage.getStreamProxy()?.url, 'https://relay.example/');
+  const resolved = storage.getMatroskaProxy();
+  assert.deepEqual(resolved, { mode: 'external', proxy: { url: 'https://tracks.example/edge',
+    signingSecret: 'tracks-only-signing-key', sealingSecret: 'tracks-only-sealing-key' } });
+  const reject = storage.subscribe(() => {
+    if (storage.getMatroskaProxy().mode === 'disabled') throw new Error('Rejected runtime reload');
+  });
+  await assert.rejects(storage.updateDelivery({ revision: selected.revision, matroskaProxy: disabled }), /Rejected runtime reload/u);
+  reject();
+  assert.deepEqual(storage.getMatroskaProxy(), resolved);
+  assert.deepEqual(published, [builtIn, { mode: 'external', url: 'https://tracks.example/edge' }]);
+  unsubscribe();
+  await storage.close();
+  const saved = await readFile(filename, 'utf8');
+  assert.deepEqual(JSON.parse(saved).matroskaProxy, external);
+  assert.doesNotMatch(saved, /relay-only|tracks-only/u);
+  const reopened = await openStorageFixture(t, filename);
+  assert.deepEqual(reopened.getMatroskaProxy(), resolved);
+  assert.deepEqual(reopened.matroskaProxy.current(), { mode: 'external', url: 'https://tracks.example/edge' });
+  const revision = reopened.deliveryStatus().revision;
+  await assert.rejects(reopened.manage({ action: 'remove-proxy', revision, id: 'tracks' }), TypeError);
+  const off = await reopened.updateDelivery({ revision, matroskaProxy: disabled });
+  const removed = await reopened.manage({ action: 'remove-proxy', revision: off.revision, id: 'tracks' });
+  assert.deepEqual(removed.matroskaProxy, disabled);
+  assert.equal(removed.streamProxy.selected, 'relay');
+  await reopened.close();
+  const cold = await openStorageFixture(t, filename);
+  assert.deepEqual(cold.getMatroskaProxy(), disabled);
+  assert.equal(cold.getStreamProxy()?.url, 'https://relay.example/');
+  await assert.rejects(cold.configure({ ...cold.configuration(), matroskaProxy: external }), TypeError);
+});
+
 test('narrowing the HTTPS default persists across a restart', async t => {
   const directory = await fixtureDirectory(t), filename = path.join(directory, 'storage.json');
   const storage = await openStorageFixture(t, filename);

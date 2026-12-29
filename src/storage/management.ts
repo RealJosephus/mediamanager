@@ -32,7 +32,8 @@ export function managementView(owner: StorageInspection, extensions: Extensions)
   const mounts = definition.mounts.map(mount => mountView(owner, mount));
   const roots = owner.portableMountContract?.mounts;
   const libraryRoots = roots?.length ? roots.map(mount => mount.identityRoot) : null;
-  return structuredClone({ revision, types, instances, mounts, libraryRoots, streamProxy: owner.proxy.status });
+  return structuredClone({ revision, types, instances, mounts, libraryRoots, streamProxy: owner.proxy.status,
+    matroskaProxy: definition.matroskaProxy ?? { mode: 'disabled' as const } });
 }
 
 type Review = ReturnType<typeof managementView>;
@@ -83,7 +84,8 @@ async function editProxy(filename: string, next: StorageConfiguration, input: Re
   const profiles = next.streamProxies ?? [];
   const { id, index } = target(input, profiles);
   if (input.action === 'remove-proxy') {
-    if (!only(input, ['id', 'revision', 'action']) || next.streamProxy === id) throw new TypeError('Disable the selected proxy first.');
+    if (!only(input, ['id', 'revision', 'action']) || next.streamProxy === id ||
+      next.matroskaProxy?.mode === 'external' && next.matroskaProxy.profile === id) throw new TypeError('Disable the selected proxy first.');
     profiles.splice(index, 1);
     if (!profiles.length) delete next.streamProxies;
   } else {
@@ -137,6 +139,14 @@ export function publicConfiguration(input: unknown) {
 
 export function restoreCredentials(input: unknown, previous: StorageConfiguration) {
   const next = structuredClone(input);
+  // Editors predating the dedicated delivery setting must not reset it or
+  // overwrite a newer selection through an unversioned configuration upload.
+  if (record(next)) {
+    if (Object.hasOwn(next, 'matroskaProxy') && !isDeepStrictEqual(next.matroskaProxy, previous.matroskaProxy ?? { mode: 'disabled' })) {
+      throw new TypeError('Use the delivery editor to change the Matroska proxy.');
+    }
+    if (previous.matroskaProxy) next.matroskaProxy = structuredClone(previous.matroskaProxy);
+  }
   for (const key of ['instances', 'streamProxies'] as const) {
     const saved = new Map(previous[key]?.map(row => [row.id, row.credentials]));
     for (const entry of entries(next, key)) {
