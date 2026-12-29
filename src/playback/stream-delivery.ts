@@ -12,7 +12,7 @@ import { validStreamUrl, type ProxyCredentials } from './stream-proxy.js';
 
 export const deliveryResponseHeaders = [
   'X-Stream-Strip-Mode', 'X-Stream-Stripped-Bytes', 'X-Stream-Raw-Bytes', 'X-Stream-Keep-Tracks', 'X-Stream-Window-Range',
-  'X-Stream-Source-ETag', 'X-Stream-Source-Last-Modified', 'X-Stream-Window-Layout',
+  'X-Stream-Source-ETag', 'X-Stream-Source-Last-Modified', 'X-Stream-Window-Layout', 'X-Stream-Storage-Origin',
 ] as const;
 
 export interface StreamDeliverySelection {
@@ -235,8 +235,12 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
       // before committing the client to a particular representation or file offset.
       const contentLength = !window && upstream.status === 206
         ? mediaRangeLength(options.rangeHeader, headers.get('If-Range'), upstream.headers, { requireTotal: true }) : undefined;
+      // Older relays omit this field. A new relay may report one opaque
+      // 32-byte origin ID in unpadded base64url, never a storage URL.
+      const storageOrigin = upstream.headers.get('x-stream-storage-origin');
       if ((upstream.headers.get('content-encoding') ?? 'identity').toLowerCase() !== 'identity'
         || isMultipartResponse(upstream.headers.get('content-type'))
+        || storageOrigin !== null && !/^[\w-]{42}[AEIMQUYcgkosw048]$/u.test(storageOrigin)
         || upstream.headers.get('x-stream-strip-mode') !== 'server-proxy'
         || upstream.headers.get('x-stream-window-layout') !== (window?.layout ?? null)
         || !window && (hasMediaTransform(upstream.headers)

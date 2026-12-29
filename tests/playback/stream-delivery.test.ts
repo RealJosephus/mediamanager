@@ -527,6 +527,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   const signingSecret = 'stream-delivery-fixture-signing-key';
   const handleProxy = createProxyFetchHandler();
   let proxyReads = 0;
+  let storageOrigin: string | null | undefined;
   let returnRawWindow = false;
   let windowFault = '';
   let staleWindow = false;
@@ -556,6 +557,8 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       const result = await handleProxy(new Request(`http://${req.headers.host}${req.url}`, { method: req.method, headers }),
         { PROXY_SIGNING_SECRET: signingSecret, ALLOW_PRIVATE_UPSTREAM: true });
       const forwarded = Object.fromEntries(result.headers);
+      if (storageOrigin === null) delete forwarded['x-stream-storage-origin'];
+      else if (storageOrigin !== undefined) forwarded['x-stream-storage-origin'] = storageOrigin;
       if (windowFault === 'framed') forwarded['x-stream-raw-bytes'] = '000' + bytes.length;
       if (windowFault === 'fraction') forwarded['x-stream-raw-bytes'] = bytes.length + '.0';
       if (windowFault === 'combined') forwarded['x-stream-raw-bytes'] = bytes.length + ', ' + bytes.length;
@@ -663,6 +666,19 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   assert.equal(head.headers.get('etag'), null);
   assert.equal(head.headers.get('x-stream-source-etag'), '"fixture"');
   assert.equal((await head.arrayBuffer()).byteLength, 0);
+  const marker = 'A'.repeat(43);
+  for (storageOrigin of [null, marker, marker + ', ' + marker, 'B'.repeat(43), 'https://storage.example/file']) {
+    const accepted = storageOrigin === marker || storageOrigin === null;
+    for (const filtered of [false, true]) {
+      const result = await fetch(app + '/media/remote/movie.mkv?' + (filtered ? window : 'delivery=auto'),
+        filtered ? {} : { headers: { Range: 'bytes=5-9' } });
+      assert.equal(result.status, filtered ? 200 : 206);
+      assert.equal(result.headers.get('x-stream-strip-mode'), accepted ? 'proxy-via-server' : 'server');
+      assert.equal(result.headers.get('x-stream-storage-origin'), accepted ? storageOrigin : null);
+      assert.deepEqual(Buffer.from(await result.arrayBuffer()), filtered ? stripped : bytes.subarray(5, 10));
+    }
+  }
+  storageOrigin = undefined;
   returnRawWindow = true;
   const recovered = await fetch(app + '/media/remote/movie.mkv?' + window);
   assert.equal(recovered.status, 200);
