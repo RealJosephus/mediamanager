@@ -9,23 +9,23 @@ import { calculateSimilarScore } from './similar-items.js';
 import { failureProperty } from '../core/operation-failure.js';
 import type { PostgresDatabase } from '../database/postgres.js';
 import type { ItemVisibility } from '../database/postgres-item-query-contracts.js';
+import type { PluginSimilarMovieRanking, PluginSimilarSelection } from '../plugins/similar-provider.js';
 
 type SimilarDatabase = Pick<PostgresDatabase, 'dialect' | 'schemaName' | 'controlSchema'>;
 type IdList = readonly unknown[] | null;
 type SimilarAccessOptions = { userId?: string | null; visibility?: ItemVisibility | null;
   nameAccessTypes?: readonly string[]; signal?: AbortSignal };
 type GenreTagOptions = { limit?: number | null; excludeItemIds?: IdList; excludeArtistIds?: IdList };
-type SimilarGenreTagItem = { Type: string; Genres?: readonly (string | null)[] | null; Tags?: readonly (string | null)[] | null;
-  IsMovie?: boolean | null; IsSeries?: boolean | null };
+type SimilarGenreTagItem = { Genres?: readonly (string | null)[] | null; Tags?: readonly (string | null)[] | null };
 type LocalSimilarOptions = SimilarAccessOptions & GenreTagOptions & {
   itemType?: string;
   includeItemTypes?: readonly string[];
   genres?: readonly (string | null)[] | null;
   tags?: readonly (string | null)[] | null;
   groupByPresentationKey?: boolean;
-  matchNoItems?: boolean;
 };
 type MovieSimilarOptions = Pick<SimilarAccessOptions, 'userId' | 'visibility'> & {
+  ranking: PluginSimilarMovieRanking;
   sourceIds?: IdList;
   excludeItemIds?: IdList;
   enableExternalContent?: boolean;
@@ -67,23 +67,17 @@ function validatePositions(positions: readonly number[], length: number) {
   }
 }
 
-/** Translate the native unweighted providers' bounded query contract. */
-export function localGenreTagSimilarQuery(item: SimilarGenreTagItem, query: GenreTagOptions = {}, { enableExternalContent = true } = {}) {
-  const program = item.Type === 'LiveTvProgram';
-  const movie = program && item.IsMovie;
+/** Translate a provider selection without accepting a custom viewer, source, or query limit. */
+export function localSimilarSelection(selection: PluginSimilarSelection, item: SimilarGenreTagItem, query: GenreTagOptions) {
   const requestedLimit = query.limit ?? 50;
-  const includeItemTypes = movie ? enableExternalContent ? ['Movie', 'Trailer', 'LiveTvProgram'] : ['Movie']
-    : program ? item.IsSeries ? ['Series'] : ['Program'] : [item.Type];
   return {
-    includeItemTypes,
-    genres: item.Genres ?? [],
-    tags: item.Tags ?? [],
+    includeItemTypes: selection.itemTypes,
+    genres: selection.matchGenres ? item.Genres ?? [] : [],
+    tags: selection.matchTags ? item.Tags ?? [] : [],
     excludeItemIds: query.excludeItemIds ?? [],
-    excludeArtistIds: ['Series', 'LiveTvProgram'].includes(item.Type) ? [] : query.excludeArtistIds ?? [],
-    limit: movie ? Math.max(0, (requestedLimit + 4) | 0) : Math.max(0, requestedLimit),
-    // The pin's GetBaseItemKind is Program, which ItemTypeLookup does not map.
-    // Its empty WhereOneOrMany type set matches nothing, not all TV programs.
-    matchNoItems: program && !item.IsMovie && !item.IsSeries,
+    excludeArtistIds: selection.excludeArtists ? query.excludeArtistIds ?? [] : [],
+    // The native repository adds four candidates for metadata grouping.
+    limit: selection.groupByMetadataKey ? Math.max(0, (requestedLimit + 4) | 0) : Math.max(0, requestedLimit),
   };
 }
 
@@ -100,12 +94,10 @@ export async function queryPostgresLocalSimilarRows(database: PostgresDatabase, 
   visibility,
   nameAccessTypes = [],
   groupByPresentationKey = false,
-  matchNoItems = false,
   signal,
 }: LocalSimilarOptions = {}) {
   if (limit == null || !Number.isSafeInteger(limit) || limit < 0) throw new TypeError('Similar-items limit must be a non-negative integer.');
   if (!includeItemTypes.length) throw new TypeError('Similar-items types are required.');
-  if (matchNoItems) return [];
   const page = await queryPostgresItemPage(database, {
     includeitemtypes: includeItemTypes,
     genres,
@@ -133,19 +125,21 @@ export async function queryPostgresLocalSimilarRows(database: PostgresDatabase, 
  * intentionally contribute repeatedly, as in MovieSimilarItemsProvider.
  */
 export function buildPostgresMovieSimilarPlan(database: SimilarDatabase, {
+  ranking,
   sourceIds,
   excludeItemIds = [],
   enableExternalContent = true,
   limit = 50,
   userId,
   visibility,
-}: MovieSimilarOptions = {}) {
+}: MovieSimilarOptions) {
   if (!Number.isInteger(limit) || limit < 0 || limit > 2_147_483_647) {
     throw new TypeError('Movie similar-items limit must be a non-negative Int32.');
   }
   const sources = uniqueIds(sourceIds).map(idKey);
   // LINQ Take receives the unchecked native Int32 multiplication.
-  const candidateLimit = Math.max(0, Math.imul(limit, 3));
+  const candidateLimit = Math.max(0, Math.imul(limit, ranking.candidateMultiplier));
+  const weights = [ranking.genre, ranking.tag, ranking.studio, ranking.director, ranking.cast];
   if (!sources.length || !candidateLimit) return null;
   const baseItems = table(database, 'BaseItems');
   const maps = table(database, 'ItemValuesMap');
@@ -167,7 +161,7 @@ export function buildPostgresMovieSimilarPlan(database: SimilarDatabase, {
     // The provider applies TranslateQuery, not the repository's usual grouping.
     groupByPresentationKey: false,
   });
-  const offset = 3;
+  const offset = 4;
   const accessText = accessPlan.text.replace(/\$(\d+)/gu,
     (_match: string, ordinal: string) => `$${Number(ordinal) + offset}`);
   const hiddenVersion = `NOT EXISTS (SELECT 1 FROM ${baseItems} alternate
@@ -196,7 +190,7 @@ export function buildPostgresMovieSimilarPlan(database: SimilarDatabase, {
         FROM source_values
       ), source_people AS (
         SELECT DISTINCT source."SourceId", ${guidKey('source_map."PeopleId"')} AS "PeopleId",
-          CASE ${projection('person."PersonType"')} WHEN 'Director' THEN 50 ELSE 15 END AS "Weight"
+          CASE ${projection('person."PersonType"')} WHEN 'Director' THEN ($3::integer[])[4] ELSE ($3::integer[])[5] END AS "Weight"
         FROM ${peopleMaps} source_map
         JOIN ${people} person ON ${guidKey('person."Id"')} = ${guidKey('source_map."PeopleId"')}
         JOIN sources source ON ${guidKey('source_map."ItemId"')} = source."SourceId"
@@ -206,7 +200,7 @@ export function buildPostgresMovieSimilarPlan(database: SimilarDatabase, {
         FROM source_people
       ), dimension_matches AS (
         SELECT source_value."SourceId", ${guidKey('candidate_map."ItemId"')} AS "Id",
-          CASE source_value."Type" WHEN 2 THEN 10 ELSE 5 END AS "Weight",
+          CASE source_value."Type" WHEN 2 THEN ($3::integer[])[1] WHEN 4 THEN ($3::integer[])[2] ELSE ($3::integer[])[3] END AS "Weight",
           (CASE source_value."Type" WHEN 2 THEN '0/' WHEN 4 THEN '1/' ELSE '2/' END
             || lpad(source_value."KeyPosition"::text, 20, '0') || '/'
             || lpad(value_sequence.position::text, 20, '0') || '/' || ${guidKey('candidate_map."ItemId"')}) AS "EntryOrder"
@@ -236,7 +230,7 @@ export function buildPostgresMovieSimilarPlan(database: SimilarDatabase, {
     // confuse a source-only relation with an actual comparison candidate.
     return {
       text: `${scoreCtes} SELECT EXISTS (SELECT 1 FROM similar_shortlist) AS "HasCandidates"`,
-      values: [sources, candidateLimit],
+      values: [sources, candidateLimit, weights],
     };
   }
   return {
@@ -256,13 +250,13 @@ export function buildPostgresMovieSimilarPlan(database: SimilarDatabase, {
         FROM ranked WHERE "KeyRank" = 1
       )
       SELECT picked.*, sources."SourceOrder" FROM picked JOIN sources USING ("SourceId")
-      WHERE "ItemOrder" <= $3 ORDER BY "SourceOrder", "ItemOrder"`,
-    values: [sources, candidateLimit, limit, ...accessPlan.values],
+      WHERE "ItemOrder" <= $4 ORDER BY "SourceOrder", "ItemOrder"`,
+    values: [sources, candidateLimit, weights, limit, ...accessPlan.values],
   };
 }
 
 export async function queryPostgresMovieSimilarRows(database: PostgresDatabase,
-  { sourceId, signal, ...options }: MovieSimilarPageOptions = {}) {
+  { sourceId, signal, ...options }: MovieSimilarPageOptions) {
   const plan = buildPostgresMovieSimilarPlan(database, { ...options, sourceIds: [sourceId] });
   if (!plan) return [];
   const result = await database.client.query<MovieSimilarRow>({ ...plan, signal });

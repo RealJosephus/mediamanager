@@ -56,7 +56,7 @@ import { clrTrim } from '../metadata/whitespace.js';
 import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { createPresentationUniqueKey } from './presentation-key.js';
 import { SimilarItemsManager } from './similar-items.js';
-import type { SimilarItemIdentity, SimilarPageOptions, SimilarProviderQuery, SimilarReference } from './similar-items.js';
+import type { SimilarItemIdentity, SimilarPageOptions, SimilarReference } from './similar-items.js';
 import { readNativeImageRows } from '../database/native-relation-order.js';
 import { channelDisabled } from '../database/live-tv-channel-preferences.js';
 import { buildPostgresItemPageQuery, queryPostgresDtoChildCounts, queryPostgresItemPage, visitPostgresItemPages,
@@ -107,7 +107,7 @@ import { buildEmbyContinuationPage } from './postgres-emby-continuation.js';
 import { saveSpokenPreference, type SpokenPreference } from '../sessions/spoken-preferences.js';
 import { buildEmbyResumePage } from './postgres-emby-resume.js';
 import { buildEmbyEpisodeWindow, type EpisodeWindow } from './postgres-emby-episode-window.js';
-import { filterPostgresSimilarAccessRows, hasPostgresVisibleArtistRelation, localGenreTagSimilarQuery, queryPostgresLocalSimilarRows,
+import { filterPostgresSimilarAccessRows, hasPostgresVisibleArtistRelation, localSimilarSelection, queryPostgresLocalSimilarRows,
   queryPostgresMovieSimilarRows,
   resolvePostgresRemoteSimilarRows } from './postgres-similar-items-query.js';
 import { queryPostgresUserViewMenuPage, nativeUserViewFilterQuery } from './postgres-user-view-menu-query.js';
@@ -2559,9 +2559,11 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const options = dtoOptions(input);
       const types = ['SimilarToRecentlyPlayed', 'SimilarToLikedItem', 'HasDirectorFromRecentlyPlayed', 'HasActorFromRecentlyPlayed'];
       const categories = new Map<string, RecommendationCategory>();
+      const batch = this.similarItems?.movieRecommendations();
+      const selectionSignal = batch ? (signal ? AbortSignal.any([signal, batch.lifetime]) : batch.lifetime) : signal;
       await visitPostgresMovieRecommendations(db, input, {
-        userId: user.Id, visibility, baselineScope, baselineVisibility,
-        enableExternalContent: this.options.configuration.EnableExternalContentInSuggestions ?? true, signal,
+        userId: user.Id, visibility, baselineScope, baselineVisibility, ranking: batch?.ranking,
+        enableExternalContent: this.options.configuration.EnableExternalContentInSuggestions ?? true, signal: selectionSignal,
       }, async (rows, baselineNames) => {
         const ids = rows.map(row => decodeNativeTextBytes(row.Id));
         const page = await this.#loadPostgresItemState(db, ids, user, { navigationRows });
@@ -2585,6 +2587,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
           }
         }, [() => page.dispose({ session: db })], 'Movie recommendation page cleanup failed.');
       });
+      selectionSignal?.throwIfAborted();
       return [...categories.values()];
     }, { channelViews: true, channelItems: requestsItemField(input, 'CanDelete'), signal });
   }
@@ -3436,33 +3439,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         ? providers : providers !== null && typeof providers === 'object' ? Object.fromEntries(Object.entries(providers)) : undefined;
       return createPresentationUniqueKey({ ...item, Id: String(item.Id), ProviderIds }, { libraryOptions, collectionFolders });
     };
-    const localProvider = {
-      name: 'Local Genre/Tag', kind: 'local', itemTypes: [source.Type],
-      getItems: async (_item: SimilarItemIdentity, providerQuery: SimilarProviderQuery<LibraryUser>, providerSignal?: AbortSignal) => {
-        providerSignal?.throwIfAborted();
-        const enableExternalContent = this.options.configuration?.EnableExternalContentInSuggestions ?? true;
-        if (['Movie', 'Trailer'].includes(source.Type)) {
-          return hydrateRows(await queryPostgresMovieSimilarRows(db, {
-            sourceId: source.Id,
-            excludeItemIds: providerQuery.excludeItemIds,
-            enableExternalContent,
-            limit: Math.max(0, providerQuery.limit ?? 50),
-            userId: user?.Id,
-            visibility: await accessVisibility(),
-            signal: providerSignal,
-          }));
-        }
-        const rows = await queryPostgresLocalSimilarRows(db, {
-          ...localGenreTagSimilarQuery(source, providerQuery, { enableExternalContent }),
-          userId: user?.Id,
-          visibility: await accessVisibility(),
-          nameAccessTypes: sourceNameAccessTypes,
-          groupByPresentationKey: Boolean(user),
-          signal: providerSignal,
-        });
-        return hydrateRows(rows);
-      },
-    };
+    const enableExternalContent = this.options.configuration?.EnableExternalContentInSuggestions ?? true;
     const manager = this.similarItems ??= new SimilarItemsManager({ fileSystem: this.options.fileSystem, logger: this.options.logger });
     const resolveRemote = async (references: readonly SimilarReference[], {
       limit, after, referencePositions, providerOrderIndex,
@@ -3496,7 +3473,22 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       item: source,
       itemType: source.Type,
       typeOptions,
-      additionalProviders: [localProvider],
+      catalog: query => ({
+        enableExternalContent,
+        async read(selection, providerSignal) {
+          providerSignal.throwIfAborted();
+          const access = { userId: user?.Id, visibility: await accessVisibility(), signal: providerSignal };
+          const rows = 'itemTypes' in selection ? await queryPostgresLocalSimilarRows(db, {
+            ...localSimilarSelection(selection, source, query), ...access,
+            nameAccessTypes: sourceNameAccessTypes, groupByPresentationKey: Boolean(user),
+          }) : await queryPostgresMovieSimilarRows(db, {
+            ...access, ranking: selection, sourceId: source.Id, excludeItemIds: query.excludeItemIds,
+            enableExternalContent, limit: query.limit,
+          });
+          providerSignal.throwIfAborted();
+          return hydrateRows(rows);
+        },
+      }),
       excludeArtistIds: input.excludeArtistIds ?? [],
       user,
       fields: projectionInput.fields,

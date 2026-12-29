@@ -23,7 +23,6 @@ const representativeKinds: Readonly<Record<string, readonly string[] | undefined
   musicvideos: ['MusicVideo'],
 };
 const entityTypes = new Map(nativeItemTypes.map(nativeType => [nativeType.split('.').at(-1), nativeType]));
-const localSimilarityTypes = new Set(['Movie', 'Series', 'Audio', 'MusicArtist', 'MusicAlbum']);
 const videoTypes = new Set(['Movie', 'Episode', 'MusicVideo', 'Video']);
 const audioTypes = new Set(['Audio', 'AudioBook']);
 
@@ -118,8 +117,8 @@ export async function availableLibraryOptions(services: LibraryOptionsInspection
     if (type === 'Movie' || type === 'Episode') subtitles.push(...subtitleProviders.filter(provider => provider.supportedMediaTypes?.includes(type)));
     if (audioTypes.has(type)) lyrics.push(...lyricProviders);
     if (videoTypes.has(type) || audioTypes.has(type)) segments.push(...segmentProviders);
-    const local = localSimilarityTypes.has(type) ? [{ name: 'Local Genre/Tag', kind: 'local', itemTypes: [type] }] : [];
-    const similar = noSummary ? [] : (services.similarItems?.discoverProviders(type, local) ?? local);
+    const similar = noSummary ? [] : (services.similarItems?.discoverProviders(type) ?? [])
+      .toSorted((left, right) => Number(left.kind === 'remote') - Number(right.kind === 'remote'));
     typeOptions.push({ Type: type, MetadataFetchers: optionList(discover('remote'), (provider, name) => fetcherEnabled(provider, name, type, globalOptions, newLibrary, false)),
       ImageFetchers: optionList(imageProviders, (provider, name) => fetcherEnabled(provider, name, type, globalOptions, newLibrary, true)),
       SimilarItemProviders: optionList<NamedProvider & { kind?: unknown }>(similar, provider => provider.kind === 'local'), SupportedImageTypes: [...supported],

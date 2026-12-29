@@ -5,6 +5,7 @@ import { lowerInvariant } from '../core/identity.js';
 import { failureProperty } from '../core/operation-failure.js';
 import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import type { StorageFileSystem } from '../storage/files.js';
+import type { PluginSimilarMovieRanking, SimilarCatalog } from '../plugins/similar-provider.js';
 
 type Work<Result> = Result | PromiseLike<Result>;
 type CacheFileSystem = Pick<StorageFileSystem, 'stat' | 'readFile' | 'writeFile' | 'mkdir' | 'rename' | 'rm'>;
@@ -25,6 +26,7 @@ type SimilarProvider = {
   getReferences?: unknown;
   cachePath?: unknown;
   cacheDuration?: unknown;
+  recommendations?: { ranking: PluginSimilarMovieRanking; lifetime: AbortSignal };
 };
 type SimilarTypeOptions = { SimilarItemProviders?: readonly (string | null)[] | null; SimilarItemProviderOrder?: readonly (string | null)[] | null };
 export type SimilarItemIdentity = { Id: string | number; Type?: string | null; ProviderIds?: unknown; PresentationUniqueKey?: unknown };
@@ -51,7 +53,7 @@ type SimilarRequest<Key, User> = SimilarContext<Key> & {
   item: SimilarItemIdentity;
   itemType: string;
   typeOptions?: SimilarTypeOptions | null;
-  additionalProviders?: readonly unknown[];
+  catalog?(query: SimilarProviderQuery<User>): SimilarCatalog;
   excludeArtistIds?: readonly string[];
   user?: User | null;
   fields?: readonly (string | number)[];
@@ -295,8 +297,8 @@ export class SimilarItemsManager {
 
   addParts(providers: readonly unknown[]) { this.providers = [...providers]; }
 
-  discoverProviders(itemType: string, additionalProviders: readonly unknown[] = []) {
-    return [...additionalProviders, ...this.providers, ...this.extensions()]
+  discoverProviders(itemType: string) {
+    return [...this.providers, ...this.extensions()]
       .filter(isSimilarProvider).filter(provider => {
         try { return providerSupports(provider, itemType); }
         catch (error) {
@@ -306,8 +308,13 @@ export class SimilarItemsManager {
       });
   }
 
-  matchingProviders(itemType: string, typeOptions?: SimilarTypeOptions | null, additionalProviders: readonly unknown[] = []) {
-    const all = this.discoverProviders(itemType, additionalProviders);
+  movieRecommendations() {
+    return this.discoverProviders('Movie').find(provider => provider.kind === 'local' &&
+      provider.recommendations && !provider.recommendations.lifetime.aborted)?.recommendations;
+  }
+
+  matchingProviders(itemType: string, typeOptions?: SimilarTypeOptions | null) {
+    const all = this.discoverProviders(itemType);
     const local = all.filter(provider => provider.kind === 'local');
     const enabled = typeOptions?.SimilarItemProviders ?? [];
     const remote = enabled.length ? all.filter(provider => provider.kind === 'remote' && isRemoteEnabled(provider, enabled)) : [];
@@ -449,12 +456,12 @@ export class SimilarItemsManager {
     return [...resolved.values()];
   }
 
-  async getSimilarItems<Key, User>({ item, itemType, typeOptions, additionalProviders = [], excludeArtistIds = [],
+  async getSimilarItems<Key, User>({ item, itemType, typeOptions, catalog, excludeArtistIds = [],
     user = null, fields = [], limit, signal, idKey, presentationKey, presentationKeyKey,
     resolveRemote, filterAccess = value => value }: SimilarRequest<Key, User>) {
     const requestedLimit = limit ?? 50;
     const context = { idKey, presentationKey, presentationKeyKey, resolveRemote };
-    const orderedProviders = this.matchingProviders(itemType, typeOptions, additionalProviders);
+    const orderedProviders = this.matchingProviders(itemType, typeOptions);
     const allResults: SimilarCandidate[] = [];
     const excludeIds = new Set([idKey(String(item.Id))]);
     const excludeKeys = new Set([presentationKeyKey(await presentationKey(item))]);
@@ -466,7 +473,7 @@ export class SimilarItemsManager {
           const query: SimilarProviderQuery<User> = { user, limit: requestedLimit - allResults.length, fields,
             excludeItemIds: [...excludeIds], excludeArtistIds };
           if (typeof provider.getItems !== 'function') throw new TypeError('A local similar items provider must supply items.');
-          const items: unknown = await provider.getItems(item, query, signal);
+          const items: unknown = await provider.getItems(item, catalog ? { ...query, catalog: catalog(query) } : query, signal);
           if (typeof items === 'string' || !isReferenceBatch(items)) throw new TypeError('A local similar items provider must return iterable items.');
           let position = -1;
           for await (const result of items) {

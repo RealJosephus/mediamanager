@@ -1101,6 +1101,11 @@ test('PostgreSQL: Shows Upcoming, NextUp, Episodes, Seasons and Similar preserve
   assert.ok(body.Items.every((entry: { SortName: unknown }) => entry.SortName && Object.hasOwn(entry, 'ProviderIds')
     && !Object.hasOwn(entry, 'UserData')));
   assert.equal(body.Items.find((entry: { Id: string }) => entry.Id === idKey(ids.similarBoth)).ProviderIds.Tmdb, '123456');
+  await fixture.runtime.plugins.setEnabled('local-similarity', false);
+  response = await fixture.request(`/Shows/${ids.series}/Similar?EnableImages=false`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { Items: [], StartIndex: 0, TotalRecordCount: 0 });
+  await fixture.runtime.plugins.setEnabled('local-similarity', true);
 
   response = await fixture.request(`/Shows/${ids.series}/Similar?ParentId=${ids.physicalOther}&IncludeItemTypes=Episode&Recursive=true&SearchTerm=never&ExcludeArtistIds=${ids.genre},bad&ExcludeArtistIds=${ids.musicArtist}&EnableImages=false`);
   assert.equal(response.status, 200); body = await response.json();

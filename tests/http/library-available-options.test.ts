@@ -28,7 +28,10 @@ test('available library options reflect active extensions, content types and new
   registry.register({ id: 'unavailable', name: 'Disabled providers', enabled: false, providers: [
     { id: 'disabled-search', name: 'Disabled provider', kind: 'remote', itemTypes: ['Movie'] },
   ] });
-  const similarItems = new SimilarItemsManager({ providers: [{ name: 'TheMovieDb', kind: 'remote', itemTypes: ['Movie', 'Series'] }] });
+  const similarItems = new SimilarItemsManager({ providers: [
+    { name: 'TheMovieDb', kind: 'remote', itemTypes: ['Movie', 'Series'] },
+    { name: 'Local Genre/Tag', kind: 'local', itemTypes: ['Movie', 'Series'] },
+  ] });
   const initialExtensions = {
     subtitle: [{ name: 'Last', order: 2 }, { name: 'Subtitles', order: null }, { name: 'Dialogue', order: 0 },
       { name: 'First', order: -1 }].map(provider => ({ ...provider, supportedMediaTypes: ['Episode'] })),
@@ -64,6 +67,8 @@ test('available library options reflect active extensions, content types and new
   assert.deepEqual(movie.MetadataFetchers, [names('TheMovieDb', false)]);
   assert.deepEqual(movie.ImageFetchers, [names('TheMovieDb', true), names('Local Artwork', false)]);
   assert.deepEqual(movie.SimilarItemProviders, [names('Local Genre/Tag', true), names('TheMovieDb', false)]);
+  similarItems.addParts([]);
+  assert.deepEqual((await get('?libraryContentType=movies')).body.TypeOptions[0].SimilarItemProviders, []);
   assert.deepEqual(movie.SupportedImageTypes, ['Primary', 'Backdrop', 'Logo', 'Thumb']);
   assert.deepEqual(movie.DefaultImageOptions.map(({ Type, Limit, MinWidth }: { Type: unknown; Limit: unknown; MinWidth: unknown }) => [Type, Limit, MinWidth]),
     [['Backdrop', 1, 1280], ['Art', 0, 0], ['Disc', 0, 0], ['Primary', 1, 0], ['Banner', 0, 0], ['Thumb', 1, 0], ['Logo', 1, 0]]);

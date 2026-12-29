@@ -207,7 +207,7 @@ function comparable(result: { status: number; headers: { [k: string]: string | n
 
 function availableOptionsDefaults(body: ReturnType<typeof comparable>['body']) {
   // Provider installations differ. Compare the representative items, shared
-  // native image defaults and the built-in local similarity provider exactly.
+  // native image defaults and the installed local similarity provider exactly.
   return ((fixtureValue(body, "TypeOptions") as unknown[]) as Array<{ Type: unknown; DefaultImageOptions: unknown; SimilarItemProviders: Array<{ Name: string }> }>).map(({ Type, DefaultImageOptions, SimilarItemProviders }: { Type: unknown; DefaultImageOptions: unknown; SimilarItemProviders: Array<{ Name: string }> }) => ({ Type, DefaultImageOptions,
     LocalSimilarity: SimilarItemProviders.filter((provider) => provider.Name === 'Local Genre/Tag') }));
 }
@@ -489,6 +489,19 @@ test('existing playback assets, date ticks, counts and search hints match the de
         } else assert.deepEqual(comparable(entry.node), comparable(entry.native));
       } catch (error) { report.differences.push({ name: entry.sample.name, message: failureProperty(error, 'message') }); }
     }
+    const categorySample = samples.find(sample => sample.name === 'movie recommendation category and item order')!;
+    const categories = async () => {
+      const reply = await readResponse(nodeOrigin, categorySample, current.accessToken, t.signal);
+      assert.equal(reply.status, 200);
+      return JSON.parse(reply.body) as Array<{ RecommendationType: string; CategoryId: string; Items: { Id: string }[] }>;
+    };
+    const active = await categories();
+    assert.equal(active.length, 4);
+    await runtime.plugins.setEnabled('local-similarity', false);
+    // The native manager sources person-based shelves independently of its batch provider.
+    assert.deepEqual(await categories(), active.filter(row => row.RecommendationType.startsWith('Has')));
+    await runtime.plugins.setEnabled('local-similarity', true);
+    assert.deepEqual(await categories(), active);
     await changeVideoVersions(nodeOrigin, current.accessToken, () => readVersionState(database), t.signal, versions.node);
     assert.deepEqual(versions.node, versions.native);
     const observed = (name: string) => comparable(report.cases.find(entry => entry.sample.name === name)!.native).body;

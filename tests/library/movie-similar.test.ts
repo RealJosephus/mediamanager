@@ -11,7 +11,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { tableDefinition, quoteIdentifier as q } from '../../src/database/model.js';
-import { buildPostgresMovieSimilarPlan, localGenreTagSimilarQuery, queryPostgresLocalSimilarRows, queryPostgresMovieSimilarRows } from '../../src/library/postgres-similar-items-query.js';
+import { buildPostgresMovieSimilarPlan, localSimilarSelection, queryPostgresLocalSimilarRows, queryPostgresMovieSimilarRows } from '../../src/library/postgres-similar-items-query.js';
+import { ranking, select as selectLocal } from '../../plugins/local-similarity/index.js';
 import { queryPostgresItemPage } from '../../src/database/postgres-item-query.js';
 import { createTmdbMovieSimilarProvider } from '../../plugins/tmdb/similar.js';
 import { TmdbClient } from '../../plugins/tmdb/client.js';
@@ -71,7 +72,7 @@ test('Movie/Trailer weighted Similar matches actual native provider on real Post
     const hydrationStart = hydration.length;
     const expected = native.results[index];
     const options = {
-      sourceId: id(scenario.source), limit: scenario.limit,
+      ranking, sourceId: id(scenario.source), limit: scenario.limit,
       excludeItemIds: [id(scenario.source), ...(scenario.exclude ?? []).map(id)],
       enableExternalContent: scenario.external ?? true,
       userId: scenario.user ? id(scenario.playedUser ? 80 : 81) : undefined,
@@ -121,7 +122,7 @@ test('Movie/Trailer weighted Similar matches actual native provider on real Post
     }
     return result;
   };
-  const selected = await queryPostgresMovieSimilarRows(db, { sourceId: id(1), userId: id(81), limit: 3 });
+  const selected = await queryPostgresMovieSimilarRows(db, { ranking, sourceId: id(1), userId: id(81), limit: 3 });
   assert.deepEqual(selected.map(row => row.Id), native.results[0].ids.slice(0, 3));
   assert.equal(hydration.at(-1), 3);
   assert.equal(plans.length, 1);
@@ -158,11 +159,17 @@ test('each weighted movie shortlist retains its own candidates and recognizes mi
     await db.insert('ItemValues', { ItemValueId, Type, Value, CleanValue: Value.toLowerCase() });
     for (const ItemId of items) await db.insert('ItemValuesMap', { ItemValueId, ItemId });
   }
-  const options = { excludeItemIds: sources, userId, enableExternalContent: false };
+  const options = { ranking, excludeItemIds: sources, userId, enableExternalContent: false };
   const plan = buildPostgresMovieSimilarPlan(db, { ...options, sourceIds: sources, limit: 1,
     visibility: { topParentIds: [allowed] } });
   const { rows } = await db.client.query(plan!);
   assert.deepEqual(rows.map(row => [Number(row.SourceOrder), decodeNativeTextBytes(row.Id)]), [[2, shared]]);
+  // A different plugin can prioritize the shared tag over the three private genre
+  // matches. The same access and version filters still apply to the shortlist.
+  const alternatePlan = buildPostgresMovieSimilarPlan(db, { ...options, sourceIds: sources, limit: 1,
+    ranking: { ...ranking, tag: ranking.genre + 1 }, visibility: { topParentIds: [allowed] } });
+  const reordered = await db.client.query(alternatePlan!);
+  assert.deepEqual(reordered.rows.map(row => [Number(row.SourceOrder), decodeNativeTextBytes(row.Id)]), [[1, shared], [2, shared]]);
   const accessible = await queryPostgresMovieSimilarRows(db, { ...options, sourceId: sources[1], limit: 4 });
   assert.deepEqual(accessible.map(row => row.Id), [shared]);
 });
@@ -202,9 +209,10 @@ test('Live TV Similar returns actual Native type, metadata, count and bounded me
     const expected = native.liveTv[index];
     const source = { Type: 'LiveTvProgram', Genres: input.liveTv.genres, Tags: input.liveTv.tags,
       IsMovie: scenario.isMovie, IsSeries: scenario.isSeries };
-    const select = async (limit: number) => projected(await queryPostgresLocalSimilarRows(db,
-      { ...localGenreTagSimilarQuery(source, { limit, excludeItemIds: [input.liveTv.sourceId, ...input.liveTv.exclude].map(id) },
-        { enableExternalContent: scenario.external }), userId: id(80) }));
+    const selection = selectLocal(source, { enableExternalContent: scenario.external });
+    const select = async (limit: number) => selection ? projected(await queryPostgresLocalSimilarRows(db,
+      { ...localSimilarSelection(selection, source, { limit, excludeItemIds: [input.liveTv.sourceId, ...input.liveTv.exclude].map(id) }),
+        userId: id(80) })) : [];
     let pool: Awaited<ReturnType<typeof select>> | undefined, selected: Awaited<ReturnType<typeof select>> | undefined, failure;
     try { pool = await select(input.liveTv.poolLimit); selected = await select(input.liveTv.limit); } catch (error) { failure = error; }
     const actual: QueryOutcome & { pool?: Awaited<ReturnType<typeof select>>; selected?: Awaited<ReturnType<typeof select>> } = {

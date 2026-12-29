@@ -1103,7 +1103,8 @@ export class PluginHost {
         if(kind==='intro'&&typeof fields(value).getIntros!=='function')throw new TypeError('An intro provider requires getIntros.');
         if(isLiveTvExtensionKind(kind))validateLiveTvExtension(kind,value);
         const wrapped=kind==='similar'
-          ? hostedSimilarProvider(value,cachePath,(method,args)=>scope.call(value,method,args,cursorSignals))
+          ? hostedSimilarProvider(value,cachePath,scope.controller.signal,
+            (provider,method,args)=>scope.call(provider,method,args,cursorSignals))
           : kind==='search' ? hostedSearchProvider(value,scope.admission.isAdmitted,
             (method,args)=>scope.call(value,method,args,cursorSignals))
           : kind==='authentication' ? hostedAuthenticationProvider(id,value,scope.admission.isAdmitted,

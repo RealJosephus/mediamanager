@@ -20,7 +20,8 @@ import type { PluginExtensionMap } from './extension-contracts.js';
 export type { PluginExtensionMap, PluginIntroProvider, PluginIntroReference, PluginRouteContext, PluginRouteExtension, PluginRouteReply,
   PluginStorageExtension, PluginTaskExtension, PluginTaskOptions } from './extension-contracts.js';
 export type { PluginMetadataContext, PluginMetadataContribution, PluginMetadataContextProvider, PluginImageRequest } from './metadata-context.js';
-export type { PluginSimilarItem, PluginSimilarProvider, PluginSimilarQuery, PluginSimilarReference } from './similar-provider.js';
+export type { PluginSimilarItem, PluginSimilarProvider, PluginSimilarQuery, PluginSimilarReference,
+  PluginSimilarMovieRanking, PluginSimilarSelection } from './similar-provider.js';
 export type { PluginSearchProvider, PluginSearchQuery, PluginSearchResult } from './search-provider.js';
 export type { PluginRecordingMetadata, PluginRecordingNfo, PluginRecordingNfoProvider } from './recording-nfo.js';
 export type { PluginItemResolver, PluginResolvedItem, PluginResolverEntry, PluginResolverSnapshot,

@@ -7,9 +7,11 @@ import { buildPostgresMovieSimilarPlan } from './postgres-similar-items-query.js
 import type { PostgresDatabase } from '../database/postgres.js';
 import type { ItemCountRow, ItemQueryScope, ItemVisibility } from '../database/postgres-item-query-contracts.js';
 import type { FolderWork } from './postgres-folder-contracts.js';
+import type { PluginSimilarMovieRanking } from '../plugins/similar-provider.js';
 
 export type MovieRecommendationInput = { categoryLimit?: number; itemLimit?: number; fields?: readonly (string | number)[] | null };
 type MovieRecommendationOptions = { userId: string; visibility?: ItemVisibility | null; baselineScope?: ItemQueryScope;
+  ranking?: PluginSimilarMovieRanking;
   baselineVisibility?: ItemVisibility | null; enableExternalContent?: boolean; signal?: AbortSignal };
 type PersonRecommendationOptions = Pick<MovieRecommendationOptions, 'userId' | 'visibility'> & {
   watchedIds: readonly string[]; itemTypes: readonly string[]; itemLimit?: number; withProviderIds: boolean;
@@ -89,7 +91,7 @@ function buildPersonRecommendationsPlan(database: PostgresDatabase,
 
 /** Select the recommendation categories and their ordered members in PostgreSQL. */
 export async function visitPostgresMovieRecommendations(database: PostgresDatabase, input: MovieRecommendationInput, {
-  userId, visibility, baselineScope, baselineVisibility, enableExternalContent, signal,
+  userId, visibility, baselineScope, baselineVisibility, enableExternalContent, signal, ranking,
 }: MovieRecommendationOptions, visit: (rows: readonly MovieRecommendationRow[], baselineNames: ReadonlyMap<string, string | null>) => FolderWork<unknown>) {
   const { categoryLimit, itemLimit } = input;
   const itemTypes = enableExternalContent ? ['Movie', 'Trailer', 'LiveTvProgram'] : ['Movie'];
@@ -107,8 +109,8 @@ export async function visitPostgresMovieRecommendations(database: PostgresDataba
   const baselineNames = new Map([...recent, ...favorites].map(item => [idKey(item.Id), item.Name]));
   const sql = nativeTextSql(database.schemaName);
   const values: unknown[] = [], selections: string[] = [];
-  for (const [kind, sources] of [recent, favorites].entries()) {
-    const plan = buildPostgresMovieSimilarPlan(database, { sourceIds: sources.map(item => item.Id),
+  if (ranking) for (const [kind, sources] of [recent, favorites].entries()) {
+    const plan = buildPostgresMovieSimilarPlan(database, { ranking, sourceIds: sources.map(item => item.Id),
       userId, limit: itemLimit, enableExternalContent, visibility });
     if (!plan) continue;
     selections.push(`SELECT "Id", ${kind} AS "Kind", ${sql.fromProjection('"SourceId"')} AS "CategoryKey", "SourceOrder", "ItemOrder"

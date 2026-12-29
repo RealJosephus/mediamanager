@@ -260,9 +260,9 @@ Each observer runs independently. Slow observers receive a fresh reset if more t
 
 ## Similar item providers
 
-Register a `PluginSimilarProvider` from `@mediamanager/plugin-sdk/plugin-context`. A local provider implements `getItems` and returns existing library items identified by `Id`. A remote provider implements `getReferences` and returns external identifiers. Configure its name in the library's similar item providers to enable remote lookup. The server resolves identifiers against the catalog and checks viewer access before returning results.
+Register a `PluginSimilarProvider` from `@mediamanager/plugin-sdk/plugin-context`. Choose one operation per registration. A local provider can return existing library items identified by `Id` from `getItems`, select catalog candidates with `select`, or supply movie weights with `movieRanking`. A remote provider implements `getReferences` and returns external identifiers. Configure its name in the library's similar item providers to enable remote lookup. The server resolves identifiers against the catalog and checks viewer access before returning results.
 
-Both operations receive a detached seed, a query and an `AbortSignal`. The query includes the requested limit, fields, exclusions and the viewer's `Id` when available. They may return a synchronous iterable, an async iterable or a promise of either. Pass the signal to upstream work and release cursors in `finally`. The server returns unfinished iterators on cancellation and deactivation, including cursors opened after the operation was cancelled.
+Both `getItems` and `getReferences` receive a detached seed, a query and an `AbortSignal`. The query includes the requested limit, fields, exclusions and the viewer's `Id` when available. They may return a synchronous iterable, an async iterable or a promise of either. Pass the signal to upstream work and release cursors in `finally`. The server returns unfinished iterators on cancellation and deactivation, including cursors opened after the operation was cancelled.
 
 ```ts
 await context.register('similar', {
@@ -279,6 +279,24 @@ await context.register('similar', {
 ```
 
 The host assigns a cache directory for each installation. The optional remote `cacheDuration` is a number of milliseconds or a function that returns one. Omit it or return `null` to skip saving new results.
+
+A local `select` callback receives the same inputs plus `query.enableExternalContent`. Return a `PluginSimilarSelection` or `null` to skip this seed. The seed includes `IsMovie` and `IsSeries` for broadcast programs. The server binds the seed's genres and tags, caller exclusions, limit and viewer access to its catalog query. Providers can request artist exclusions or grouping by metadata key.
+
+```ts
+await context.register('similar', {
+  kind: 'local', name: 'Related shows', itemTypes: ['Series', 'LiveTvProgram'],
+  select(item) {
+    if (item.Type === 'LiveTvProgram' && !item.IsSeries) return null;
+    return { itemTypes: ['Series'], matchGenres: true, matchTags: true };
+  },
+});
+await context.register('similar', {
+  kind: 'local', name: 'Related films', itemTypes: ['Movie', 'Trailer'],
+  movieRanking: { genre: 8, tag: 4, studio: 3, director: 30, cast: 10, candidateMultiplier: 3 },
+});
+```
+
+Declare `Movie` and optionally `Trailer` for a `movieRanking` registration. Weights must be integers from 1 to 1000. The `candidateMultiplier` sets the shortlist size as a multiple of the requested limit and must be an integer from 1 to 16. The server snapshots the weights at registration. It uses the first active movie ranking for the similar-to-played and similar-to-liked shelves in `/Movies/Recommendations`. With no ranking registered, the director and actor shelves remain available.
 
 ## Library item resolvers
 

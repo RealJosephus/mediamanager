@@ -78,7 +78,20 @@ export async function activate(context: PluginActivationContext) {
       void query.user?.Password;
     },
   });
-  // @ts-expect-error Local providers must return library items.
+  await context.register('similar', {
+    name: 'Local series', kind: 'local', itemTypes: ['Series'],
+    select(item, query, signal) {
+      signal.throwIfAborted();
+      // @ts-expect-error Selectors receive no repository access.
+      void query.catalog;
+      return item.Type === 'Series' ? { itemTypes: ['Series'], matchTags: query.enableExternalContent } : null;
+    },
+  });
+  await context.register('similar', {
+    name: 'Local movies', kind: 'local', itemTypes: ['Movie'],
+    movieRanking: { genre: 3, tag: 4, director: 7, studio: 8, cast: 6, candidateMultiplier: 2 },
+  });
+  // @ts-expect-error Local providers cannot register a remote operation.
   await context.register('similar', { name: 'Missing getItems', kind: 'local', getReferences: () => [] });
   // @ts-expect-error Dashboard resources are public static text, never arbitrary binaries.
   await context.register('configurationPage', { ...page, content: Uint8Array.of(42) });
