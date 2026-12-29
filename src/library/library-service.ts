@@ -3370,7 +3370,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     const projectionInput = { ...input,
       fields: [...new Set([...(input.fields ?? []), 'ProviderIds'])] };
     if (requestedLimit <= 0) return { Items: [], TotalRecordCount: 0, StartIndex: 0 };
-    if (!['Series', 'MusicArtist', 'MusicAlbum', 'Audio', 'Movie', 'Trailer', 'LiveTvProgram'].includes(source.Type)) {
+    const manager = this.similarItems ??= new SimilarItemsManager({ fileSystem: this.options.fileSystem, logger: this.options.logger });
+    if (!manager.discoverProviders(source.Type).length) {
       return { Items: [], TotalRecordCount: 0, StartIndex: 0 };
     }
 
@@ -3440,7 +3441,6 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       return createPresentationUniqueKey({ ...item, Id: String(item.Id), ProviderIds }, { libraryOptions, collectionFolders });
     };
     const enableExternalContent = this.options.configuration?.EnableExternalContentInSuggestions ?? true;
-    const manager = this.similarItems ??= new SimilarItemsManager({ fileSystem: this.options.fileSystem, logger: this.options.logger });
     const resolveRemote = async (references: readonly SimilarReference[], {
       limit, after, referencePositions, providerOrderIndex,
     }: SimilarPageOptions) => {

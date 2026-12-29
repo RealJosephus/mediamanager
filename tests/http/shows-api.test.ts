@@ -21,6 +21,7 @@ import { dateTicks, idKey } from '../../src/library/records.js';
 import { similarCachePath } from '../../src/library/similar-items.js';
 import { defaultLibraryItemTypeOptions } from '../../src/library/options.js';
 import { registerDomainRoutes } from '../../src/http/routes.js';
+import { fixturePackage } from '../plugins/fixture.ts';
 import { captureShows } from './fixtures/shows-current/capture.mts';
 
 export const requiredValidationServices = ['postgres', 'dotnet', 'jellyfinDll', 'nativeInstance'];
@@ -548,6 +549,43 @@ async function setup(t: import('node:test').TestContext) {
   return { runtime, database, errors, request, seedNextUpUserData, tmdb, similarCacheRoot, similarNow,
     userId: idKey(created.Id), otherUserId: idKey(other.Id), apiKey: api.AccessToken };
 }
+
+test('independent similar providers can serve seasons without bypassing controller exclusions', async t => {
+  const { runtime, request } = await setup(t);
+  const similar = async (id: string) => {
+    const response = await request(`/Items/${id}/Similar?EnableImages=false`);
+    assert.equal(response.status, 200);
+    return (await response.json()).Items as Array<{ Id: string; Name: string; Type: string }>;
+  };
+  const seasons = async () => {
+    const advertised = await request('/Libraries/AvailableOptions?libraryContentType=tvshows');
+    assert.equal(advertised.status, 200);
+    const { TypeOptions } = await advertised.json();
+    return TypeOptions.find((entry: { Type: string }) => entry.Type === 'Season').SimilarItemProviders;
+  };
+  assert.deepEqual(await similar(ids.season1), []);
+  assert.deepEqual(await seasons(), []);
+  const directory = await fixturePackage(path.dirname(runtime.plugins.directory), { id: 'season-neighbors' });
+  await writeFile(path.join(directory, 'index.js'), `export async function activate(context) {
+    await context.register('similar', {
+      name: 'Season neighbors', kind: 'local', itemTypes: ['Season', 'Episode', 'Genre'],
+      getItems(item, query, signal) {
+        signal.throwIfAborted();
+        if ('catalog' in query || 'Path' in item) throw new Error('Unexpected repository details.');
+        return [{ Id: item.Id }, { Id: '${ids.season2}', Type: 'Season', Name: 'Untrusted title' }, { Id: '${ids.season2}' }];
+      }
+    });
+  }`);
+  await runtime.plugins.install(directory);
+  assert.deepEqual(await seasons(), [{ Name: 'Season neighbors', DefaultEnabled: true }]);
+  const neighbors = await similar(ids.season1);
+  assert.deepEqual(neighbors.map(row => [row.Id, row.Name, row.Type]), [[idKey(ids.season2), 'Season 2', 'Season']]);
+  assert.deepEqual(await similar(ids.one), []);
+  assert.deepEqual(await similar(ids.genre), []);
+  await runtime.plugins.uninstall('season-neighbors');
+  assert.deepEqual(await similar(ids.season1), []);
+  assert.deepEqual(await seasons(), []);
+});
 
 test('Movie, Trailer and Live TV Similar run configured providers through PostgreSQL HTTP paths', async t => {
   const fixture = await setup(t);
