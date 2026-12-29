@@ -13,7 +13,7 @@ import { parseInvariantDate } from '../core/invariant-date-parse.js';
 import { failureProperty } from '../core/operation-failure.js';
 import { validateClientCapabilitiesDto } from './client-capabilities-binding.js';
 import { bindSessionsQuery } from './session-management-binding.js';
-import { embyPlaybackReport, embyQueuePosition, playerSession, readPlayerQueue } from './session-queue-protocol.js';
+import { embyPlaybackDuration, embyPlaybackReport, embyQueuePosition, playerSession, readPlayerQueue } from './session-queue-protocol.js';
 import { bindDevicesUserId, requiredDeviceId, deviceIds, validateDeviceOptionsBody } from './device-binding.js';
 import { bindUserDataBody } from './user-data-binding.js';
 import type { SpokenPreference } from '../sessions/spoken-preferences.js';
@@ -1275,7 +1275,9 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       if (method === 'playbackStopped' && typeof playSessionId === 'string' && playSessionId.trim()) await hls?.stop(context.auth.DeviceId, playSessionId);
       if (context.embyClient && method !== 'playbackStopped') {
         const report = embyPlaybackReport(context.body);
-        await sessions[method](await currentSession(context), report, { queuePosition: embyQueuePosition(context.body) });
+        await sessions[method](await currentSession(context), report, {
+          queuePosition: embyQueuePosition(context.body), reportedRunTimeTicks: embyPlaybackDuration(context.body),
+        });
       } else await sessions[method](await currentSession(context), context.body);
       return noContent();
     }, { body: true });

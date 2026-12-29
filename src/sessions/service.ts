@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { md5Guid } from '../core/identity.js';
 import { operationFailure } from '../core/operation-failure.js';
 import { cloneNativeValue } from '../core/json.js';
-import { emptyGuid, guidD, guidN, sameGuid, nativeDate, int64, isVideo } from './user-data.js';
+import { emptyGuid, guidD, guidN, sameGuid, nativeDate, int64, isVideo, itemType } from './user-data.js';
 import { equalsIgnoreCase, wireDate } from '../users/native.js';
 import { bindCapabilities, bindPlaybackReport, defaultCapabilities } from './binding.js';
 import type { SessionCapabilities } from './binding.js';
@@ -38,6 +38,7 @@ interface PlaybackOptions {
   automated?: boolean;
   expectedGeneration?: number;
   queuePosition?: { index: number; length: number };
+  reportedRunTimeTicks?: bigint | null;
 }
 
 function playStateFromReport(info: SessionPlaybackReport): SessionPlayState {
@@ -340,7 +341,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
       // Emby resolves the delta against its local clock. A Jellyfin player
       // needs an absolute target based on its latest authorized report.
       const requested = position + command.SeekPositionTicks;
-      const duration = int64(mediaProperty(session.NowPlayingItem, 'RunTimeTicks') ?? 0n);
+      const duration = session.MeasuredRunTimeTicks ?? int64(mediaProperty(session.NowPlayingItem, 'RunTimeTicks') ?? 0n);
       const maximum = duration > 0n ? duration : 2n ** 63n - 1n;
       const absolute = { ...command, Command: 'Seek',
         SeekPositionTicks: requested < 0n ? 0n : requested > maximum ? maximum : requested };
@@ -479,12 +480,15 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     });
   }
   #dto(session: SessionRecord, { admin = true } = {}): SessionInfo {
-    const { Controllers, FullNowPlayingItem, Tokens, PlaybackGeneration, LastReportedPositionTicks, ...dto } = session;
+    const { Controllers, FullNowPlayingItem, Tokens, PlaybackGeneration, LastReportedPositionTicks, MeasuredRunTimeTicks, ...dto } = session;
     dto.TranscodingInfo = this.playbackJobs?.getTranscodingInfo(session.DeviceId) ?? dto.TranscodingInfo;
     const control = supportsRemoteControl(session);
     const projected = cloneNativeValue({ ...dto, PlayableMediaTypes: session.Capabilities.PlayableMediaTypes,
       SupportedCommands: session.Capabilities.SupportedCommands, IsActive: Controllers.length === 0 || Controllers.some(controller => controller.isActive()),
       SupportsMediaControl: control, SupportsRemoteControl: control });
+    if (MeasuredRunTimeTicks && projected.NowPlayingItem) {
+      Object.assign(projected.NowPlayingItem, { RunTimeTicks: MeasuredRunTimeTicks });
+    }
     if (!admin) {
       if (projected.TranscodingInfo && 'HardwareAccelerationType' in projected.TranscodingInfo) {
         projected.TranscodingInfo.HardwareAccelerationType = 'none';
@@ -707,13 +711,13 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
       if (generation !== undefined && (info.PlaybackGeneration !== generation || session.PlaybackGeneration !== generation)) return;
       const position = int64(info.PositionTicks ?? 0n);
       const next = (position < 0n ? 0n : position) + 10000000n;
-      const runtime = mediaProperty(session.NowPlayingItem, 'RunTimeTicks');
+      const runtime = session.MeasuredRunTimeTicks ?? mediaProperty(session.NowPlayingItem, 'RunTimeTicks');
       if (next > 9223372036854775807n || runtime != null && next >= int64(runtime)) return;
       info.PositionTicks = next;
       return this.#playback(sessionId, info, 'progress', { automated: true, expectedGeneration: info.PlaybackGeneration });
     });
   }
-  playbackStart(sessionId: string, info: unknown, options?: Pick<PlaybackOptions, 'queuePosition'>) {
+  playbackStart(sessionId: string, info: unknown, options?: Pick<PlaybackOptions, 'queuePosition' | 'reportedRunTimeTicks'>) {
     return this.#run(() => this.#playback(sessionId, info, 'start', options));
   }
   playbackProgress(sessionId: string, info: unknown, options?: PlaybackOptions) {
@@ -721,7 +725,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
   }
   playbackStopped(sessionId: string, info: unknown) { return this.#run(() => this.#playback(sessionId, info, 'stop')); }
   async #playback(sessionId: string, report: unknown, phase: PlaybackPhase,
-    { automated = false, expectedGeneration, queuePosition }: PlaybackOptions = {}) {
+    { automated = false, expectedGeneration, queuePosition, reportedRunTimeTicks }: PlaybackOptions = {}) {
     const session = this.#session(sessionId, phase !== 'progress');
     if (!session) return;
     if (automated && (!session.NowPlayingItem || (expectedGeneration !== undefined && session.PlaybackGeneration !== expectedGeneration))) return;
@@ -755,7 +759,11 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     let progressItem = item;
     if (item && isVideo(item) && info.MediaSourceId && !sameGuid(info.MediaSourceId, item.Id)) progressItem = (await this.userData.versions(item)).find((version) => sameGuid(version.Id, info.MediaSourceId)) ?? item;
     info.MediaSourceId ||= guidN(info.ItemId);
-    const cachedItem = info.Item == null && session.NowPlayingItem && sameGuid(mediaProperty(session.NowPlayingItem, 'Id'), info.ItemId)
+    const measuredReport = reportedRunTimeTicks !== undefined && info.Item == null && !automated && phase !== 'stop';
+    const samePlayback = phase === 'progress' && info.MediaSourceId === session.PlayState.MediaSourceId
+      && info.LiveStreamId === session.PlayState.LiveStreamId && info.PlaySessionId === this.#reports.get(sessionId)?.PlaySessionId;
+    const cachedItem = info.Item == null && (!measuredReport || samePlayback)
+      && session.NowPlayingItem && sameGuid(mediaProperty(session.NowPlayingItem, 'Id'), info.ItemId)
       ? session.NowPlayingItem : null;
     if (info.Item == null && cachedItem == null) {
       const loaded = item ? await this.library.getItemDto(item, { user: primaryUser, fields: nowPlayingFields, enableUserData: false },
@@ -774,6 +782,21 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
       }
     } else {
       info.Item ??= cachedItem;
+    }
+    // Keep a decoder measurement on this playback only. The library item,
+    // progress accounting and the source DTO retain the server's own clock.
+    if (!automated) {
+      const previous = cachedItem && samePlayback ? session.MeasuredRunTimeTicks : null;
+      session.MeasuredRunTimeTicks = null;
+      if (measuredReport && info.Item && !info.LiveStreamId && progressItem?.Path
+          && (progressItem.SourceType == null || progressItem.SourceType === 0 || progressItem.SourceType === 'Library')
+          && (isVideo(progressItem) || ['Audio', 'AudioBook'].includes(itemType(progressItem)))
+          && typeof info.MediaSourceId === 'string' && sameGuid(info.MediaSourceId, progressItem.Id)
+          && int64(progressItem.RunTimeTicks ?? 0n) <= 0n && int64(mediaProperty(info.Item, 'RunTimeTicks') ?? 0n) <= 0n) {
+        const position = info.PositionTicks ?? 0n;
+        const duration = reportedRunTimeTicks && reportedRunTimeTicks >= position ? reportedRunTimeTicks : previous;
+        if (duration && position >= 0n && position <= duration) session.MeasuredRunTimeTicks = duration;
+      }
     }
     if (phase === 'stop') { session.NowPlayingItem = null; session.FullNowPlayingItem = null; session.LastReportedPositionTicks = null; session.PlayState = emptyPlayerState(); }
     else {

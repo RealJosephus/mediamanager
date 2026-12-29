@@ -117,6 +117,7 @@ export interface SessionRecord extends SessionSnapshot {
   PlaybackGeneration: number;
   LastReportedPositionTicks: bigint | null | undefined;
   FullNowPlayingItem?: UserDataItem | null;
+  MeasuredRunTimeTicks?: bigint | null;
 }
 
 export interface SessionInfo extends SessionSnapshot {

@@ -16,6 +16,10 @@ function itemId(item: unknown) {
   return item && typeof item === 'object' && 'Id' in item ? item.Id : undefined;
 }
 
+function itemDuration(item: unknown) {
+  return item && typeof item === 'object' && 'RunTimeTicks' in item ? item.RunTimeTicks : undefined;
+}
+
 // Both player protocols can report a replacement queue without naming the
 // edit. A move keeps the occurrence set, an add or removal keeps the relative
 // order of every survivor. Ambiguous changes require a full refresh.
@@ -51,7 +55,7 @@ function playerEvent(previous: SessionInfo | undefined, current: SessionInfo, pr
   if (current.NowPlayingItem && (!previous.NowPlayingItem || itemId(previous.NowPlayingItem) !== itemId(current.NowPlayingItem)
       || previous.PlaylistItemId !== current.PlaylistItemId
       || previous.PlayState.MediaSourceId !== current.PlayState.MediaSourceId)) return full('PlaybackStart');
-  if (!progress) return full('StateChange');
+  if (!progress || itemDuration(previous.NowPlayingItem) !== itemDuration(current.NowPlayingItem)) return full('StateChange');
   const before = previous.PlayState, after = current.PlayState;
   const changed: string[] = [];
   if (before.IsPaused !== after.IsPaused) changed.push(after.IsPaused ? 'Pause' : 'Unpause');

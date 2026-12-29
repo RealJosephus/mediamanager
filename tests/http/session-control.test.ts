@@ -1028,7 +1028,7 @@ test('HTTP InstantMix sends source-first audio books over WebSocket and keeps fa
 });
 
 test('Emby Web session events and fallback polling follow only the selected controllable player', async t => {
-  const { runtime, origin } = await setup();
+  const { runtime, origin, database } = await setup();
   runtime.sessions.automaticProgress = false;
   const sockets: WebSocket[] = [];
   t.after(async () => {
@@ -1038,7 +1038,7 @@ test('Emby Web session events and fallback polling follow only the selected cont
   const viewer = await runtime.users.createUser({ Name: 'RemoteViewer', Password: 'personal-device' });
   const policy = { ...viewer.Policy, EnableRemoteControlOfOtherUsers: false };
   await runtime.users.updatePolicy(viewer.Id, policy);
-  type Session = { Id: string; NowPlayingItem?: { Id: string; Path?: string }; PlaylistIndex?: number; PlaylistLength?: number; PlaylistItemId?: string;
+  type Session = { Id: string; NowPlayingItem?: { Id: string; Path?: string; RunTimeTicks?: number }; PlaylistIndex?: number; PlaylistLength?: number; PlaylistItemId?: string;
     SupportedCommands: string[]; PlayState: { IsPaused: boolean; VolumeLevel: number; PlaybackOrder?: string; Shuffle?: boolean } };
   type Update = { EventName: string; SessionInfo?: Session; PositionTicks?: number };
   async function connect(device: string, admin = false, client = 'Emby Web') {
@@ -1147,10 +1147,24 @@ test('Emby Web session events and fallback polling follow only the selected cont
   assert.equal(started?.NowPlayingItem?.Path, undefined);
   assert.deepEqual([started?.PlayState.Shuffle, started?.PlaylistIndex, started?.PlaylistLength], [false, 1, 2]);
   assert.equal(started?.PlaylistItemId, 'second');
+  const initialDuration = started?.NowPlayingItem?.RunTimeTicks;
+  assert.ok(!initialDuration);
+  const measured = 6600000000;
+  await screen.post('Playing/Progress', { ...indexed, NowPlayingQueue: undefined, runTimeTicks: measured });
+  const refreshed = (await remote.next('StateChange')).SessionInfo;
+  assert.equal(refreshed?.NowPlayingItem?.RunTimeTicks, measured);
+  assert.equal(refreshed?.NowPlayingItem?.Path, undefined);
+  assert.equal(refreshed?.PlaylistItemId, 'second');
+  assert.equal('MeasuredRunTimeTicks' in refreshed!, false);
+  assert.ok(!runtime.sessions.getPlaybackItem(screen.id)?.RunTimeTicks);
+  await screen.post('Playing/Progress', { ...indexed, RunTimeTicks: 1 });
+  await remote.next('TimeUpdate');
+  assert.equal((await remote.poll(screen.id))[0].NowPlayingItem?.RunTimeTicks, measured);
   assert.deepEqual(await remote.queue('id=' + screen.id + '&Limit=1&StartIndex=1'), playing.NowPlayingQueue);
   assert.equal((await native.sessions(grants)).find(row => row.Id === screen.id)?.PlaylistItemId, 'second');
   await screen.post('Playing/Progress', { ...indexed, NowPlayingQueue: undefined });
   await remote.next('TimeUpdate');
+  assert.equal((await remote.poll(screen.id))[0].NowPlayingItem?.RunTimeTicks, measured);
   assert.equal((await remote.poll(screen.id))[0].PlaylistIndex, 1);
   assert.deepEqual(await remote.queue(targetQueue), playing.NowPlayingQueue);
   assert.deepEqual((await remote.poll(screen.id)).map(row => row.Id), [screen.id]);
@@ -1222,6 +1236,25 @@ test('Emby Web session events and fallback polling follow only the selected cont
   await screen.post('Playing/Stopped', playing);
   assert.ok(!(await remote.next('PlaybackStop')).SessionInfo?.NowPlayingItem);
   assert.deepEqual(await remote.queue(targetQueue), playing.NowPlayingQueue);
+  await screen.post('Playing', { ...playing, RunTimeTicks: '9223372036854775808' });
+  assert.equal((await remote.next('PlaybackStart')).SessionInfo?.NowPlayingItem?.RunTimeTicks, initialDuration);
+  await screen.post('Playing', { ...playing, RunTimeTicks: measured });
+  assert.equal((await remote.next('StateChange')).SessionInfo?.NowPlayingItem?.RunTimeTicks, measured);
+  const unrelated = '33333333333333333333333333333333';
+  await screen.post('Playing/Progress', { ...playing, MediaSourceId: unrelated, RunTimeTicks: measured });
+  assert.equal((await remote.next('PlaybackStart')).SessionInfo?.NowPlayingItem?.RunTimeTicks, initialDuration);
+  await screen.post('Playing/Stopped', playing);
+  await remote.next('PlaybackStop');
+  await native.post('Playing', { ...playing, RunTimeTicks: measured });
+  assert.equal((await remote.poll(native.id))[0].NowPlayingItem?.RunTimeTicks, initialDuration);
+  await native.post('Playing/Stopped', playing);
+  await database.insert('BaseItems', { ...movie(), Id: '33333333-3333-3333-3333-333333333333',
+    Path: 'Z:\\Isolated\\scanned.mkv', RunTimeTicks: 7200000000n });
+  const scanned = { ...playing, ItemId: unrelated, MediaSourceId: unrelated, RunTimeTicks: measured };
+  await screen.post('Playing', scanned);
+  assert.equal((await remote.next('PlaybackStart')).SessionInfo?.NowPlayingItem?.RunTimeTicks, 7200000000);
+  await screen.post('Playing/Stopped', scanned);
+  await remote.next('PlaybackStop');
   await screen.capabilities(false);
   await remote.next('RemoteControlDisconnected');
   assert.deepEqual(await remote.poll(screen.id), []);

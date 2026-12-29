@@ -12,6 +12,14 @@ export function embyPlaybackReport(body: object) {
   return { ...body, PlaybackOrder: shuffle ? 'Shuffle' : 'Default' };
 }
 
+export function embyPlaybackDuration(body: object): bigint | null {
+  const raw = member(body, 'RunTimeTicks');
+  if (typeof raw !== 'bigint' && !(typeof raw === 'number' && Number.isSafeInteger(raw))
+      && !(typeof raw === 'string' && /^\d{1,19}$/.test(raw))) return null;
+  const ticks = BigInt(raw);
+  return ticks > 0n && ticks <= 9223372036854775807n ? ticks : null;
+}
+
 // Hosted Web sends the occurrence index on every progress report, but only
 // transmits the list at start and when it changes. Resolve against the list
 // inside the session write queue, never against an earlier HTTP snapshot.
