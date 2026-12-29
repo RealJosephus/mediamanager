@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { identityPathStyle } from '../storage/uri.js';
+import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
 import { randomUUID } from 'node:crypto';
 import { quoteIdentifier as q, tableDefinition } from '../database/model.js';
 import { decodeValue } from '../database/values.js';
@@ -329,8 +330,33 @@ export class LibraryMonitorHost implements DirectoryMonitorHost<MonitorEntity> {
   }
 
   changedExternally(item: MonitorEntity) {
+    this.#queueRefresh(item.Id, optionsForChange());
+  }
+
+  async recordingStarted(filename: string) {
+    const directory = nativeDirectoryName(filename);
+    if (!directory) return;
+    const affected = await this.resolveAffectedItem(directory);
+    if (!affected) return;
+    try {
+      const parentPath = nativeDirectoryName(directory);
+      const item = affected.item;
+      let id = item.Id;
+      // RecordingsManager refreshes one level higher for a newly created
+      // subdirectory under a plain folder, stopping at the aggregate root.
+      if (parentPath && itemType(item) === 'Folder' && ordinalIgnoreCaseEquals(item.Path, parentPath) && nonemptyId(item.ParentId)) {
+        await this.itemCreation.withItem(item.ParentId, parent => {
+          if (parent && itemType(parent) !== 'AggregateFolder') id = parent.Id;
+        });
+      }
+      this.#queueRefresh(id, { ...optionsForChange(), IsAutomated: false,
+        RefreshPaths: parentPath ? [filename, directory, parentPath] : [filename, directory] });
+    } finally { await affected.dispose(); }
+  }
+
+  #queueRefresh(id: string, options: RefreshOptions) {
     // Queue admission is synchronous; FileRefresher must not wait for the work.
-    const task = this.metadata.queue(item.Id, optionsForChange(), 0);
+    const task = this.metadata.queue(id, options, 0);
     void Promise.resolve(task).catch(error => {
       try { void Promise.resolve(this.logger.error?.(error, 'Error refreshing item')).catch(() => {}); } catch { /* Logging is an observer. */ }
     });

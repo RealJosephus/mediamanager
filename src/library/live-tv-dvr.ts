@@ -108,6 +108,7 @@ interface DvrOptions {
   searchSeries?(searchInfo: { Name?: Text; ProviderIds: Readonly<Record<string, string | null>> }, signal: AbortSignal): Work<readonly object[]>;
   saveAssets?(options: Omit<RecordingAssetOptions, 'library' | 'downloadImage' | 'recordingNfo' | 'onError'>): Work<unknown>;
   runBackground(operation: () => Promise<void>): Work<unknown>;
+  queueRecordingRefresh?(filename: string): Work<unknown>;
   queueLibraryScan?(): Work<unknown>;
   onError?(error: unknown): unknown;
 }
@@ -197,6 +198,7 @@ export class LiveTvDvr {
   declare readonly searchSeries: DvrOptions['searchSeries'];
   declare readonly saveAssets: DvrOptions['saveAssets'];
   declare readonly runBackground: DvrOptions['runBackground'];
+  declare readonly queueRecordingRefresh: DvrOptions['queueRecordingRefresh'];
   declare readonly queueLibraryScan: DvrOptions['queueLibraryScan'];
   declare readonly onError: DvrOptions['onError'];
 
@@ -756,7 +758,18 @@ export class LiveTvDvr {
           job.position += BigInt(bytesWritten);
         }
       }
+      const firstWrite = !written && bytes.length > 0;
       written += bytes.length;
+      const publication = job.publication;
+      // Direct captures have a live library path. A remote spool does not
+      // own its destination until publication succeeds. Never scan the spool.
+      if (firstWrite && publication?.fileIdentity && this.queueRecordingRefresh) {
+        job.assets = Promise.resolve(job.assets).then(async () => {
+          if (signal.aborted || !job.writing) return;
+          await this.#verifyCurrentCapture(publication);
+          if (!signal.aborted && job.writing) await this.queueRecordingRefresh?.(publication.path);
+        }).catch(error => this.#report(error));
+      }
     };
     try {
       deadline();

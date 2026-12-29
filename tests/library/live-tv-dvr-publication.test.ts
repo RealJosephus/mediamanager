@@ -110,6 +110,35 @@ async function recordingFixture(t: import('node:test').TestContext, { stream, en
     get tuned() { return tuned; } };
 }
 
+test('DVR admits one live directory refresh after metadata and the first local bytes', { timeout: 20000 }, async t => {
+  const active = Promise.withResolvers<string>(), finish = Promise.withResolvers<void>();
+  const fixture = await recordingFixture(t, { local: true, endIn: 60000, beforeClose: finish.resolve,
+    stream: async function* () {
+      yield footage;
+      await finish.promise;
+      yield footage;
+    } });
+  const run = fixture.newDvr(100);
+  const paths: string[] = [];
+  (run.dvr as WritableTestDouble<typeof run.dvr>).queueRecordingRefresh = filename => {
+    paths.push(filename);
+    active.resolve(filename);
+  };
+  await run.dvr.start();
+  const filename = await active.promise;
+  assert.deepEqual(fixture.assets, [filename]);
+  assert.equal(fixture.timer.Status, 'InProgress');
+  assert.equal(run.dvr.activeRecordingInfo({ Path: filename })?.timer.Id, fixture.timer.Id);
+  assert.deepEqual(await fixture.fileSystem.readFile(filename), footage);
+  assert.deepEqual(fixture.scans, []);
+  finish.resolve();
+  await run.completed;
+  assert.deepEqual(fixture.failures, []);
+  assert.deepEqual(paths, [filename]);
+  assert.deepEqual(fixture.scans, [filename]);
+  assert.deepEqual(await fixture.fileSystem.readFile(filename), Buffer.concat([footage, footage]));
+});
+
 test('DVR recreates a remote recording directory removed during capture', { timeout: 20000 }, async t => {
   const fixture = await recordingFixture(t, { endIn: 1500, subdirectory: 'recordings', stream: async function* (signal) {
     yield footage;
@@ -117,8 +146,11 @@ test('DVR recreates a remote recording directory removed during capture', { time
     if (!signal.aborted) await once(signal, 'abort');
   } });
   const run = fixture.newDvr(100);
+  const paths: string[] = [];
+  (run.dvr as WritableTestDouble<typeof run.dvr>).queueRecordingRefresh = filename => paths.push(filename);
   await run.dvr.start();
   await run.attempted;
+  assert.deepEqual(paths, []);
   assert.deepEqual(fixture.failures, []);
   assert.equal(fixture.timer.Status, 'Completed');
   assert.equal(path.dirname(fixture.timer.RecordingPath!), path.join(fixture.recordingRoot, fixture.timer.Name!));

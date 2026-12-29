@@ -100,6 +100,29 @@ test('monitor events project storage paths back to their watched identity root a
   await watch.close(); assert.equal(closed, 1);
 });
 
+test('recording refresh targets the nearest owner without widening a new directory to the aggregate root', async () => {
+  const root = '/library/Recordings', directory = root + '/News', filename = directory + '/Morning.ts';
+  for (const kind of ['existing', 'new', 'root', 'unknown']) {
+    const { host, items, calls } = controlledHost();
+    const parent = entity(1, kind === 'root' ? 'AggregateFolder' : 'Folder', { Path: '/library' });
+    const found = entity(2, 'Folder', { Path: kind === 'existing' ? directory : root, ParentId: parent.Id });
+    items.set(idKey(parent.Id), parent);
+    let disposed = 0;
+    host.resolveAffectedItem = async identity => {
+      assert.equal(identity, directory);
+      return kind === 'unknown' ? null : { item: found, dispose() { disposed++; } };
+    };
+    await host.recordingStarted(filename);
+    if (kind === 'unknown') { assert.deepEqual(calls, []); assert.equal(disposed, 0); continue; }
+    assert.equal(disposed, 1);
+    assert.equal(calls.length, 1);
+    const [action, owner, options, priority] = calls[0];
+    assert.deepEqual([action, owner, priority], ['queue', kind === 'new' ? parent.Id : found.Id, 0]);
+    assert.deepEqual(fixtureValue(options, 'RefreshPaths'), [filename, directory, root]);
+    assert.equal(fixtureValue(options, 'IsAutomated'), false);
+  }
+});
+
 test('ChangedExternally admits default automated High work without waiting, and skips plugin folders for monitoring', async t => {
   const deferred = Promise.withResolvers(), logged: unknown[] = [], failure = new Error('Queued failure');
   let admitted;

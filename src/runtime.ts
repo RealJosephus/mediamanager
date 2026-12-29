@@ -876,6 +876,7 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
         saveAssets: options => saveRecordingAssets({ ...options, library, onError,
           recordingNfo: plugins.entries('recordingNfo'),
           downloadImage: (url, signal) => metadataImages.download(url, signal) }),
+        queueRecordingRefresh: filename => libraryMonitorHost?.recordingStarted(filename),
         queueLibraryScan: () => { void tasks.queueScheduled(refreshLibraryTaskId).catch(onError); } });
       liveTvTimers.dvr = dvr;
       library.options.isActiveRecording = item => dvr.isActiveRecording(item);
