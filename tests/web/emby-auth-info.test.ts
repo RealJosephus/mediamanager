@@ -1,4 +1,5 @@
 import { fixtureValue } from '../helpers/required-fixture.ts';
+import { postgresTestRow } from '../database/postgres-fixture.ts';
 import { declareFileTestResource } from '../helpers/file-test-resource.ts';
 import { waitForTaskCompletion } from '../helpers/wait-for-reviewed-scan.ts';
 import { refreshGuideTaskId } from '../../src/tasks/refresh-guide-task.js';
@@ -385,6 +386,65 @@ async function editAudioPlaylist(page: Page, fixture: WebFixture, waitForView: (
   steps.push('playlist-delete-confirmed-and-song-retained');
 }
 
+async function checkMissingEpisodes(page: Page, fixture: WebFixture, lead: { Id: string; SeasonId: string; SeriesId: string }) {
+  const series = nativeGuid(lead.SeriesId), season = nativeGuid(lead.SeasonId), specials = nativeGuid(randomUUID());
+  // Use the scanner's actual season, presentation key and library ancestry.
+  // Only the remote metadata records lack physical files.
+  await fixture.application.store.run(async db => {
+    const [existing] = await db.rows('BaseItems', { where: { Id: nativeGuid(lead.Id) } });
+    assert.ok(existing);
+    const ancestors = (await db.rows('AncestorIds', { where: { ItemId: season } })).map(row => row.ParentItemId);
+    assert.ok(ancestors.includes(series));
+    const add = async (id: string, name: string, number: number, episode?: number, premiere?: string) => {
+      const parent = episode == null ? series : number ? season : specials;
+      await db.insert('BaseItems', postgresTestRow('BaseItems', {
+        Id: id, Type: 'MediaBrowser.Controller.Entities.TV.' + (episode == null ? 'Season' : 'Episode'),
+        Name: name, SortName: name, CleanName: name, PresentationUniqueKey: id, ParentId: parent,
+        TopParentId: existing.TopParentId, SeriesId: series, SeriesName: existing.SeriesName,
+        SeriesPresentationUniqueKey: existing.SeriesPresentationUniqueKey, IsVirtualItem: true, Data: '{}',
+        IsFolder: episode == null, MediaType: episode == null ? 'Unknown' : 'Video',
+        IndexNumber: episode ?? number, ParentIndexNumber: episode == null ? null : number,
+        SeasonId: episode == null ? null : parent, Overview: 'Synopsis for ' + name,
+        PremiereDate: premiere && premiere + ' 00:00:00',
+      }));
+      for (const ancestor of episode == null ? ancestors : [parent, ...ancestors])
+        await db.insert('AncestorIds', postgresTestRow('AncestorIds', { ItemId: id, ParentItemId: ancestor }));
+    };
+    await add(specials, 'Specials', 0);
+    await add(nativeGuid(randomUUID()), 'Lost charts', 0, 1, '2024-12-11');
+    await add(nativeGuid(randomUUID()), 'Tidal flats', 1, 4, '2025-01-04');
+    await add(nativeGuid(randomUUID()), 'Autumn passage', 1, 5, '2099-01-05');
+  });
+  const report = async (special: boolean, upcoming: boolean, control: Locator) => {
+    const [response] = await Promise.all([
+      page.waitForResponse(value => {
+        const url = new URL(value.url());
+        return url.origin === fixture.origin && url.pathname.toLowerCase() === '/emby/shows/missing'
+          && value.request().method() === 'GET';
+      }),
+      control.click(),
+    ]);
+    assert.equal(response.status(), 200);
+    const params = new URL(response.url()).searchParams;
+    assert.equal(params.get('ParentId'), lead.SeriesId);
+    assert.equal(params.get('IncludeSpecials'), String(special));
+    assert.equal(params.get('IncludeUnaired'), String(upcoming));
+    const { Items, TotalRecordCount } = await response.json();
+    const expected = [...(special ? ['Lost charts'] : []), 'Tidal flats', ...(upcoming ? ['Autumn passage'] : [])];
+    assert.equal(TotalRecordCount, expected.length);
+    assert.deepEqual(Items.map((row: { Name: string; Overview: string }) => [row.Name, row.Overview]),
+      expected.map(name => [name, 'Synopsis for ' + name]));
+    const list = page.locator('.formDialogContent:has(.chkSpecials) .allItemsContainer:visible');
+    for (const name of expected) await list.getByText(name, { exact: false }).first().waitFor();
+  };
+  await page.locator('.btnMoreCommands:visible').first().click();
+  await report(false, false, page.getByText('View Missing Episodes', { exact: true }).filter({ visible: true }).first());
+  await report(true, false, page.locator('label:has(.chkSpecials):visible'));
+  await report(true, true, page.locator('label:has(.chkUnaired):visible'));
+  await page.locator('button[is="emby-dialogclosebutton"][closetype="done"]:visible').click();
+  await page.locator('.chkSpecials').waitFor({ state: 'detached' });
+}
+
 async function playSeries(page: Page, fixture: WebFixture, waitForView: () => Promise<void>, steps: string[]) {
   const series = fixture.media?.item;
   assert.ok(series);
@@ -440,6 +500,9 @@ async function playSeries(page: Page, fixture: WebFixture, waitForView: () => Pr
   await first.waitFor();
   await waitForView();
   steps.push('series-season-episodes');
+  await checkMissingEpisodes(page, fixture, lead);
+  await waitForView();
+  steps.push('series-missing-specials-and-upcoming');
   const [info] = await Promise.all([read('/Items/' + lead.Id + '/PlaybackInfo', 'POST'), first.click()]);
   assert.equal(info.status(), 200);
   await waitForView();
@@ -890,7 +953,7 @@ test('unmodified hosted Emby Web opens a spoken album and resumes the next scann
   timeout: 240000,
 }, () => runEmbyWeb('spoken'));
 
-test('unmodified hosted Emby Web opens a season, marks one episode watched and decodes the next episode', {
+test('unmodified hosted Emby Web filters missing episodes, marks one watched and decodes the next available episode', {
   timeout: 240000,
 }, () => runEmbyWeb('series'));
 
