@@ -1,6 +1,6 @@
 import { ReadableStream } from 'node:stream/web';
 import { buildSignedProxyUrl, confirmsEndOfMedia, discardResponse, fetchForRequest, hasMediaTransform,
-  matchesMediaValidator, mediaRangeLength, mediaResponseBody, parseKeepTracksParam, stripMatroskaBody,
+  matchesMediaValidator, mediaModificationDate, mediaRangeLength, mediaResponseBody, parseKeepTracksParam, stripMatroskaBody,
   type MatroskaStripOptions } from '@mediamanager/proxy';
 import { BinaryResult, binaryStreamResult, isEntityTag } from '../http/binary-result.js';
 import { BindingError, httpError, type QueryValues } from '../http/binding.js';
@@ -153,10 +153,10 @@ async function openRawMedia(storage: DeliveryStorage, path: string, options: Sto
     if (statusCode === 416 && !hasMediaTransform(metadata) && matchesMediaValidator(validator, metadata)
       && confirmsEndOfMedia(options.rangeHeader, metadata)) {
       // Keep the verified file identity and length, never the storage error page.
-      const tag = metadata.get('etag'), modified = metadata.get('last-modified');
+      const tag = metadata.get('etag'), modified = metadata.get('last-modified'), date = mediaModificationDate(metadata.get('date'));
       return { statusCode, entityTag: isEntityTag(tag) ? tag : undefined,
         headers: { ...modeHeaders('server'), 'content-range': metadata.get('content-range')!,
-          ...(modified && { 'last-modified': modified }), 'accept-ranges': 'bytes', 'content-length': '0' },
+          ...(modified && { 'last-modified': modified }), ...(date && { date }), 'accept-ranges': 'bytes', 'content-length': '0' },
         stream: [], close: () => handle.close() };
     }
     if (statusCode !== 200 && statusCode !== 206) {
@@ -175,8 +175,9 @@ async function openRawMedia(storage: DeliveryStorage, path: string, options: Sto
     if (length !== undefined && handle.contentLength != null && length !== BigInt(handle.contentLength)) {
       throw httpError(502, 'The storage source returned conflicting media lengths.');
     }
-    const headers = Object.fromEntries([...metadata].filter(([key]) =>
-      ['content-type', 'content-range', 'accept-ranges', 'last-modified'].includes(key)));
+    const headers = Object.fromEntries([...metadata].filter(([key, value]) =>
+      ['content-type', 'content-range', 'accept-ranges', 'last-modified'].includes(key) ||
+      key === 'date' && mediaModificationDate(value)));
     const etag = metadata.get('etag');
     const contentLength = length ?? handle.contentLength;
     return { statusCode, contentLength, entityTag: isEntityTag(etag) ? etag : undefined,
@@ -253,7 +254,8 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
         || !rawBytes || !/^\d+$/u.test(rawBytes) || Number(rawBytes) !== window.end - window.start + 1)) {
         throw httpError(502, 'The stream proxy did not return the selected Cluster window and tracks.');
       }
-      const forwarded = { ...Object.fromEntries([...upstream.headers].filter(([key]) =>
+      const forwarded = { ...Object.fromEntries([...upstream.headers].filter(([key, value]) =>
+        !window && key === 'date' && mediaModificationDate(value) ||
         ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified',
           ...deliveryResponseHeaders.map(name => name.toLowerCase())].includes(key) && key !== 'x-stream-strip-mode')),
       ...(contentLength !== undefined && { 'content-length': String(contentLength) }),

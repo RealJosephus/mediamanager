@@ -549,6 +549,7 @@ export class AListAdapter implements Omit<StorageAdapter, 'mkdir' | 'delete' | '
         }
       }
       return { stream: stream(), rangeHonored, range, totalSize, contentLength, modified: response.headers.get('last-modified'),
+        sourceDate: response.headers.get('date'),
         version, contentType: response.headers.get('content-type'), acceptRanges: response.headers.get('accept-ranges'), close };
     } catch (error) {
       const primary = scope.error(error);

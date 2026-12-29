@@ -126,6 +126,8 @@ export interface StorageReadHandle<Bytes extends StorageBytes = StorageBytes> ex
   range?: ClosedByteRange | null;
   rangeHonored?: boolean;
   modified?: string | null;
+  /** HTTP Date from the same response as modified, before any relay. */
+  sourceDate?: string | null;
   status?: number;
 }
 

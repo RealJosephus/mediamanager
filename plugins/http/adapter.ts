@@ -342,6 +342,9 @@ export class HttpAdapter implements StorageAdapter {
       const modified = upstream.headers['last-modified'];
       if (!wireDecoder && modified && Number.isFinite(Date.parse(modified)) && new Date(modified).toUTCString() === modified)
         responseHeaders['last-modified'] = modified;
+      const date = upstream.headers.date;
+      if (!wireDecoder && date && Number.isFinite(Date.parse(date)) && new Date(date).toUTCString() === date)
+        responseHeaders.date = date;
       if (range !== undefined) responseHeaders['content-range'] = range;
       if (contentLength !== null) responseHeaders['content-length'] = String(contentLength);
       const stream = async function* () {

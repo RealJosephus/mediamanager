@@ -54,6 +54,8 @@ Format 3 stores scheduled task history on the host filesystem used by the schedu
 
 `openRead(path, options)` returns a `stream` of bytes and an idempotent asynchronous `close()`. Report the actual `contentLength`, `totalSize`, range and `version` when known. The caller closes the handle after reading or on early exit. A nonempty version marked `versionReliability: 'strong'` on `stat()` identifies the exact bytes. A mount can declare that guarantee with `reliableVersion`. For a strong version, `openRead` with `ifMatch: version` must return those bytes or fail.
 
+An HTTP-backed adapter can return `sourceDate` and `modified` from the final GET response. Use that response's HTTP `Date` and `Last-Modified` values together so a downstream reader can evaluate date-based resume against the origin clock. For `openResponse`, supply these fields as HTTP headers.
+
 With `randomRead: true`, an adapter can implement `openReadSnapshot(path, { signal })`. The handle has `kind: 'file'`, a `bigint` `size`, a `version`, `readAt(position, buffer)` and `close()`. Each read fills the buffer from the same open object at the given `bigint` offset or rejects a change. Optional `verify()` checks the handle before serving another range. Local holds one file descriptor.
 
 Optional `openResponse(path, { signal, rangeHeader, ifRange, requestHeaders, identityEncoding })` returns `{ statusCode, headers, contentLength, stream, close }`, including upstream errors and their bodies. `openRead` rejects a failed read. VFS derives a 200 or 206 response for byte-only adapters. The HTTP adapter reports headers for the delivered body, drops the compressed length after decoding, and releases requests, responses, decoders and sockets on close or abort.

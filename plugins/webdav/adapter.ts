@@ -803,6 +803,7 @@ export class WebDavAdapter implements StorageAdapter {
       }
       return {
         stream: stream(), rangeHonored, range, totalSize, contentLength, version, modified: response.headers.get('last-modified'),
+        sourceDate: response.headers.get('date'),
         contentType: response.headers.get('content-type'), acceptRanges: response.headers.get('accept-ranges'), close,
       };
     } catch (error) {

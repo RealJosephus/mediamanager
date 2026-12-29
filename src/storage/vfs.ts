@@ -1,4 +1,5 @@
 import { StorageError, checkAbort, requireCapability } from './errors.js';
+import { mediaModificationDate } from '@mediamanager/proxy';
 import { baseName, isWithin, joinPath, normalizePath, validateName } from './paths.js';
 import { singleRange } from './range.js';
 import { mountCapabilityNames } from './contracts.js';
@@ -332,8 +333,9 @@ export class VirtualFileSystem {
       'accept-ranges': handle.acceptRanges || (handle.rangeHonored || resolved.capabilities.randomRead === true ? 'bytes' : 'none')
     };
     if (handle.contentType) headers['content-type'] = handle.contentType;
-    if (handle.modified && Number.isFinite(Date.parse(handle.modified)) && new Date(handle.modified).toUTCString() === handle.modified)
-      headers['last-modified'] = handle.modified;
+    const modified = mediaModificationDate(handle.modified), date = mediaModificationDate(handle.sourceDate);
+    if (modified) headers['last-modified'] = modified;
+    if (date) headers.date = date;
     if (handle.contentLength != null) headers['content-length'] = String(handle.contentLength);
     if (handle.rangeHonored) {
       const range = handle.range;

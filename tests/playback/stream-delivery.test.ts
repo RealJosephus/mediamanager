@@ -489,6 +489,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   const bytes = Buffer.concat([Buffer.from([0x1f, 0x43, 0xb6, 0x75, 0x80 | payload.length]), payload]);
   const stripped = Buffer.from(stripMatroskaClusterBuffer(bytes, [1]).output);
   const modified = 'Sun, 06 Nov 1994 08:49:37 GMT';
+  const sent = 'Sun, 06 Nov 1994 08:49:38 GMT';
   assert.ok(stripped.length < bytes.length);
   let version = 0;
   const originServer = createServer(async (req, res) => {
@@ -510,6 +511,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
     res.setHeader('Content-Type', 'video/x-matroska');
     if (!url.pathname.includes('dated')) res.setHeader('ETag', '"fixture"');
     res.setHeader('Last-Modified', modified);
+    res.setHeader('Date', sent);
     if (range) res.setHeader('Content-Range', `bytes ${start}-${end}/${bytes.length}`);
     res.setHeader('Content-Length', end - start + 1);
     res.writeHead(range ? 206 : 200).end(req.method === 'HEAD' ? undefined : bytes.subarray(start, end + 1));
@@ -691,7 +693,14 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
     assert.equal(raw.status, 206);
     assert.equal(raw.headers.get('etag'), null);
     assert.equal(raw.headers.get('last-modified'), modified);
+    assert.equal(raw.headers.get('date'), sent);
     await raw.arrayBuffer();
+    const relayed = await fetch(url + 'delivery=auto', { method, headers: { Range: 'bytes=0-4' } });
+    assert.equal(relayed.status, 206);
+    assert.equal(relayed.headers.get('x-stream-strip-mode'), 'proxy-via-server');
+    assert.equal(relayed.headers.get('date'), sent);
+    assert.equal(relayed.headers.get('last-modified'), modified);
+    await relayed.arrayBuffer();
     for (const stale of [false, true]) {
       staleDate = stale;
       const result = await fetch(url + window, { method, headers: { 'If-Range': modified } });
