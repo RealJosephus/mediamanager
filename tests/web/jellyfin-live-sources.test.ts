@@ -1,14 +1,119 @@
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import path from 'node:path';
 import test from 'node:test';
 import { refreshGuideTaskId } from '../../src/tasks/refresh-guide-task.js';
 import { declareFileTestResource } from '../helpers/file-test-resource.ts';
+import { listeningPort } from '../helpers/listening-port.ts';
+import { runMediaTool } from '../helpers/media-tool.ts';
 import { administrator, selectDashboardFile } from './fixtures/dashboard/administrator.mts';
-import { prepareOriginal, serveOriginal, until } from './fixtures/live-tv/scenario.mts';
+import { configureLiveTv, prepareOriginal, serveOriginal, until } from './fixtures/live-tv/scenario.mts';
 
 export const requiredValidationServices = ['postgres', 'currentNativeSqlite', 'jellyfinWeb', 'browser'];
 const discovery = declareFileTestResource('hdhomerun-discovery-65001');
+
+test('Jellyfin Web stops a growing recording in an existing library and keeps the captured video',
+  { timeout: 240000 }, t => discovery.run(async () => {
+    let phase = 'prepare a recording in a library with filesystem watching disabled';
+    const deletes: string[] = [];
+    t.after(() => t.diagnostic(JSON.stringify({ phase, deletes })));
+    const { fixture, client, page, userRequest, check } = await administrator(t, async server => {
+      const current = await server.administratorRequest('/Users/' + server.userId);
+      assert.equal(current.status, 200);
+      const { Policy } = await current.json();
+      const grant = await server.administratorRequest('/Users/' + server.userId + '/Policy', {
+        method: 'POST', body: { ...Policy, EnableContentDownloading: true, EnableLiveTvAccess: true, EnableLiveTvManagement: true },
+      });
+      assert.equal(grant.status, 204);
+    }, true);
+    const movie = fixture.media?.item;
+    assert.ok(movie?.Path);
+    const directory = path.dirname(path.dirname(movie.Path));
+    const bytes = await runMediaTool('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error', '-i', movie.Path,
+      '-t', '18', '-map', '0:v:0', '-map', '0:a:0', '-c', 'copy', '-f', 'mpegts', 'pipe:1'], [], t.signal);
+    assert.ok(bytes.length > 20000 && bytes.length % 188 === 0 && bytes[0] === 0x47);
+    const name = 'Recording channel';
+    let connections = 0;
+    const source = createServer((request, response) => {
+      if (request.url === '/channels.m3u') {
+        response.setHeader('Content-Type', 'audio/x-mpegurl');
+        response.end('#EXTM3U\n#EXTINF:-1 tvg-id="web-original" tvg-chno="1",' + name + '\n' + origin + '/stream.ts\n');
+        return;
+      }
+      if (request.url !== '/stream.ts') { response.writeHead(404).end(); return; }
+      response.setHeader('Content-Type', 'video/mp2t');
+      if (request.method === 'HEAD') { response.end(); return; }
+      connections++;
+      response.once('close', () => { connections--; });
+      response.write(bytes);
+    });
+    await new Promise<void>((resolve, reject) => source.once('error', reject).listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise<void>((resolve, reject) => {
+      source.close(error => error ? reject(error) : resolve());
+      source.closeAllConnections();
+    }));
+    const origin = 'http://127.0.0.1:' + listeningPort(source);
+    const read = async (endpoint: string) => {
+      const result = await userRequest(endpoint);
+      assert.equal(result.status, 200, endpoint);
+      return result.json();
+    };
+    const config = '/System/Configuration/livetv';
+    assert.equal((await fixture.administratorRequest(config, { method: 'POST', body: {
+      ...await read(config), RecordingPath: directory, MediaLocationsCreated: [], EnableRecordingSubfolders: false,
+    } })).status, 204);
+    const channel = await configureLiveTv(fixture, { origin, name }, {});
+    phase = 'record the current guide program without running a manual library scan';
+    const timer = await read('/LiveTv/Timers/Defaults?ProgramId=' + channel.listing.Id);
+    assert.equal(timer.ProgramId, channel.listing.Id);
+    assert.equal((await fixture.administratorRequest('/LiveTv/Timers', { method: 'POST', body: timer })).status, 204);
+    const activeList = '/LiveTv/Recordings?IsInProgress=true&Fields=CanDownload&EnableImages=false';
+    const entry = await until(async () => (await read(activeList)).Items[0],
+      item => !!item?.TimerId, 'the active file in the existing movie library');
+    assert.equal(entry.Type, 'Recording');
+    assert.equal(entry.Status, 'InProgress');
+    assert.equal(entry.ChannelName, name);
+    assert.equal(entry.CanDownload, false);
+    assert.equal(entry.RunTimeTicks, undefined);
+    const timerPath = '/LiveTv/Timers/' + entry.TimerId;
+    const linked = await read(timerPath);
+    assert.equal(linked.ChannelId, channel.Id);
+    assert.equal(linked.ProgramId, channel.listing.Id);
+    assert.equal(linked.Status, 'InProgress');
+    assert.notEqual(entry.Id, linked.Id);
+    assert.ok(entry.ServerId && connections > 0);
+
+    phase = 'stop only the linked timer in the unmodified Web detail';
+    page.on('request', request => {
+      const url = new URL(request.url());
+      if (url.origin === fixture.origin && request.method() === 'DELETE') deletes.push(url.pathname);
+    });
+    await page.goto(client.origin + '/index.html#/details?id=' + entry.Id + '&serverId=' + entry.ServerId);
+    const detail = page.locator('#itemDetailPage:visible');
+    const stop = detail.locator('.btnCancelTimer:visible');
+    await stop.waitFor();
+    assert.equal(await detail.locator('.btnDownload:visible').count(), 0);
+    const [cancel] = await Promise.all([page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === fixture.origin && url.pathname === timerPath && response.request().method() === 'DELETE';
+    }), stop.click()]);
+    assert.equal(cancel.status(), 204);
+    await until(() => connections, count => count === 0, 'the released M3U input');
+    await stop.waitFor({ state: 'hidden' });
+    assert.deepEqual(deletes, [timerPath]);
+    phase = 'verify the recording survived cancellation and is now a downloadable movie';
+    assert.equal((await read(activeList)).TotalRecordCount, 0);
+    const finished = await read('/LiveTv/Recordings/' + entry.Id);
+    assert.equal(finished.Type, 'Movie');
+    assert.equal(finished.TimerId, undefined);
+    assert.equal(finished.CanDownload, true);
+    const copy = await userRequest('/Items/' + entry.Id + '/Download');
+    assert.equal(copy.status, 200);
+    assert.deepEqual(Buffer.from(await copy.arrayBuffer()), bytes);
+    check({ recording: entry.Id, channel: channel.Id, timer: linked.Id, capturedBytes: bytes.length, deletes });
+    phase = 'complete';
+  }));
 
 test('Jellyfin Web publishes a scoped XMLTV guide, finds live results and edits a remote reservation',
   { timeout: 240000 }, t => discovery.run(async () => {
