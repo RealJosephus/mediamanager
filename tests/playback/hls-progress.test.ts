@@ -1,6 +1,8 @@
 import type { HlsProgress, HlsProgressEvent } from '../../src/playback/hls.js';
 
 import { failureProperty } from '../../src/core/operation-failure.js';
+import { stringifyNativeJson } from '../../src/core/json.js';
+import { transcodingInfo } from '../../src/playback/transcode-jobs.js';
 import { listeningPort } from '../helpers/listening-port.ts';
 import test from 'node:test';
 import { createTestMediaEncoder } from '../helpers/media-encoder.ts';
@@ -40,6 +42,27 @@ test('HLS ffmpeg status parsing matches the frozen JobLogger oracle', () => {
     { TranscodingPositionTicks: 35000000, Framerate: Math.fround(12.34), CompletionPercentage: 35, BytesTranscoded: 125952, Bitrate: 687821 },
     { TranscodingPositionTicks: 40000000, Framerate: Math.fround(13.5), CompletionPercentage: 40, BytesTranscoded: null, Bitrate: null }
   ]);
+});
+
+test('live HLS reports elapsed ticks without manufacturing a completion percentage in Sessions', () => {
+  const reports: HlsProgress[] = [];
+  const parser = createHlsProgressParser(0n, 0n, value => reports.push(value));
+  parser.write('frame=0 fps=0.0 size=0kB time=00:00:00.00 bitrate=N/A\r');
+  parser.write('frame=36 fps=24.0 size=123kB time=00:00:01.50 bitrate=671.7kbits/s\r');
+  parser.end('size=127kB time=00:00:02.00 bitrate=1e38kbits/s');
+  assert.deepEqual(reports.map(row => row.TranscodingPositionTicks), [0n, 15000000n, 20000000n]);
+  const plan = { container: 'ts', videoOutput: { codec: 'h264', encoder: 'copy' },
+    audioOutput: { codec: 'aac', encoder: 'copy' } };
+  for (const [index, report] of reports.entries()) {
+    assert.equal(report.CompletionPercentage, undefined);
+    const info = transcodingInfo(plan, {}, report, undefined, 128000);
+    const row = JSON.parse(stringifyNativeJson({ TranscodingInfo: info })!).TranscodingInfo;
+    assert.equal(Object.hasOwn(row, 'CompletionPercentage'), false);
+    assert.equal(row.Bitrate, index === 1 ? 687821 : 128000);
+    assert.equal(row.Framerate, [0, 24, undefined][index]);
+    assert.equal(row.VideoCodec, 'h264');
+    assert.equal(row.AudioCodec, 'aac');
+  }
 });
 
 async function progressHarness(t: test.TestContext, chunkDelayMs: number) {

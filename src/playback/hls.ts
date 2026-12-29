@@ -246,9 +246,10 @@ export function parseHlsProgressLine(line: string, runtimeTicks: ExactInteger | 
       const elapsedTicks = ffmpegTimeSpanTicks(part.slice(part.indexOf('=') + 1));
       if (elapsedTicks != null) {
         const currentMs = startMs + Number(elapsedTicks) / 10000;
-        completionPercentage = 100 * currentMs / totalMs;
         transcodingPositionTicks = millisecondsToTicks(currentMs);
-        if (transcodingPositionTicks == null) completionPercentage = undefined;
+        // A live event has an advancing encoder clock but no final duration.
+        // Zero is the live plan's sentinel, including the first time=00:00:00.
+        completionPercentage = totalMs > 0 && transcodingPositionTicks != null ? 100 * currentMs / totalMs : undefined;
       }
     } else if (normalized.startsWith('size=')) {
       let value = part.slice(part.indexOf('=') + 1);
@@ -261,11 +262,14 @@ export function parseHlsProgressLine(line: string, runtimeTicks: ExactInteger | 
       if (/kbits\/s/i.test(value)) {
         value = value.replace(/kbits\/s/gi, '');
         const parsed = invariantFloat(value);
-        if (parsed != null) bitrate = Math.ceil(Math.fround(Math.fround(parsed) * 1024));
+        if (parsed != null) {
+          const bits = Math.fround(parsed * 1024);
+          if (Number.isFinite(bits)) bitrate = Math.ceil(bits);
+        }
       }
     }
   }
-  if (framerate == null && completionPercentage == null) return undefined;
+  if (framerate == null && transcodingPositionTicks == null) return undefined;
   return { TranscodingPositionTicks: transcodingPositionTicks, Framerate: framerate, CompletionPercentage: completionPercentage, BytesTranscoded: bytesTranscoded, Bitrate: bitrate };
 }
 
