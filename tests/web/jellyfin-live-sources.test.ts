@@ -4,6 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import test from 'node:test';
+import { WebSocket } from 'ws';
 import { refreshGuideTaskId } from '../../src/tasks/refresh-guide-task.js';
 import { declareFileTestResource } from '../helpers/file-test-resource.ts';
 import { listeningPort } from '../helpers/listening-port.ts';
@@ -18,6 +19,7 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
   { timeout: 240000 }, t => discovery.run(async () => {
     let phase = 'prepare a recording in a library with filesystem watching disabled';
     const deletes: string[] = [];
+    const nativeEvents: string[] = [];
     t.after(() => t.diagnostic(JSON.stringify({ phase, deletes })));
     const { fixture, client, page, userRequest, check } = await administrator(t, async server => {
       const current = await server.administratorRequest('/Users/' + server.userId);
@@ -27,7 +29,10 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
         method: 'POST', body: { ...Policy, EnableContentDownloading: true, EnableLiveTvAccess: true, EnableLiveTvManagement: true },
       });
       assert.equal(grant.status, 204);
-    }, true);
+    }, true, tab => tab.on('websocket', socket => socket.on('framereceived', ({ payload }) => {
+      const { MessageType } = JSON.parse(String(payload));
+      if (/^(?:RecordingStarted|RecordingEnded|TimerCreated|TimerCancelled)$/u.test(MessageType)) nativeEvents.push(MessageType);
+    })));
     const movie = fixture.media?.item;
     assert.ok(movie?.Path);
     const directory = path.dirname(path.dirname(movie.Path));
@@ -70,6 +75,31 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
       ...await read(config), RecordingPath: directory, MediaLocationsCreated: [], EnableRecordingSubfolders: false,
     } })).status, 204);
     const channel = await configureLiveTv(fixture, { origin, name }, {});
+    phase = 'connect an independent Emby recording monitor';
+    const monitorLogin = await fetch(fixture.origin + '/Users/AuthenticateByName', {
+      method: 'POST', signal: t.signal, headers: {
+        Authorization: 'MediaBrowser Client="Emby Web", Device="Web", DeviceId="recording-monitor", Version="4.9.1.0"',
+        'Content-Type': 'application/json',
+      }, body: JSON.stringify({ Username: fixture.username, Pw: fixture.password }),
+    });
+    assert.equal(monitorLogin.status, 200);
+    const { AccessToken } = await monitorLogin.json();
+    assert.ok(AccessToken);
+    fixture.secrets.add(AccessToken);
+    const monitor = new WebSocket(fixture.origin.replace(/^http/u, 'ws') + '/embywebsocket?api_key=' + encodeURIComponent(AccessToken));
+    t.after(() => monitor.terminate());
+    const events: unknown[] = [];
+    const ready = Promise.withResolvers<void>();
+    monitor.on('error', ready.reject);
+    monitor.on('message', data => {
+      const { MessageType, Data } = JSON.parse(data.toString());
+      if (MessageType === 'ForceKeepAlive') {
+        monitor.send(JSON.stringify({ MessageType: 'KeepAlive' }));
+        ready.resolve();
+      }
+      if (MessageType === 'RecordingStarted' || MessageType === 'RecordingEnded') events.push([MessageType, Data]);
+    });
+    await ready.promise;
     phase = 'record the current guide program without running a manual library scan';
     const timer = await read('/LiveTv/Timers/Defaults?ProgramId=' + channel.listing.Id);
     assert.equal(timer.ProgramId, channel.listing.Id);
@@ -89,6 +119,8 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     assert.equal(linked.Status, 'InProgress');
     assert.notEqual(entry.Id, linked.Id);
     assert.ok(entry.ServerId && connections > 0);
+    await until(() => events.length, count => count > 0, 'Emby recording discovery');
+    assert.deepEqual(events, [['RecordingStarted', { TimerId: linked.Id }]]);
 
     phase = 'resolve the Emby Web live playback menu without changing native recording queries';
     const activeFor = async (id: string, client: 'Emby Web' | 'Jellyfin Web' = 'Emby Web') => {
@@ -263,6 +295,10 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     await stop.waitFor({ state: 'hidden' });
     assert.deepEqual(deletes, [timerPath]);
     phase = 'verify the recording survived cancellation and is now a downloadable movie';
+    await until(() => events.length, count => count > 1, 'Emby recording end');
+    assert.deepEqual(events, [['RecordingStarted', { TimerId: linked.Id }], ['RecordingEnded', { TimerId: linked.Id }]]);
+    await until(() => nativeEvents, events => events.includes('TimerCancelled'), 'native timer cancellation');
+    assert.deepEqual(nativeEvents, ['TimerCreated', 'TimerCancelled']);
     assert.deepEqual(await activeFor(linked.Id), []);
     assert.equal((await read(activeList)).TotalRecordCount, 0);
     const finished = await read('/LiveTv/Recordings/' + entry.Id);

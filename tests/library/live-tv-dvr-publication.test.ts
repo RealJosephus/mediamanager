@@ -120,12 +120,25 @@ test('DVR admits one live directory refresh after metadata and the first local b
     } });
   const run = fixture.newDvr(100);
   const paths: string[] = [];
-  (run.dvr as WritableTestDouble<typeof run.dvr>).queueRecordingRefresh = filename => {
+  const states: [string, boolean][] = [];
+  const ended = Promise.withResolvers<void>();
+  const writable = run.dvr as WritableTestDouble<typeof run.dvr>;
+  writable.recordingChanged = (id, started) => {
+    states.push([id, started]);
+    if (!started) ended.resolve();
+  };
+  let visible!: () => void;
+  writable.queueRecordingRefresh = (filename, ready) => {
+    visible = ready;
     paths.push(filename);
     active.resolve(filename);
   };
   await run.dvr.start();
   const filename = await active.promise;
+  assert.deepEqual(states, []);
+  visible();
+  visible();
+  assert.deepEqual(states, [[fixture.timer.Id, true]]);
   assert.deepEqual(fixture.assets, [filename]);
   assert.equal(fixture.timer.Status, 'InProgress');
   assert.equal(run.dvr.activeRecordingInfo({ Path: filename })?.timer.Id, fixture.timer.Id);
@@ -159,6 +172,9 @@ test('DVR admits one live directory refresh after metadata and the first local b
   await assert.rejects(async () => input.openRead({ signal: t.signal }), { status: 404 });
   assert.deepEqual(fixture.failures, []);
   assert.deepEqual(paths, [filename]);
+  await ended.promise;
+  visible();
+  assert.deepEqual(states, [[fixture.timer.Id, true], [fixture.timer.Id, false]]);
   assert.deepEqual(fixture.scans, [filename]);
   assert.deepEqual(await fixture.fileSystem.readFile(filename), Buffer.concat([footage, footage]));
 });
@@ -168,7 +184,17 @@ test('DVR readers reject a different file at an active recording path', { timeou
   const fixture = await recordingFixture(t, { local: true, endIn: 60000, beforeClose: finish.resolve,
     stream: async function* () { yield footage; await finish.promise; } });
   const run = fixture.newDvr(100);
-  (run.dvr as WritableTestDouble<typeof run.dvr>).queueRecordingRefresh = active.resolve;
+  const states: boolean[] = [];
+  const ended = Promise.withResolvers<void>();
+  let visible!: () => void;
+  (run.dvr as WritableTestDouble<typeof run.dvr>).queueRecordingRefresh = (filename, ready) => {
+    visible = ready;
+    active.resolve(filename);
+  };
+  (run.dvr as WritableTestDouble<typeof run.dvr>).recordingChanged = (_id, started) => {
+    states.push(started);
+    if (!started) ended.resolve();
+  };
   await run.dvr.start();
   const filename = await active.promise;
   const input = run.dvr.recordingInput({ Path: filename });
@@ -185,6 +211,9 @@ test('DVR readers reject a different file at an active recording path', { timeou
     finish.resolve();
   }
   await run.completed;
+  await ended.promise;
+  visible();
+  assert.deepEqual(states, [false]);
   assert.deepEqual(fixture.failures, []);
   assert.deepEqual(await readFile(filename), footage);
 });

@@ -44,6 +44,8 @@ type StateSnapshot = Record<string, unknown>;
 type TimerStore = Pick<DomainStore<PostgresDatabase>, 'run' | 'serializeWrites' | 'runBackgroundSession'>;
 type SourceEdits = { remove?: ReadonlySet<number>; changes?: ReadonlyMap<number, object>; append?: readonly object[] };
 type TimerMutation = { document: StateSnapshot; files: Map<LiveTvStateKind, Buffer>; events: TimerEvent[] };
+type CaptureEvent = { type: 'RecordingStarted' | 'RecordingEnded'; data: { TimerId: string } };
+type LiveEvent = TimerEvent | CaptureEvent;
 type TimerMutationPlan = (document: unknown, database: PostgresDatabase) => Work<TimerMutation | null>;
 type TimerCondition = { id: string; check(current: TimerDto): void };
 type SeriesPlanOptions = Pick<Parameters<typeof planSeriesEpisodes>[3], 'adopt' | 'updateSettings' | 'deleteInvalid'>;
@@ -77,7 +79,8 @@ interface TimersOptions {
   loadRecordingPrograms?(ids: readonly string[], signal?: AbortSignal): Work<ReadonlyMap<string, RecordingProgram>>;
   visitRecordingSeriesPrograms?(series: RecordingSeries, now: number, options: { signal?: AbortSignal }, visit: (episode: RecordingEpisode) => void): Work<unknown>;
   users?: Pick<UserService, 'getLiveTvUserIds'>;
-  sessions?: { sendMessageToUserSessions(users: readonly string[], type: TimerEvent['type'], data: TimerEvent['data']): unknown };
+  sessions?: { sendMessageToUserSessions(users: readonly string[], type: LiveEvent['type'], data: LiveEvent['data'],
+    options?: { embyOnly: boolean }): unknown };
   dataPath?: string;
   stateFileSystem?: LiveTvProjectionFileSystem;
   onError?(error: unknown): unknown;
@@ -258,7 +261,7 @@ export function liveTvDayPattern(values: readonly LiveTvWeekday[]) {
 /** PostgreSQL-owned native timer documents and their public DTOs. */
 export class LiveTvTimersService {
   #mutationTail: Promise<unknown> = Promise.resolve();
-  #notifications = new Set<Promise<void>>();
+  #notifications = Promise.resolve();
   #closing = false;
   #closePromise: Promise<void> | undefined;
   #poisoned: Error | undefined;
@@ -604,17 +607,24 @@ export class LiveTvTimersService {
     return operation;
   }
 
-  #queueNotifications(events: readonly TimerEvent[]) {
+  recordingChanged(id: string, active: boolean) {
+    if (id && !this.#closing) this.#queueNotifications([{
+      type: active ? 'RecordingStarted' : 'RecordingEnded', data: { TimerId: timerId(id) },
+    }]);
+  }
+
+  #queueNotifications(events: readonly LiveEvent[]) {
     if (!events.length) return;
-    const task = Promise.resolve().then(async () => {
+    // Keep the writer's transitions ordered even if looking up eligible
+    // recipients for the first event takes longer than the recording.
+    this.#notifications = this.#notifications.then(async () => {
       if (!this.users?.getLiveTvUserIds || !this.sessions?.sendMessageToUserSessions) return;
       for (const event of events) try {
         const users = await this.users.getLiveTvUserIds();
-        await this.sessions.sendMessageToUserSessions(users, event.type, event.data);
+        const capture = event.type === 'RecordingStarted' || event.type === 'RecordingEnded';
+        await this.sessions.sendMessageToUserSessions(users, event.type, event.data, capture ? { embyOnly: true } : undefined);
       } catch (error) { this.#report(error); }
     });
-    this.#notifications.add(task);
-    void task.finally(() => this.#notifications.delete(task));
   }
 
   close() {
@@ -622,7 +632,7 @@ export class LiveTvTimersService {
     this.#closing = true;
     this.#closePromise = (async () => {
       await this.#mutationTail;
-      while (this.#notifications.size) await Promise.allSettled([...this.#notifications]);
+      await this.#notifications;
       if (this.#poisoned) throw this.#poisoned;
     })();
     return this.#closePromise;

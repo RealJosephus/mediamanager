@@ -881,7 +881,8 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
         saveAssets: options => saveRecordingAssets({ ...options, library, onError,
           recordingNfo: plugins.entries('recordingNfo'),
           downloadImage: (url, signal) => metadataImages.download(url, signal) }),
-        queueRecordingRefresh: filename => libraryMonitorHost?.recordingStarted(filename),
+        queueRecordingRefresh: (filename, ready) => libraryMonitorHost?.recordingStarted(filename, ready),
+        recordingChanged: (id, active) => liveTvTimers.recordingChanged(id, active),
         queueLibraryScan: () => { void tasks.queueScheduled(refreshLibraryTaskId).catch(onError); } });
       liveTvTimers.dvr = dvr;
       // Scheduled metadata tasks also consume mapped rows directly, before

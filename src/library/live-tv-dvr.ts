@@ -71,6 +71,8 @@ interface PendingPublication extends PublicationMetadata {
   storage?: DvrStorage;
 }
 interface PendingJob {
+  captured?: boolean;
+  announced?: boolean;
   controller: AbortController;
   readers: Set<Promise<void>>;
   finishing: boolean;
@@ -111,7 +113,8 @@ interface DvrOptions {
   searchSeries?(searchInfo: { Name?: Text; ProviderIds: Readonly<Record<string, string | null>> }, signal: AbortSignal): Work<readonly object[]>;
   saveAssets?(options: Omit<RecordingAssetOptions, 'library' | 'downloadImage' | 'recordingNfo' | 'onError'>): Work<unknown>;
   runBackground(operation: () => Promise<void>): Work<unknown>;
-  queueRecordingRefresh?(filename: string): Work<unknown>;
+  queueRecordingRefresh?(filename: string, ready: () => void): Work<unknown>;
+  recordingChanged?(id: string, active: boolean): void;
   queueLibraryScan?(): Work<unknown>;
   onError?(error: unknown): unknown;
 }
@@ -202,6 +205,7 @@ export class LiveTvDvr {
   declare readonly saveAssets: DvrOptions['saveAssets'];
   declare readonly runBackground: DvrOptions['runBackground'];
   declare readonly queueRecordingRefresh: DvrOptions['queueRecordingRefresh'];
+  declare readonly recordingChanged: DvrOptions['recordingChanged'];
   declare readonly queueLibraryScan: DvrOptions['queueLibraryScan'];
   declare readonly onError: DvrOptions['onError'];
 
@@ -256,6 +260,9 @@ export class LiveTvDvr {
         if (!this.#lifetime.signal.aborted) this.#report(error);
       }).finally(() => {
         this.#jobs.delete(id);
+        if (job.captured && !this.#lifetime.signal.aborted) {
+          try { this.recordingChanged?.(timer.Id, false); } catch (error) { this.#report(error); }
+        }
         this.#schedule();
       });
     };
@@ -797,13 +804,22 @@ export class LiveTvDvr {
       const publication = job.publication;
       // Direct captures have a live library path. A remote spool does not
       // own its destination until publication succeeds. Never scan the spool.
-      if (firstWrite && publication?.fileIdentity && this.queueRecordingRefresh) {
+      if (!firstWrite) return;
+      job.captured = true;
+      const announce = () => {
+        if (job.announced || signal.aborted || !job.writing) return;
+        job.announced = true;
+        try { this.recordingChanged?.(timer.Id, true); } catch (error) { this.#report(error); }
+      };
+      if (publication?.fileIdentity && this.queueRecordingRefresh) {
         job.assets = Promise.resolve(job.assets).then(async () => {
           if (signal.aborted || !job.writing) return;
           await this.#verifyCurrentCapture(publication);
-          if (!signal.aborted && job.writing) await this.queueRecordingRefresh?.(publication.path);
+          // A player can request the item immediately after notification.
+          // Wait for discovery without holding up either the writer or finalization.
+          if (!signal.aborted && job.writing) await this.queueRecordingRefresh?.(publication.path, announce);
         }).catch(error => this.#report(error));
-      }
+      } else announce();
     };
     try {
       deadline();

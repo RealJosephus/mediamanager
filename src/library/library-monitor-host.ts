@@ -333,7 +333,7 @@ export class LibraryMonitorHost implements DirectoryMonitorHost<MonitorEntity> {
     this.#queueRefresh(item.Id, optionsForChange());
   }
 
-  async recordingStarted(filename: string) {
+  async recordingStarted(filename: string, ready?: () => void) {
     const directory = nativeDirectoryName(filename);
     if (!directory) return;
     const affected = await this.resolveAffectedItem(directory);
@@ -350,14 +350,14 @@ export class LibraryMonitorHost implements DirectoryMonitorHost<MonitorEntity> {
         });
       }
       this.#queueRefresh(id, { ...optionsForChange(), IsAutomated: false,
-        RefreshPaths: parentPath ? [filename, directory, parentPath] : [filename, directory] });
+        RefreshPaths: parentPath ? [filename, directory, parentPath] : [filename, directory] }, ready);
     } finally { await affected.dispose(); }
   }
 
-  #queueRefresh(id: string, options: RefreshOptions) {
+  #queueRefresh(id: string, options: RefreshOptions, ready?: () => void) {
     // Queue admission is synchronous; FileRefresher must not wait for the work.
     const task = this.metadata.queue(id, options, 0);
-    void Promise.resolve(task).catch(error => {
+    void Promise.resolve(task).then(() => ready?.()).catch(error => {
       try { void Promise.resolve(this.logger.error?.(error, 'Error refreshing item')).catch(() => {}); } catch { /* Logging is an observer. */ }
     });
   }
