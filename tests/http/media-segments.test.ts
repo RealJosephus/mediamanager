@@ -247,6 +247,16 @@ test('Emby chapter markers retain original chapters, provider selection and 64-b
     { StartPositionTicks: 1n, MarkerType: 'IntroStart' }, existing, { StartPositionTicks: end, MarkerType: 'IntroEnd' },
   ]);
   assert.deepEqual(dto.Chapters, [existing]);
+  // A marker can precede the first imaged chapter. Emby checks the first
+  // ImageTag before it removes markers from the carousel.
+  const scene = { ...existing, ChapterIndex: 2, ImageTag: 'opening' };
+  const finale = { Name: 'Finale', StartPositionTicks: end + 1n, ChapterIndex: 7, ImageTag: 'finale' };
+  const imaged = { ...dto, Chapters: [scene, finale] };
+  const marked = await embyItemDetail(imaged, app.segments, null, new AbortController().signal);
+  assert.deepEqual(fixtureValue(marked, 'Chapters'), [
+    scene, { StartPositionTicks: 1n, MarkerType: 'IntroStart' }, { StartPositionTicks: end, MarkerType: 'IntroEnd' }, finale,
+  ]);
+  assert.deepEqual(imaged.Chapters, [scene, finale]);
 });
 
 test('media segment cursor failures release real PG resources and the same HTTP consumer recovers', {

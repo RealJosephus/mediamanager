@@ -67,7 +67,7 @@ const extraFields: Record<string, Record<string, string>> = {
   CreateUserByName: { CopyFromUserId: 'Guid', UserCopyOptions: 'UserCopyOption[]' },
   BaseItemDto: { Subviews: 'string[]' },
   MediaSourceInfo: { DirectStreamUrl: 'string?' },
-  ChapterInfo: { MarkerType: 'string' },
+  ChapterInfo: { MarkerType: 'string', ChapterIndex: 'int' },
   SystemInfo: { HttpServerPortNumber: 'int', HttpsPortNumber: 'int' },
   UserConfiguration: { IntroSkipMode: 'IntroSkipMode', ResumeRewindSeconds: 'int', ShowSubtitlesOnSkipBack: 'bool' },
   UserPolicy: { IsTagBlockingModeInclusive: 'bool', AllowTagOrRating: 'bool', EnableSubtitleDownloading: 'bool' },

@@ -220,7 +220,14 @@ export async function embyItemDetail(value: unknown, segments: SegmentReader | u
     }
   } });
   if (chapters.length === initial) return embyLibraryItem(value);
+  const firstScene = initial ? chapters[0] : undefined;
   chapters.sort((a, b) => a.time < b.time ? -1 : a.time > b.time ? 1 : 0);
+  // The Emby Web movie page inspects the first image before filtering out markers.
+  // A cue earlier than the first scene must not hide a populated carousel.
+  if (firstScene && firstScene !== chapters[0] && isObject(firstScene.chapter) && firstScene.chapter.ImageTag) {
+    chapters.splice(chapters.indexOf(firstScene), 1);
+    chapters.unshift(firstScene);
+  }
   return embyLibraryItem({ ...value, Chapters: chapters.map(entry => entry.chapter) });
 }
 

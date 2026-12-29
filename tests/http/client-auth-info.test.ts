@@ -90,6 +90,9 @@ test('the offline API reference uses the live route table and combines both logi
   assert.equal(items.responses['200'].content?.['application/json'].schema.$ref, '#/components/schemas/QueryResultBaseItemDto');
   assert.equal(schemas.QueryResultBaseItemDto.properties?.Items.items?.$ref, '#/components/schemas/BaseItemDto');
   assert.equal(schemas.BaseItemDto.properties?.RunTimeTicks.format, 'int64');
+  assert.equal(schemas.ChapterInfo.properties?.ImageTag.type, 'string');
+  assert.equal(schemas.ChapterInfo.properties?.ChapterIndex.format, 'int32');
+  assert.equal(schemas.ChapterInfo.properties?.MarkerType.type, 'string');
   assert.equal(schemas.MediaSourceInfo.properties?.DirectStreamUrl.type, 'string');
   assert.equal(spec.components.securitySchemes.EmbyApiKey.name, 'api_key');
   const stream = spec.paths['/Videos/{itemId}/stream.{container}'].get;

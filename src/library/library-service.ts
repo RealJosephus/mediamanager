@@ -3862,7 +3862,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       if (!project) return result;
       const frame = await this.#prepareRootNavigation(db, user, navigation);
       if (typeof project === 'function') return project(db, frame.orderedPlan());
-      const options = dtoOptions(query);
+      const options = { ...dtoOptions(query), includeChapterIndex: embyClient };
       if (user && readerPolicy(user).AllowedTags?.length) options.fields.add('tags');
       const Items: ItemDto[] = [];
       for (let after = 0n;;) {
@@ -4158,7 +4158,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       return await project(db, pagePlan,
         owner ? { withSlot: (slot, operation) => owner.withSlot(slot, operation) } : undefined);
     }
-    const options = project ? dtoOptions(query) : null;
+    const options = project ? { ...dtoOptions(query), includeChapterIndex: embyClient } : null;
     if (options && user && readerPolicy(user).AllowedTags?.length) options.fields.add('tags');
     const Items: (NativeItemEntity | ItemDto)[] = [];
     const { total, startIndex } = await visitPostgresItemPlanPages(db, pagePlan, postgresQueryOptions, async page => {
@@ -4921,7 +4921,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       if (!visible) throw libraryError(404, 'Item not found.');
       if (user && (item.Type === 'LiveTvChannel' || item.Type === 'LiveTvProgram') &&
         await channelDisabled(db, idKey(item.Type === 'LiveTvChannel' ? item.Id : item.ChannelId))) throw libraryError(404, 'Item not found.');
-      const options = { ...dtoOptions(parseQuery(query), true), precomputedDeleteFolders: false };
+      const options = { ...dtoOptions(parseQuery(query), true), precomputedDeleteFolders: false, includeChapterIndex: embyClient };
       if (['LiveTvChannel', 'LiveTvProgram'].includes(item.Type)) await this.#prefetchPostgresDtos([item], state, user, options);
       const dto = await projectItem(item, state, user, options, this.options);
       if (playingSourceId) await projectSessionSource(dto, item, state, user, playingSourceId, this.options);

@@ -22,9 +22,11 @@ test('Jellyfin Web displays extracted chapter images and starts playback at the 
   ]);
   const tags = chapters.map(row => fixtureString(row, 'ImageTag'));
   for (const tag of tags) assert.match(tag, /^[0-9a-f]{32}$/u);
-  const emby = await userRequest('/emby' + path);
+  assert.ok(chapters.every(row => !Object.hasOwn(row, 'ChapterIndex')));
+  const emby = await fixture.administratorRequest('/emby' + path, { client: 'Emby Web' });
   assert.equal(emby.status, 200);
-  assert.deepEqual(fixtureRows(await emby.json(), 'Chapters').map(row => row.ImageTag), tags);
+  assert.deepEqual(fixtureRows(await emby.json(), 'Chapters').map(row => [row.ChapterIndex, row.ImageTag]),
+    tags.map((tag, index) => [index, tag]));
 
   step = 'load the chapter carousel and the image for the second scene';
   const response = (method: string, suffix: string) => page.waitForResponse(result => {

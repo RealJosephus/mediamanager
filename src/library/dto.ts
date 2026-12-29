@@ -978,6 +978,8 @@ export async function projectItem<State extends ScopedDtoState<State>>(item: Dto
       where: { ItemId }, orderBy: [{ column: 'StartPositionTicks' }, { column: 'ChapterIndex' }],
     }));
     dto.Chapters = chapters.map(row => ({
+      // Emby inserts timed markers into this array before rendering scene thumbnails.
+      ...(selected.includeChapterIndex && { ChapterIndex: row.ChapterIndex }),
       StartPositionTicks: row.StartPositionTicks, Name: row.Name, ImagePath: row.ImagePath,
       ImageDateModified: dateText(row.ImageDateModified ?? MIN_DATE),
       ImageTag: row.ImagePath ? md5Guid(`${basePath}${dateTicks(row.ImageDateModified)}`) : undefined,

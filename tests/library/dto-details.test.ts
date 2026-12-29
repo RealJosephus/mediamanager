@@ -382,7 +382,13 @@ test('real PostgreSQL item DTO pages batch every requested relation independentl
     const direct = await projectItem(entity, state, null, dtoOptions({ fields: ['Chapters'], enableimages: false, enableuserdata: false }), options);
     const batched = result.Items.find(row => idKey(fixtureValue(row, 'Id')) === idKey(movieIds[0]));
     assert.deepEqual(direct.Chapters, fixtureValue(batched, 'Chapters'));
+    assert.ok(fixtureRows(direct, 'Chapters').every(row => !Object.hasOwn(row, 'ChapterIndex')));
   } finally { await state.dispose({ session: db }); }
+  const emby = await library.queryItems({ Ids: movieIds.join(','), Fields: 'Chapters', EnableImages: 'false' }, { embyClient: true });
+  assert.equal(emby.Items.length, movieIds.length);
+  for (const movie of emby.Items) {
+    assert.deepEqual(fixtureRows(movie, 'Chapters').map(row => row.ChapterIndex), [1, 2, 0]);
+  }
   assert.deepEqual(folders.Items.map(item => (item as ObservationVariants<typeof item>).ChildCount), [1, 2, 3]);
   assert.equal(childCountQueries.length, 1,
     'one grouped PostgreSQL count must serve every folder on the DTO page');

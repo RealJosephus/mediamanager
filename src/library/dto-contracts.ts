@@ -158,6 +158,7 @@ export interface DtoSelection {
   enableUserData: boolean;
   imageTypeLimit: number;
   imageTypes: readonly string[];
+  includeChapterIndex?: boolean;
   addCurrentProgram?: boolean;
   precomputedDeleteFolders?: boolean;
 }
