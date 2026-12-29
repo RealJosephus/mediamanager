@@ -608,7 +608,8 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
   sessions.playbackJobs = remux?.jobs;
   let liveTvMediaSources: LiveTvMediaSources | undefined, liveStreams: LiveStreamsService | undefined, liveStreamProbe: LiveStreamProbe | undefined;
   const playback = new PlaybackService({ library, vfs, identityMap, sidecarIdentityMap, sessions, activities, get configuration() { return currentConfiguration(); }, getEncodingOptions, getNetworkConfiguration, getSmartApiUrl, serverVersion, isLocalNetwork, probe, extraction, remux, hls,
-    getStreamProxy: storage.getStreamProxy,
+    getStreamProxy: storage.getStreamProxy, getMatroskaProxy: storage.getMatroskaProxy,
+    getMatroskaRelayBase: () => network.getPublishedApiUrl(null),
     getLiveTvMediaSources: () => liveTvMediaSources, getLiveStreams: () => liveStreams });
   const chapterImages = probe && applicationPaths.metadataPath && new ChapterImages({ playback, probe, fileSystem, applicationPaths,
     getConfiguration: currentConfiguration, onError });
