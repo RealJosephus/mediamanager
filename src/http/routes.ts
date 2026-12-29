@@ -768,7 +768,9 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     if (![...input.keys()].some(name => name.toLowerCase() === 'sortby'))
       input.set('SortBy', 'SeriesSortName,ParentIndexNumber,IndexNumber,SortName');
     const result = await library.queryItems(input, { user, embyClient: true, signal: context.signal });
-    return embyLibraryPage({ Items: result.Items, TotalRecordCount: count ? result.TotalRecordCount : 0 });
+    delete result.StartIndex;
+    if (!count) result.TotalRecordCount = 0;
+    return embyLibraryPage(result);
   }, { abortOnDisconnect: true });
   const continuation = async (context: RouteContext, kind: 'series' | 'album') => {
     const id = guid(context, kind === 'series' ? 'seriesId' : 'albumId');
