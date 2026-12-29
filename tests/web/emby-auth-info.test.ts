@@ -20,6 +20,7 @@ import { assertWebObservationsClean, createWebServerFixture, serveWebClient } fr
 import { embyRegistrationPolicy, trackEmbyView } from './fixtures/emby-connection.mts';
 import { playEmbyCopies } from './fixtures/emby-music-queue.mts';
 import { installFilmCatalog } from './fixtures/dashboard/film-catalog.mts';
+import { browseRecommendations, watchAndFavorite } from './fixtures/movie-recommendations.mts';
 
 export const requiredValidationServices = ['browser', 'embyWeb', 'currentNativeSqlite', 'postgres'];
 const discovery = declareFileTestResource('hdhomerun-discovery-65001');
@@ -1000,6 +1001,10 @@ test('unmodified hosted Emby Web reconnects, saves preferences, searches and dec
   timeout: 240000,
 }, () => runEmbyWeb('auth-info'));
 
+test('unmodified hosted Emby Web browses all four movie recommendation shelves and opens a suggested film', {
+  timeout: 240000,
+}, () => runEmbyWeb('recommendations'));
+
 test('unmodified hosted Emby Web saves transcoding settings and creates and edits an XMLTV guide', {
   timeout: 240000,
 }, t => discovery.run(() => runEmbyWeb('transcoding'), { signal: t.signal }));
@@ -1090,7 +1095,7 @@ async function hoverTimeline(page: Page, fixture: WebFixture, movieId: string) {
   assert.ok(Math.abs(decoded.width / decoded.height - manifest.AspectRatio) < 0.02);
 }
 
-async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'spoken' | 'series' | 'metadata' | 'identification' | 'users') {
+async function runEmbyWeb(scenario: 'auth-info' | 'recommendations' | 'transcoding' | 'music' | 'spoken' | 'series' | 'metadata' | 'identification' | 'users') {
   const administrator = scenario === 'transcoding' || scenario === 'metadata' || scenario === 'identification' || scenario === 'users';
   const output = path.join(validationOutputRoot(), `emby-${scenario}-${randomUUID()}`);
   await mkdir(output, { recursive: true });
@@ -1135,7 +1140,7 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'spo
     const audioFixture = scenario === 'music'
       ? new URL('../playback/fixtures/flac-copy-current/assets/upstream/subset/60 - mono audio.flac', import.meta.url) : undefined;
     fixture = await createWebServerFixture({ legacyAuthorization: false, preparation,
-      populated: scenario === 'series' || scenario === 'spoken' ? scenario : true,
+      populated: scenario === 'series' || scenario === 'spoken' || scenario === 'recommendations' ? scenario : true,
       resumePlayback: !audioFixture, audioFixture,
       timeline: scenario === 'auth-info' });
     report.source = fixture.source;
@@ -1331,6 +1336,26 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'spo
       await playSpokenBook(page, fixture, waitForView, report.steps, updates);
     } else if (scenario === 'series') {
       await playSeries(page, fixture, waitForView, report.steps);
+    } else if (scenario === 'recommendations') {
+      const movies = await watchAndFavorite(fixture);
+      const visible = (text: string) => page!.getByText(text, { exact: true }).filter({ visible: true }).first();
+      await visible('Web Movies').waitFor();
+      await waitForView();
+      await visible('Web Movies').click();
+      await page.waitForURL(/\/videos(?:[?/]|$)/iu);
+      await visible(movies.next.Name).waitFor();
+      await waitForView();
+      const { next, card, headings } = await browseRecommendations(page, fixture, movies, 'Emby');
+      report.steps.push(...headings);
+      const [playback] = await Promise.all([page.waitForResponse(row => {
+        const url = new URL(row.url());
+        return url.origin === fixture!.origin && row.request().method() === 'POST' &&
+          url.pathname.toLowerCase() === '/emby/items/' + next.Id.toLowerCase() + '/playbackinfo';
+      }), card.click()]);
+      assert.equal(playback.status(), 200);
+      assert.ok((await playback.json()).MediaSources.length);
+      await waitForView();
+      report.steps.push('suggested-film-playback-info');
     } else if (scenario === 'users') {
       assert.equal(authenticated.User.Policy.IsAdministrator, true);
       await createViewerFromTemplate(page, fixture, waitForView, report.steps);

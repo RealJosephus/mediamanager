@@ -148,7 +148,7 @@ export async function serveWebClient(root: string) {
     }) };
 }
 
-export type WebLibrary = boolean | 'photos' | 'collections' | 'series' | 'concert' | 'album' | 'lyrics' | 'books' | 'spoken'
+export type WebLibrary = boolean | 'photos' | 'collections' | 'recommendations' | 'series' | 'concert' | 'album' | 'lyrics' | 'books' | 'spoken'
   | 'captions' | 'search' | 'track-preferences' | 'accessible-tracks' | 'styled-captions' | 'extras' | 'stack' | 'stack-editions';
 
 /** Import the current native database, then use the production entry and public APIs. */
@@ -315,7 +315,9 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
           'filename=Harbour.ttf', '-metadata:s:t:0', 'mimetype=application/x-truetype-font', filename], mediaPreparation.commands, signal);
       }
       const credits = populated === 'search'
-        ? '<mpaa>TV-Y7-FV</mpaa><actor><name>Web feature lead</name><role>Skipper</role></actor><studio>Web feature studio</studio>' : '';
+        ? '<mpaa>TV-Y7-FV</mpaa><actor><name>Web feature lead</name><role>Skipper</role></actor><studio>Web feature studio</studio>'
+        : populated === 'recommendations'
+          ? '<genre>Drama</genre><tag>Maritime</tag><director>Coral North</director><actor><name>Moss Vale</name><role>Steward</role></actor>' : '';
       await writeFile(path.join(movieDirectory, 'movie.nfo'), '<movie><title>Web feature</title><year>2026</year><plot>Controlled media for the unmodified Web client.</plot><runtime>2</runtime>' + credits + '</movie>');
       await copyFile(new URL('../images/fixtures/processor/single.png', import.meta.url), path.join(movieDirectory, 'poster.png'));
       const files: Partial<Record<string, { bytes: number; sha256: string; }>> = {};
@@ -359,12 +361,16 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
         files[name] = { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
       }
       media = { name: 'Web feature', libraryName: 'Web Movies', files, preparation: mediaPreparation, ...font && { font } };
-      if (populated === 'collections') {
-        const second = path.join(mediaRoot, 'Second showing (2024)');
-        await mkdir(second);
-        await copyFile(filename, path.join(second, 'Second showing (2024).mp4'));
-        await copyFile(path.join(movieDirectory, 'poster.png'), path.join(second, 'poster.png'));
-        await writeFile(path.join(second, 'movie.nfo'), '<movie><title>Second showing</title><year>2024</year><runtime>2</runtime></movie>');
+      if (populated === 'collections' || populated === 'recommendations') {
+        const additional = [{ name: 'Second showing', year: 2024 }];
+        if (populated === 'recommendations') additional.push({ name: 'Harbour lights', year: 2025 });
+        for (const { name, year } of additional) {
+          const base = `${name} (${year})`, folder = path.join(mediaRoot, base);
+          await mkdir(folder);
+          await copyFile(filename, path.join(folder, base + '.mp4'));
+          await copyFile(path.join(movieDirectory, 'poster.png'), path.join(folder, 'poster.png'));
+          await writeFile(path.join(folder, 'movie.nfo'), `<movie><title>${name}</title><year>${year}</year><runtime>2</runtime>${credits}</movie>`);
+        }
       }
     }
     if (media) {
@@ -471,8 +477,8 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
         : '/Items?IncludeItemTypes=Movie&Recursive=true&Fields=MediaSources,Overview,Path');
       assert.equal(discovered.status, 200);
       const items = (await discovered.json()).Items;
-      assert.equal(items.length, populated === 'spoken' ? 3 : populated === 'collections' || concert ? 2 : 1);
-      media.item = populated === 'collections' ? items.find((item: { Name: string }) => item.Name === media!.name)
+      assert.equal(items.length, populated === 'spoken' || populated === 'recommendations' ? 3 : populated === 'collections' || concert ? 2 : 1);
+      media.item = populated === 'collections' || populated === 'recommendations' ? items.find((item: { Name: string }) => item.Name === media!.name)
         : concert ? items.find((item: { Path: string }) => item.Path === media!.filename) : items[0];
       if (populated === 'spoken') {
         const tracks: NonNullable<WebMedia['item']>[] = items;
