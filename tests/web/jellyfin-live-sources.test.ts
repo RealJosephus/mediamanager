@@ -166,6 +166,24 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     assert.equal((await read(timerPath)).Status, 'InProgress');
     assert.equal(connections, 1);
 
+    const verifyUnmatchedSession = async (source: string) => {
+      const body = { ItemId: entry.Id, MediaSourceId: source, PlaylistItemId: 'stale-' + source, PlayMethod: 'DirectPlay',
+        CanSeek: false, PositionTicks: 0, IsPaused: true };
+      const post = async (suffix: string) => {
+        const result = await userRequest('/Sessions/Playing' + suffix, { method: 'POST', body });
+        assert.equal(result.status, 204, await result.text());
+      };
+      await post('');
+      try {
+        const session = (await read('/Sessions')).find((row: { PlaylistItemId?: string }) => row.PlaylistItemId === body.PlaylistItemId);
+        assert.equal(session.NowPlayingItem.Id, entry.Id);
+        assert.equal(session.PlayState.MediaSourceId, source);
+        assert.equal(session.NowPlayingItem.MediaStreams, undefined);
+      } finally { await post('/Stopped'); }
+    };
+    phase = 'reject the tracks of an unrelated recording source';
+    await verifyUnmatchedSession('f'.repeat(32));
+
     phase = 'play the recording from the unmodified Web detail';
     page.on('request', request => {
       const url = new URL(request.url());
@@ -201,6 +219,15 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     assert.equal(report.MediaSourceId, live.Id);
     assert.ok(report.PlaySessionId && report.PlaySessionId === negotiated.PlaySessionId);
     assert.ok(!report.LiveStreamId);
+    phase = 'inspect the live tracks reported to other Jellyfin clients';
+    const viewing = (await read('/Sessions')).find((session: { NowPlayingItem?: { Id: string } }) =>
+      session.NowPlayingItem?.Id === entry.Id);
+    assert.equal(viewing.PlayState.MediaSourceId, live.Id);
+    assert.ok(!viewing.PlayState.LiveStreamId);
+    assert.equal(viewing.NowPlayingItem.Type, 'Recording');
+    assert.equal(viewing.NowPlayingItem.RunTimeTicks, undefined);
+    const track = ({ Index, Type, Codec }: { Index: number; Type: string; Codec: string }) => ({ Index, Type, Codec });
+    assert.deepEqual(viewing.NowPlayingItem.MediaStreams.map(track), live.MediaStreams.map(track));
     phase = 'leave the player without cancelling the recorder';
     const [stopped] = await Promise.all([posted('/Sessions/Playing/Stopped'), page.goBack()]);
     assert.equal(stopped.status(), 204);
@@ -233,6 +260,8 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     assert.ok((await read(info)).MediaSources.every((source: { Id: string; IsInfiniteStream: boolean }) =>
       source.Id !== live.Id && !source.IsInfiniteStream));
     assert.equal((await userRequest('/Videos/' + entry.Id + '/stream.ts?Static=true&MediaSourceId=' + live.Id)).status, 404);
+    phase = 'exclude stale recording tracks after the timer stops';
+    await verifyUnmatchedSession(live.Id);
     const copy = await userRequest('/Items/' + entry.Id + '/Download');
     assert.equal(copy.status, 200);
     assert.deepEqual(Buffer.from(await copy.arrayBuffer()), bytes);

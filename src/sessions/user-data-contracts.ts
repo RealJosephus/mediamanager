@@ -61,6 +61,7 @@ export interface PlayStateItem {
 
 export interface UserDataItem extends UserDataItemIdentity, PlayStateItem {
   Id: string;
+  Path?: string | null;
   SourceType?: string | number | null;
   ExternalId?: string | null;
   IsSeries?: boolean | null;

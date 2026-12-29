@@ -12,6 +12,7 @@ import { expandPostgresPlayItems } from '../library/playback-items.js';
 import { ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { isNotFound } from './user-data-contracts.js';
 import type { UserDataItem } from './user-data-contracts.js';
+import type { LiveTvMediaSources } from '../library/live-tv-media-sources.js';
 import type {
   PlayCommand, PlaybackPhase, PlaystateCommand, SessionActivities, SessionAuthentication, SessionControlOptions,
   SessionController, SessionDatabase, SessionEvents, SessionInfo, SessionLibrary, SessionLiveStreams,
@@ -122,6 +123,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
   onError: (error: unknown) => void;
   declare playbackJobs?: SessionPlaybackJobs;
   declare liveStreams?: SessionLiveStreams;
+  declare recordingSources?: Pick<LiveTvMediaSources, 'getRecordingSource'>;
 
   constructor(options: SessionOptions<Database>) {
     super();
@@ -759,12 +761,16 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
       const loaded = item ? await this.library.getItemDto(item, { user: primaryUser, fields: nowPlayingFields, enableUserData: false },
         !info.LiveStreamId && typeof info.MediaSourceId === 'string' ? info.MediaSourceId : undefined) : null;
       info.Item = loaded;
-      if (loaded && info.LiveStreamId && this.liveStreams) {
-        const source = this.liveStreams.getLiveStream(info.LiveStreamId);
-        if (source) {
-          loaded.MediaStreams = source.MediaStreams;
-          loaded.RunTimeTicks = source.RunTimeTicks;
-        }
+      let source = loaded && info.LiveStreamId ? this.liveStreams?.getLiveStream(info.LiveStreamId) : undefined;
+      if (loaded && !info.LiveStreamId && item?.SourceType === 'LiveTV' && item.Type && item.Path && isVideo(item)
+        && typeof info.MediaSourceId === 'string' && (primaryUser?.Policy?.IsAdministrator || primaryUser?.Policy?.EnableLiveTvAccess !== false)) {
+        source = await this.recordingSources?.getRecordingSource({
+          Id: item.Id, Type: item.Type, SourceType: item.SourceType, Path: item.Path,
+        }, info.MediaSourceId);
+      }
+      if (loaded && source) {
+        loaded.MediaStreams = source.MediaStreams;
+        loaded.RunTimeTicks = source.RunTimeTicks;
       }
     } else {
       info.Item ??= cachedItem;

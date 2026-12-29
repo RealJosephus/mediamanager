@@ -20,6 +20,7 @@ export interface SessionUser extends UserDataUser {
     EnableAllDevices?: boolean;
     EnabledDevices?: string[];
     EnableMediaPlayback?: boolean;
+    EnableLiveTvAccess?: boolean;
   } | null;
 }
 

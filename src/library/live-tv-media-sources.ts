@@ -161,6 +161,14 @@ export class LiveTvMediaSources {
     return [source];
   }
 
+  async getRecordingSource(item: LiveTvChannelItem, sourceId: string) {
+    if (item.SourceType !== 'LiveTV' || !item.Path) return;
+    const input = this.getRecording?.(item)?.input;
+    if (!input || !ordinalIgnoreCaseEquals(input.id, sourceId)) return;
+    const sources = await this.getMediaSources(item);
+    if (input.current()) return sources.find(source => ordinalIgnoreCaseEquals(source.Id, sourceId));
+  }
+
   getMediaSources(item: LiveTvChannelItem, { signal }: { signal?: AbortSignal } = {}) {
     if (this.#closed) return Promise.reject(libraryError(503, 'Live TV media source discovery has closed.'));
     const pending = Promise.resolve().then(async () => {

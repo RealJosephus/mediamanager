@@ -868,6 +868,7 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
       getLocalApiUrl: () => listenerHost.getListeningApiUrl() });
     rollback.push(() => streams.close());
     sessions.liveStreams = streams;
+    sessions.recordingSources = mediaSources;
     if (dataPath && fileSystem && liveTvRecordingFolders) {
       const dvr = liveTvDvr = new LiveTvDvr({ timers: liveTvTimers, library, dataPath, fileSystem, mediaEncoder, liveStreams: streams, onError,
         tunerPrivateOrigins,
