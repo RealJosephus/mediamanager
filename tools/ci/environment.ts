@@ -31,7 +31,7 @@ try {
       image: process.env.ImageOS ?? null, imageVersion: process.env.ImageVersion ?? null,
       commit: process.env.GITHUB_SHA ?? null, runId: process.env.GITHUB_RUN_ID ?? null, attempt: process.env.GITHUB_RUN_ATTEMPT ?? null };
     const tools = [];
-    for (const name of ['git', 'dotnet', 'ffmpeg', 'ffprobe', 'tar', 'openssl']) {
+    for (const name of ['git', 'dotnet', 'ffmpeg', 'ffprobe', 'tar', 'openssl', 'ssh']) {
       let executable = validationExecutable(name);
       if (name === 'openssl') {
         // Git for Windows exposes its command directory, but not always its Unix tools.
@@ -41,7 +41,24 @@ try {
         executable = await fs.realpath(executable);
         await fs.appendFile(process.env.GITHUB_ENV, `MEDIAMANAGER_OPENSSL=${executable}\n`);
       }
-      const result = spawnSync(executable, [name === 'openssl' ? 'version' : name.startsWith('ff') ? '-version' : '--version'],
+      if (name === 'ssh') {
+        // The migration receiver launches ssh by name. When the Windows
+        // client is installed outside PATH, expose the same verified directory
+        // to the later validation and service processes.
+        if (executable === name && process.platform === 'win32') {
+          if (!process.env.GITHUB_PATH || !process.env.SystemRoot) throw new Error('Missing Windows tool path.');
+          const system = path.join(process.env.SystemRoot, 'System32', 'OpenSSH', 'ssh.exe');
+          executable = await fs.realpath(system).catch((error: unknown) => {
+            if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+            return fs.realpath(path.resolve(path.dirname(validationExecutable('git')), '../usr/bin/ssh.exe'));
+          });
+          await fs.appendFile(process.env.GITHUB_PATH, path.dirname(executable) + '\n');
+        }
+        executable = await fs.realpath(executable);
+        await fs.appendFile(process.env.GITHUB_ENV, `MEDIAMANAGER_SSH=${executable}\n`);
+      }
+      const version = name === 'ssh' ? '-V' : name === 'openssl' ? 'version' : name.startsWith('ff') ? '-version' : '--version';
+      const result = spawnSync(executable, [version],
         { encoding: 'utf8', windowsHide: true, timeout: 30000 });
       tools.push({ name, executable, status: result.status, version: (result.stdout || result.stderr || '').split(/\r?\n/u)[0] });
       if (result.status !== 0) throw new Error(`The ${name} executable is unavailable.`);

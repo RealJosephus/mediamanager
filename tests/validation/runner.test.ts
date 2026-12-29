@@ -143,6 +143,7 @@ test('full validation cannot be narrowed by paths or inherited dialect selectors
   assert.deepEqual(toolVersionArguments('git'), ['--version']);
   assert.deepEqual(toolVersionArguments('ffmpeg'), ['-version']);
   assert.deepEqual(toolVersionArguments('openssl'), ['version']);
+  assert.deepEqual(toolVersionArguments('ssh'), ['-V']);
 });
 
 test('Windows validation options use one spelling for checks, child processes and redacted receipts', () => {

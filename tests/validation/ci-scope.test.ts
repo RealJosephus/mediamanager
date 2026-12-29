@@ -45,6 +45,20 @@ const relative = (filename: undefined | string) => path.relative(repositoryRoot,
 const description = (filename: string) => ({ filename, available: true, kind: 'file' });
 const digest = (bytes: BinaryLike) => createHash('sha256').update(bytes).digest('hex');
 
+test('the migration receiver retains OpenSSH as a provisioned dependency for every application consumer', async () => {
+  const receiver = 'tools/database/ssh-receiver.ts';
+  const source = await readFile(path.join(repositoryRoot, receiver), 'utf8');
+  for (const platform of ['linux', 'darwin', 'win32'] as const) {
+    const { tools } = analyzeJavaScriptDependencies(source, { platform, sourcePath: receiver });
+    assert.deepEqual(tools, ['ssh']);
+    const dependencies = { entries: [entry(otherPath, { imports: [receiver] }), entry(receiver, { test: false, tools })] };
+    const result = await classify({ dependencies, tracked: new Set([otherPath, receiver]), environment: {}, platform });
+    assert.equal(result.records[0].selected, true);
+    assert.deepEqual(result.records[0].tools, ['ssh']);
+    assert.deepEqual(result.records[0].reasons, []);
+  }
+});
+
 test('native shutdown requires taskkill only on a Windows runner', async () => {
   const helperPath = 'tools/compat/native-shutdown.ts';
   const helperSource = await readFile(path.join(repositoryRoot, helperPath), 'utf8');
@@ -333,7 +347,7 @@ test('CI statically resolves platform and provisioned-service guards without exe
 
 test('CI selection retains provisioned dependencies when the current environment has no executable or service', async () => {
   const classification = await classify({ dependencies: { entries: [entry(ownPath, {
-    services: ['postgres', 'dotnet'], tools: ['dotnet', 'ffmpeg', 'ffprobe', 'git', 'tar', 'openssl'],
+    services: ['postgres', 'dotnet'], tools: ['dotnet', 'ffmpeg', 'ffprobe', 'git', 'tar', 'openssl', 'ssh'],
   })] }, tracked: new Set([ownPath]), environment: {} });
   assert.equal(classification.records[0].selected, true);
   const errors = applyInputIdentity(classification, { entries: [{ filename: path.join(repositoryRoot, 'node_modules'),
