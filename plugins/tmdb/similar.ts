@@ -1,7 +1,8 @@
 import { ordinalIgnoreCaseKey } from '@mediamanager/plugin-sdk/storage/ordinal-comparer';
+import type { PluginSimilarItem, PluginSimilarProvider } from '@mediamanager/plugin-sdk/plugin-context';
 import { requiredTmdbFields, tmdbArray, tmdbFields } from './remote.js';
 import type { TmdbClient } from './client.js';
-import type { TmdbLogger, TmdbLookupInfo } from './provider-types.js';
+import type { TmdbLogger } from './provider-types.js';
 
 interface SimilarOptions {
   client?: Pick<TmdbClient, 'configuration' | 'recommendations'>;
@@ -18,7 +19,7 @@ function createTmdbSimilarProvider(itemType: 'Series' | 'Movie', { client, logge
       const days = Number(client?.configuration?.SimilarItemsCacheDays ?? 0);
       return days > 0 ? days * 86_400_000 : null;
     },
-    async *getReferences(item: TmdbLookupInfo, _query: unknown, signal?: AbortSignal) {
+    async *getReferences(item: Pick<PluginSimilarItem, 'ProviderIds'>, _query: unknown, signal?: AbortSignal) {
       const value = Object.entries(item.ProviderIds ?? {})
         .find(([name]) => ordinalKey(name) === ordinalKey('Tmdb'))?.[1];
       const text = String(value ?? '').trim();
@@ -46,7 +47,7 @@ function createTmdbSimilarProvider(itemType: 'Series' | 'Movie', { client, logge
         page++;
       }
     },
-  };
+  } satisfies PluginSimilarProvider;
 }
 
 export const createTmdbSeriesSimilarProvider = (options?: SimilarOptions) => createTmdbSimilarProvider('Series', options);
