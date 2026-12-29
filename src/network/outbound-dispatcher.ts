@@ -127,20 +127,30 @@ function connector(select: ReturnType<typeof outboundSelector>, lifetime: AbortS
   };
 }
 
+interface OutboundPolicy {
+  selector: ReturnType<typeof outboundSelector>;
+  agent: Agent;
+  requests: number;
+}
+
 export class OutboundRouting {
   #owner: ScopedDispatcher;
   #lifetime = new AbortController();
   #retiring = new Set<Agent>();
-  #selector: ReturnType<typeof outboundSelector>;
-  #agent: Agent;
+  #policy: OutboundPolicy;
+  // Plugin scopes re-enter the owner routing context. Keep the individual
+  // request's generation separate so a nested SDK call sees the same policy.
+  #request = new AsyncLocalStorage<{ policy?: OutboundPolicy }>();
+  get #current() { return this.#request.getStore()?.policy ?? this.#policy; }
   readonly transport: OutboundTransport = Object.freeze({
     pinned: (lookup: LookupFunction, signal?: AbortSignal | null) =>
-      new Agent({ connect: connector(this.#selector, this.#lifetime.signal, lookup, signal) }),
+      new Agent({ connect: connector(this.#current.selector, this.#lifetime.signal, lookup, signal) }),
     connection: (url: URL, lookup?: LookupFunction | null, signal?: AbortSignal) => {
       const { protocol, host, port } = url;
       const hostname = url.hostname.replace(/^\[|\]$/gu, '');
-      if (!this.#selector(protocol, hostname, Number(port) || (protocol === 'https:' ? 443 : 80))) return;
-      const connect = connector(this.#selector, this.#lifetime.signal, lookup, signal);
+      const { selector } = this.#current;
+      if (!selector(protocol, hostname, Number(port) || (protocol === 'https:' ? 443 : 80))) return;
+      const connect = connector(selector, this.#lifetime.signal, lookup, signal);
       const create: NonNullable<ReturnType<OutboundTransport['connection']>> = (_options, done) => {
         connect({ protocol, host, hostname, port }, (error, socket) => {
           // Node ignores the stream on a failed asynchronous connection.
@@ -154,8 +164,7 @@ export class OutboundRouting {
   });
 
   constructor(settings: OutboundSettings, environment: ProxyEnvironment) {
-    this.#selector = outboundSelector(settings, environment);
-    this.#agent = new Agent({ connect: connector(this.#selector, this.#lifetime.signal) });
+    this.#policy = this.#createPolicy(settings, environment);
     if (!installed) {
       installed = new ScopedDispatcher();
       setGlobalDispatcher(installed);
@@ -164,17 +173,38 @@ export class OutboundRouting {
     this.#owner.owners++;
   }
 
-  get agent() { return this.#agent; }
+  #createPolicy(settings: OutboundSettings, environment: ProxyEnvironment): OutboundPolicy {
+    const selector = outboundSelector(settings, environment);
+    return { selector, agent: new Agent({ connect: connector(selector, this.#lifetime.signal) }), requests: 0 };
+  }
+
+  get agent() { return this.#current.agent; }
   run<T>(operation: () => T) { return active.run(this, operation); }
 
+  async runRequest<T>(operation: () => Promise<T>) {
+    const policy = this.#policy;
+    const scope: { policy?: OutboundPolicy } = { policy };
+    policy.requests++;
+    try { return await this.run(() => this.#request.run(scope, operation)); }
+    finally {
+      // Detached tasks that outlive the response must follow later edits.
+      scope.policy = undefined;
+      if (--policy.requests === 0 && policy !== this.#policy) this.#drain(policy.agent);
+    }
+  }
+
+  #drain(agent: Agent) {
+    if (this.#lifetime.signal.aborted) return;
+    void agent.close().catch(() => {}).finally(() => this.#retiring.delete(agent));
+  }
+
   replace(settings: OutboundSettings, environment: ProxyEnvironment) {
-    const previous = this.#agent;
-    this.#selector = outboundSelector(settings, environment);
-    this.#agent = new Agent({ connect: connector(this.#selector, this.#lifetime.signal) });
-    this.#retiring.add(previous);
-    // Let existing response bodies drain, but never reuse a socket under a
-    // different policy, even for an otherwise identical origin.
-    void previous.close().catch(() => {}).finally(() => this.#retiring.delete(previous));
+    const previous = this.#policy;
+    this.#policy = this.#createPolicy(settings, environment);
+    this.#retiring.add(previous.agent);
+    // A redirect or freshly issued storage URL can still need another
+    // connection from the same IP after the administrator switches routes.
+    if (!previous.requests) this.#drain(previous.agent);
   }
 
   async close() {
@@ -185,6 +215,6 @@ export class OutboundRouting {
       installed = undefined;
       await this.#owner.close();
     }
-    await Promise.all([this.#agent, ...this.#retiring].map(agent => agent.destroy()));
+    await Promise.all([this.#policy.agent, ...this.#retiring].map(agent => agent.destroy()));
   }
 }

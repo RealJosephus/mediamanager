@@ -637,7 +637,7 @@ export async function createApplication(services?: ApplicationServices) {
   const webSockets = services.sessions ? createWebSocketServer({ ...services, get configuration() { return services.configuration; }, localization }) : undefined;
   const outboundProxy = services.outboundProxy;
   const scoped: typeof handler = outboundProxy
-    ? (request, response) => outboundProxy.run(() => handler(request, response)) : handler;
+    ? (request, response) => outboundProxy.runRequest(() => handler(request, response)) : handler;
   return { handler: scoped, localization, webSockets, beginClose, drainRequests,
     get implementedRoutes() { return routes.filter(route => route.isAdmitted?.() !== false).map(route => `${route.method} ${route.path}`); } };
 }

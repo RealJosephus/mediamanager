@@ -83,6 +83,7 @@ export class OutboundProxyStore {
   }
 
   run<T>(operation: () => T) { return this.#routing.run(operation); }
+  runRequest<T>(operation: () => Promise<T>) { return this.#routing.runRequest(operation); }
 
   async close() {
     this.#closed = true;
