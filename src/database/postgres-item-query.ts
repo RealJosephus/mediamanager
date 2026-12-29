@@ -2064,7 +2064,9 @@ function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
   }
 
   if (!includeOwnedItems) predicates.push(postgresExcludeOwnedItems('i'));
-  if (!includeOwnedItems && !includeAlternateVersions && !(query.isresumable && resumableMode === 'repository')) {
+  const detectDuplicates = query.isduplicate !== undefined;
+  const hideAlternates = !includeOwnedItems && !includeAlternateVersions && !(query.isresumable && resumableMode === 'repository');
+  if (hideAlternates && !detectDuplicates) {
     predicates.push(postgresExcludeAlternateVersions(database.schemaName, baseItems, 'i'));
   }
   if (playbackLeaves) {
@@ -2405,21 +2407,24 @@ function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
   if (startIndex) pagination += ` OFFSET ${bind(startIndex)}`;
 
   const boundedBoxMembership = boxSet.boundedMembership;
-  const detectDuplicates = query.isduplicate !== undefined;
   const ctes = [
     ...relationalCtes,
     ...(boundedBoxMembership?.ctes(predicates.filter((_predicate, index) => index !== boundedBoxMembership.visibilityPredicateIndex)) ?? []),
     `${detectDuplicates ? 'duplicate_scope' : 'filtered'} AS (\n  SELECT i.*${sourceExpansion ? ', source_child."Ordinal" AS "__source_ordinal", source_child."ParentOrdinal" AS "__source_parent_ordinal"' : ''}\n  FROM ${primaryItems} i\n  ${sourceExpansion}\n  WHERE ${predicates.join('\n    AND ')}\n)`,
   ];
   if (detectDuplicates) {
-    // Both sides must survive the user's library and policy filters. A
-    // presentation can hide independent copies, while a joined edition or a
-    // repeated playlist entry must never manufacture a second identity.
+    // Both sides must survive the user's library and policy filters. Emby
+    // counts physical versions as well as movies sharing provider IDs, but
+    // returns the primary movie in the user grid. Repeated links to the same
+    // item never make an additional copy.
     const join = nativeItemsPlan
       ? 'CROSS JOIN LATERAL unnest(d."__ProviderKeys", d."__ProviderValues") p("ProviderId","ProviderValue")'
       : `JOIN ${providers} p ON ${sql.guidLower('p."ItemId"')} = ${sql.guidLower('d."Id"')}`;
     const provider = ordinalKey('p."ProviderId"');
     const identity = ordinalKey('p."ProviderValue"');
+    const visible = hideAlternates ? postgresExcludeAlternateVersions(database.schemaName, baseItems, 'd') : 'TRUE';
+    const representative = groupByPresentationKey && query.isduplicate
+      ? `AND (members.winner IS NULL OR members.winner = ${normalizedId('d."Id"')})` : '';
     ctes.push(`duplicate_keys AS MATERIALIZED (
       SELECT DISTINCT d."Id", ${leafType('d')} AS kind, ${provider} AS provider, ${identity} AS external_id
       FROM duplicate_scope d ${join}
@@ -2427,12 +2432,25 @@ function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
         AND ${provider} = ANY(${bindOrdinalArray(['Imdb', 'Tmdb', 'Tvdb'])})
         AND ${project('p."ProviderValue"')} IS NOT NULL AND btrim(${project('p."ProviderValue"')}) NOT IN ('', '0')
     )`, `duplicate_matches AS (
-      SELECT kind, provider, external_id FROM duplicate_keys GROUP BY kind, provider, external_id HAVING count(*) > 1
+      SELECT kind, provider, external_id, min(${normalizedId('"Id"')} COLLATE "C") AS winner
+      FROM duplicate_keys GROUP BY kind, provider, external_id HAVING count(*) > 1
+    )`, `duplicate_members AS (
+      SELECT k."Id", min(m.winner) AS winner FROM duplicate_keys k
+      JOIN duplicate_matches m USING (kind, provider, external_id) GROUP BY k."Id"
+    )`, `duplicate_versions AS (
+      SELECT DISTINCT ${normalizedId('v."PrimaryVersionId"')} AS parent, ${normalizedId('v."TopParentId"')} AS library,
+        ${leafType('v')} AS kind
+      FROM duplicate_scope v WHERE v."PrimaryVersionId" IS NOT NULL
+        AND ${normalizedId('v."PrimaryVersionId"')} <> ${normalizedId('v."Id"')}
+        AND ${leafType('v')} IN ('Movie','Episode','Video')
     )`, `filtered AS (
-      SELECT d.* FROM duplicate_scope d WHERE ${query.isduplicate ? '' : 'NOT '}EXISTS (
-        SELECT 1 FROM duplicate_keys k JOIN duplicate_matches USING (kind, provider, external_id)
-        WHERE k."Id" = d."Id"
-      )
+      SELECT d.* FROM duplicate_scope d
+      LEFT JOIN duplicate_members members ON members."Id" = d."Id"
+      LEFT JOIN duplicate_versions versions ON versions.parent = ${normalizedId('d."Id"')}
+        AND versions.library IS NOT DISTINCT FROM ${normalizedId('d."TopParentId"')}
+        AND versions.kind = ${leafType('d')}
+      WHERE ${visible} AND ${query.isduplicate ? '' : 'NOT '}(members."Id" IS NOT NULL OR versions.parent IS NOT NULL)
+        ${representative}
     )`);
   }
   const groupResults = (groupByPresentationKey && !query.isduplicate) || query.groupprogramsbyseries;

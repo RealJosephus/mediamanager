@@ -86,15 +86,15 @@ test('Emby media menus and item filters share the authorized stream scope', asyn
   assert.deepEqual(await keys('/Items', '&Ids=' + movie + '&GroupItemsIntoCollections=true', undefined, false), [movie]);
 });
 
-test('duplicate films have independent visible identities before alphabet, count and page selection', async t => {
+test('duplicate films project visible provider matches and multiple versions before alphabet, counts and paging', async t => {
   const { database, origin, login, readerLogin } = await setupItemLibrary(t, { saveLocal: false });
   const namesake = randomUUID(), edition = randomUUID();
   for (const [Id, Name, code, primary] of [
     [ids.movie, 'Valley', '12', null], [ids.hidden, 'Delta', '12', null],
-    [namesake, 'Valley', '35', null], [edition, 'Valley extended', '35', namesake],
+    [namesake, 'Sunlit quay', '35', null], [edition, 'Sunlit quay extended', '35', namesake],
   ] as const) {
     const data = { Name, SortName: Name.toLowerCase(), CleanName: Name.toLowerCase(),
-      ProductionYear: 2020, PresentationUniqueKey: 'film-' + code, PrimaryVersionId: primary };
+      ProductionYear: 2020, PresentationUniqueKey: primary ?? Id, PrimaryVersionId: primary };
     if (Id === namesake || Id === edition) {
       await database.insert('BaseItems', row(Name, 'Movies.Movie', { ...data, Id, ParentId: ids.folder,
         TopParentId: ids.folder, MediaType: 'Video', Path: 'Z:\\EditMedia\\' + Name + '.mkv' }));
@@ -107,9 +107,9 @@ test('duplicate films have independent visible identities before alphabet, count
   const ItemValueId = randomUUID();
   await database.insert('ItemValues', { ItemValueId, Type: 4, Value: 'secret', CleanValue: 'secret' });
   await database.insert('ItemValuesMap', { ItemId: ids.hidden, ItemValueId });
-  const read = async (tail = '', token = readerLogin.AccessToken, path = '/Items', emby = true) => {
+  const read = async (tail = '', token = readerLogin.AccessToken, path = '/Items', emby = true, duplicate = true) => {
     const response = await fetch(origin + (emby ? '/emby' : '') + path +
-      '?Recursive=true&IncludeItemTypes=Movie&SortBy=SortName&IsDuplicate=true' + tail, {
+      '?Recursive=true&IncludeItemTypes=Movie&SortBy=SortName&IsDuplicate=' + duplicate + tail, {
       signal: t.signal, headers: { Authorization: 'MediaBrowser Client="' + (emby ? 'Emby Web' : 'Jellyfin Web') +
         '", Device="Test", DeviceId="duplicate-filter", Version="4.9.1.0", Token="' + token + '"' },
     });
@@ -120,14 +120,19 @@ test('duplicate films have independent visible identities before alphabet, count
   const id = (value: string) => value.replaceAll('-', '');
   const listed = (page: { Items: { Id: string }[] }) => page.Items.map(item => item.Id);
   const path = '/Users/' + readerLogin.User.Id + '/Items';
-  assert.deepEqual(listed(await read('', undefined, path)), [id(ids.hidden), id(ids.movie)]);
-  assert.deepEqual(listed(await read('', login.AccessToken)), []);
-  assert.deepEqual(await read('', undefined, '/Items/Prefixes'), [{ Name: 'D' }, { Name: 'V' }]);
+  assert.deepEqual(listed(await read('', undefined, path)), [id(namesake), id(ids.movie)]);
+  assert.deepEqual(listed(await read('', login.AccessToken)), [id(namesake)]);
+  assert.deepEqual(listed(await read('', login.AccessToken, '/Items', true, false)), [id(ids.movie)]);
+  assert.deepEqual(listed(await read('', undefined, path, true, false)), []);
+  assert.deepEqual(await read('', undefined, '/Items/Prefixes'), [{ Name: 'S' }, { Name: 'V' }]);
   assert.deepEqual(await read('&NameStartsWithOrGreater=V&Limit=0'), { Items: [], TotalRecordCount: 1 });
   const page = await read('&StartIndex=1&Limit=1');
   assert.equal(page.TotalRecordCount, 2);
   assert.deepEqual(listed(page), [id(ids.movie)]);
-  assert.ok(listed(await read('', undefined, '/Items', false)).includes(id(namesake)));
+  assert.deepEqual(listed(await read('', undefined, '/Items', false)), [id(ids.hidden), id(namesake), id(ids.movie)]);
+  await database.insert('ItemValuesMap', { ItemId: edition, ItemValueId });
+  assert.deepEqual(listed(await read('', login.AccessToken)), [], 'an inaccessible version cannot flag its primary');
+  assert.deepEqual(listed(await read('', undefined, path)), [id(namesake), id(ids.movie)]);
 });
 
 test('Emby song filters distinguish lyrics from subtitles before counts and paging', async t => {

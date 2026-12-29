@@ -802,6 +802,37 @@ test('real PostgreSQL child source groups deduplicate within each source and pre
   assert.deepEqual(hydrated.at(-1), [zulu, secondOnly], 'only the cross-folder page is hydrated');
 });
 
+test('real PostgreSQL duplicate pages keep version families local to the visible movie library', {
+  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,
+}, async t => {
+  const schema = `duplicate_movies_${randomUUID().replaceAll('-', '').slice(0, 16)}`;
+  const postgres = await PostgresDatabase.open({
+    connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES, schema, create: true,
+  });
+  t.after(async () => {
+    await postgres.client.query(`DROP SCHEMA "${schema}" CASCADE`);
+    await postgres.client.query(`DROP SCHEMA "${schema}__mm" CASCADE`);
+    await postgres.close();
+  });
+  const [library, other, original, alternate, third, namesake, foreign] = Array.from({ length: 7 }, () => randomUUID());
+  for (const [Id, TopParentId, PrimaryVersionId] of [
+    [original, library, null], [alternate, library, original], [third, library, original],
+    [namesake, library, null], [foreign, other, namesake],
+  ] as const) {
+    await postgres.insert('BaseItems', item(Id, 'Movies.Movie', {
+      TopParentId, PrimaryVersionId, ProductionYear: 2020, PresentationUniqueKey: PrimaryVersionId ?? Id,
+    }));
+  }
+  const options = { groupByPresentationKey: true };
+  const matches = await queryPostgresItemPage(postgres, { isduplicate: true, limit: 1 }, options);
+  assert.equal(matches.total, 1);
+  assert.deepEqual(matches.rows.map(row => row.Id), [original]);
+  const scoped = { excludeitemids: [alternate, third, foreign] };
+  assert.equal((await queryPostgresItemPage(postgres, { ...scoped, isduplicate: true }, options)).total, 0);
+  const unique = await queryPostgresItemPage(postgres, { ...scoped, isduplicate: false }, options);
+  assert.deepEqual(new Set(unique.rows.map(row => row.Id)), new Set([original, namesake]));
+});
+
 test('real PostgreSQL date boundaries compare native short and ISO strings without losing 100ns precision', {
   skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,
 }, async t => {
