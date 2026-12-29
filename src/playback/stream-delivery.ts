@@ -41,8 +41,9 @@ export function bindStreamDelivery(route?: string, window?: string, tracks?: str
   if (window === undefined && tracks === undefined) return { route };
   const parsed = /^(\d+)-(\d+)$/u.exec(window ?? '');
   const start = Number(parsed?.[1]), end = Number(parsed?.[2]);
-  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end - start < 4 || end - start >= 128 * 1024 * 1024) {
-    throw new BindingError('mkvWindow', 'Expected a closed Cluster byte window of at most 128 MiB.');
+  // Even an empty Cluster needs its five-byte header and a Timestamp element.
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end - start < 6 || end - start >= 128 * 1024 * 1024) {
+    throw new BindingError('mkvWindow', 'Expected a closed Cluster window between 7 bytes and 128 MiB.');
   }
   const keep = tracks && !/\s/u.test(tracks) ? parseKeepTracksParam(tracks) : undefined;
   if (!keep) throw new BindingError('mkvTracks', 'Expected up to 255 comma-separated Matroska track numbers from 1 to 4294967295.');

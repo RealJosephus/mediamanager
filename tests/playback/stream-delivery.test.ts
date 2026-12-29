@@ -43,6 +43,13 @@ test('a stream request selects exactly one representation before opening storage
     assert.throws(() => bind(invalid), BindingError);
   }
   for (const suffix of ['', '&mkvLayout=sparse']) assert.throws(() => bind(compact + suffix, 'bytes=8-40'), BindingError);
+  const start = 2 ** 32;
+  for (const route of ['auto', 'server', 'proxy']) for (const layout of [undefined, 'sparse']) {
+    const window = (size: number) => bindStreamDelivery(route, `${start}-${start + size - 1}`, '1', layout);
+    for (const size of [4, 5, 6, 128 * 1024 * 1024 + 1]) assert.throws(() => window(size), BindingError);
+    for (const size of [7, 128 * 1024 * 1024]) assert.equal(window(size)?.window?.end, start + size - 1);
+    assert.deepEqual(bind('streamDelivery=' + route, 'bytes=0-4'), { route });
+  }
 });
 
 test('HTTP Cluster reads use the original source user agent and HEAD releases the lease without pulling media', async t => {
@@ -729,8 +736,6 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
     assert.equal(result.includes(Buffer.from([0x24, 0x25, 0x26])), false);
   }
   assert.throws(() => bindStreamDelivery('auto', undefined, undefined, 'sparse'));
-  assert.throws(() => bindStreamDelivery('auto', '0-3', '1', 'sparse'));
-  assert.throws(() => bindStreamDelivery('auto', '0-3', '1'));
   assert.throws(() => bindStreamDelivery('auto', '0-23', '1', 'other'));
   for (const size of [0xff, 0x80 | payload.length]) {
     bytes[4] = size;
