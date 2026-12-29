@@ -1,6 +1,7 @@
 import { decodeNativeTextBytes, nativeTextBytes, nativeTextProjection, nativeTextOrdinalIgnoreCaseKey } from './native-text.js';
 import { nativeTextSql } from './native-text-sql.js';
 import { liveChannelEnabled, liveChannelRank } from './live-tv-channel-preferences.js';
+import { embyFormatKeys, mediaFacetSource } from './postgres-media-facets.js';
 import { quoteIdentifier as q } from './model.js';
 import { randomUUID } from 'node:crypto';
 import { failureProperty, operationFailure } from '../core/operation-failure.js';
@@ -69,7 +70,7 @@ const SUPPORTED_FILTERS = new Set<string>([
   'isresumable', 'namestartswith', 'namestartswithorgreater', 'namelessthan', 'searchterm',
   'artiststartswithorgreater', 'albumartiststartswithorgreater',
   'ismissing', 'locationtypes', 'excludelocationtypes', 'minwidth', 'minheight', 'maxwidth',
-  'maxheight', 'is3d', 'videotypes', 'audiolanguages', 'subtitlelanguages', 'hassubtitles',
+  'maxheight', 'is3d', 'videotypes', 'audiolanguages', 'subtitlelanguages', 'hassubtitles', ...embyFormatKeys,
   'startindex', 'limit', 'sortby', 'sortorder', 'enabletotalrecordcount', 'enableimages',
   'enableuserdata', 'enableimagetypes', 'imagetypelimit', 'fields', 'recursive', 'parentid',
   'userid', 'collapseboxsetitems', 'filters', 'isplayed', 'isunaired', 'isplaceholder',
@@ -1202,7 +1203,7 @@ function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
       WHERE position(format_pattern."Value" IN COALESCE(${alias}."Data", '\\x'::bytea)) > 0)`));
   }
   let streamFilterIndex = 0;
-  const streamExists = (streamType: number, languages?: readonly string[]) => {
+  const streamExists = (streamType: number | typeof embyFormatKeys[number], languages?: readonly string[]) => {
     const suffix = streamFilterIndex++;
     const language = languages?.length
       ? ` AND (stream."Language" = ANY(${bindNativeArray(languages.filter(value => value !== 'und'), 'stream languages')})${languages.includes('und') ? ' OR stream."Language" IS NULL OR stream."Language" = \'\'' : ''})`
@@ -1215,11 +1216,21 @@ function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
     const linkedAncestorsName = `stream_linked_ancestors_${suffix}`;
     const seamName = `stream_seam_${suffix}`;
     const foldersName = `stream_folders_${suffix}`;
-    relationalCtes.push(`${directName}("Id") AS (
-      SELECT DISTINCT ${normalizedId('stream."ItemId"')}
-      FROM ${streams} stream
-      WHERE stream."StreamType" = ${bind(streamType)}${language}
-    )`);
+    if (typeof streamType === 'string') {
+      const format = streamType;
+      const facet = mediaFacetSource(database.schemaName, format);
+      const wanted = bindNativeArray(query[format]!.map(value => value.toLowerCase()), format);
+      relationalCtes.push(`${directName}("Id") AS (
+        SELECT DISTINCT ${normalizedId(facet.owner)} FROM ${facet.from}
+        WHERE ${facet.where} AND ${fromProject(`lower((${facet.value}) COLLATE "C")`)} = ANY(${wanted})
+      )`);
+    } else {
+      relationalCtes.push(`${directName}("Id") AS (
+        SELECT DISTINCT ${normalizedId('stream."ItemId"')}
+        FROM ${streams} stream
+        WHERE stream."StreamType" = ${bind(streamType)}${language}
+      )`);
+    }
     relationalCtes.push(`${leavesName}("Id") AS (
       SELECT "Id" FROM ${directName}
       UNION
@@ -1287,6 +1298,7 @@ function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
   }
   if (query.subtitlelanguages?.length) predicates.push(streamExists(2, query.subtitlelanguages));
   if (query.audiolanguages?.length) predicates.push(streamExists(0, query.audiolanguages));
+  for (const key of embyFormatKeys) if (query[key]?.length) predicates.push(streamExists(key));
 
   if (query.isplaceholder !== undefined) {
     const expression = itemOrDescendantMatches(hasDataMarker('IsPlaceHolder":true'));

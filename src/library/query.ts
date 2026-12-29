@@ -1,5 +1,6 @@
 import { cleanValue, guid, idKey, libraryError, repositoryCleanName, repositoryValue, unsupported } from './records.js';
 import { BindingError } from '../http/binding.js';
+import { embyFormatKeys, type EmbyFormatKey, type EmbyMediaFacet } from '../database/postgres-media-facets.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { parseInvariantDate } from '../core/invariant-date-parse.js';
 import { getRatingScore } from '../core/localization-data.js';
@@ -34,7 +35,21 @@ const integers = new Set(['startindex', 'limit', 'indexnumber', 'parentindexnumb
 const doubles = new Set(['mincommunityrating', 'mincriticrating'] as const);
 const strings = new Set(['parentid', 'userid', 'adjacentto', 'searchterm', 'namestartswith', 'namestartswithorgreater', 'namelessthan', 'minpremieredate', 'maxpremieredate', 'mindatelastsaved', 'mindatelastsavedforuser', 'minofficialrating', 'maxofficialrating', 'person'] as const);
 type SetMember<Values> = Values extends ReadonlySet<infer Value> ? Value : never;
-export type EmbyFacetPage = EmbyTagPage | {
+const formatKeys = new Set(embyFormatKeys);
+export type EmbyMediaPage = {
+  facet: 'media';
+  field: EmbyMediaFacet;
+  ids?: readonly string[];
+  startIndex: number;
+  limit?: number;
+  descending: boolean;
+  searchTerm?: string;
+  startsWith?: string;
+  lowerBound?: string;
+  upperBound?: string;
+  enableTotalRecordCount: boolean;
+};
+export type EmbyFacetPage = EmbyTagPage | EmbyMediaPage | {
   facet: 'years' | 'ratings';
   startIndex: number;
   limit?: number;
@@ -58,7 +73,7 @@ export interface EmbyTagPage {
 
 type QueryFlag = SetMember<typeof bools> | 'wassearched' | 'canedititems' | 'groupprogramsbyseries' | 'isneworpremiere' | 'hasaired' | 'isresumable'
   | 'isfolder' | 'projecttomedia' | 'likes' | 'favoriteorlikes' | 'isspecialepisode' | 'isstandalonespecial';
-type QueryList = Exclude<keyof typeof arrays, 'years'> | 'sortby' | 'sortorder' | 'videotypes' | 'seriesstatuses'
+type QueryList = EmbyFormatKey | Exclude<keyof typeof arrays, 'years'> | 'sortby' | 'sortorder' | 'videotypes' | 'seriesstatuses'
   | 'imagetypes' | 'audiolanguages' | 'subtitlelanguages' | 'artists' | 'albums' | 'genres' | 'studios' | 'tags' | 'officialratings'
   | 'personids' | 'persontypes' | 'albumids' | 'artistids' | 'albumartistids' | 'contributingartistids' | 'excludeartistids'
   | 'genreids' | 'studioids' | 'listitemids' | 'tagids';
@@ -344,6 +359,11 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
     const key = name.toLowerCase();
     // Only Emby binds IsFolder directly. Jellyfin binds Filters=IsFolder.
     if (transport.has(key) || !embyClient && key === 'isfolder') continue;
+    if (embyClient && hasValue(formatKeys, key)) {
+      const formats = queryValues(raw).flatMap(value => String(value ?? '').split(',')).map(value => value.trim()).filter(Boolean);
+      if (formats.length) (query[key] ??= []).push(...formats);
+      continue;
+    }
     if (embyClient && (key === 'listitemids' || key === 'tagids')) {
       const ids = queryValues(raw).flatMap(value => String(value ?? '').split(',')).map(value => value.trim()).filter(Boolean);
       if (ids.length) (query[key] ??= []).push(...ids.map(guid));

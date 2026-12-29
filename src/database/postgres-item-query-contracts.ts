@@ -1,4 +1,5 @@
 import type { PostgresRow } from './postgres-contracts.js';
+import type { EmbyFormatKey } from './postgres-media-facets.js';
 
 type ItemQueryFlag = 'islocked' | 'isseries' | 'isfolder' | 'ismovie' | 'isairing' | 'hasaired'
   | 'hasdeadparentid' | 'isdeadgenre' | 'isdeadstudio' | 'hasoverview' | 'hasimdbid' | 'hastmdbid'
@@ -8,7 +9,7 @@ type ItemQueryFlag = 'islocked' | 'isseries' | 'isfolder' | 'ismovie' | 'isairin
   | 'ishd' | 'is4k' | 'hasofficialrating' | 'hasparentalrating' | 'hasthemesong' | 'hasthemevideo'
   | 'hasspecialfeature' | 'hastrailer' | 'wassearched' | 'canedititems' | 'groupprogramsbyseries' | 'isneworpremiere';
 
-type ItemQueryList = 'ids' | 'listitemids' | 'tagids' | 'excludeitemids' | 'includeitemtypes' | 'excludeitemtypes' | 'mediatypes'
+type ItemQueryList = EmbyFormatKey | 'ids' | 'listitemids' | 'tagids' | 'excludeitemids' | 'includeitemtypes' | 'excludeitemtypes' | 'mediatypes'
   | 'channelids' | 'albumids' | 'audiolanguages' | 'subtitlelanguages' | 'fields'
   | 'officialratings' | 'personids' | 'persontypes' | 'artistids' | 'artistcleannames' | 'albumartistids'
   | 'contributingartistids' | 'excludeartistids' | 'genreids' | 'studioids' | 'studionames' | 'studiocleannames';

@@ -2,6 +2,9 @@ import { quoteIdentifier as q } from '../database/model.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
 import { nativeTextBytes, decodeNativeTextBytes } from '../database/native-text.js';
 import { buildPostgresItemPageQuery } from '../database/postgres-item-query.js';
+import { mediaFacetSource } from '../database/postgres-media-facets.js';
+import { loadLocalizationData } from '../core/localization-data.js';
+import type { EmbyMediaPage } from './query.js';
 import { resolvePostgresSearchCollation, releasePostgresSearchCollation } from './postgres-search-provider.js';
 import type { SearchCollationScope } from './postgres-search-provider.js';
 import type { PostgresDatabase } from '../database/postgres.js';
@@ -24,7 +27,67 @@ type FilterFacetRow = { Kind: TextFacet | 'Years'; Value: Buffer | null; Name: n
   | { Kind: LanguageFacet; Value: Buffer | null; Name: Buffer | null };
 type LanguageChoice = string | null | { Name: string; Value: string | null };
 
-type EmbyFilterPage = Exclude<import('./query.js').EmbyFacetPage, { facet: 'tags' }>;
+type EmbyFilterPage = Exclude<import('./query.js').EmbyFacetPage, { facet: 'tags' | 'media' }>;
+
+/** Scope before extracting formats. Multiple tracks or alternate files can
+ * contribute the same menu value, but never consume a second page slot. */
+export async function queryEmbyMediaPage(database: PostgresDatabase, plan: ItemQuerySql, page: EmbyMediaPage, signal?: AbortSignal) {
+  const values = [...plan.values];
+  const bind = (value: unknown) => '$' + values.push(value);
+  const sql = nativeTextSql(database.schemaName);
+  const source = mediaFacetSource(database.schemaName, page.field);
+  const fold = (value: string) => sql.ordinalIgnoreCaseKey(sql.fromProjection(value));
+  let label = 'upper(id COLLATE "C")', names = '';
+  if (page.field.endsWith('languages')) {
+    const resolver = loadLocalizationData().languageResolverData();
+    const aliases = bind(resolver.aliases.map(nativeTextBytes)), display = bind(resolver.displayNames.map(nativeTextBytes));
+    names = `LEFT JOIN (
+      SELECT DISTINCT ON (${sql.ordinalIgnoreCaseKey('alias')}) ${sql.ordinalIgnoreCaseKey('alias')} AS key, name
+      FROM unnest(${aliases}::bytea[], ${display}::bytea[]) WITH ORDINALITY AS labels(alias, name, ordinal)
+      ORDER BY ${sql.ordinalIgnoreCaseKey('alias')}, ordinal
+    ) labels ON labels.key = ${fold('id')}`;
+    label = `COALESCE(${sql.projection('labels.name')}, CASE WHEN id = 'und' THEN 'Undetermined' ELSE id END)`;
+  } else if (page.field === 'extendedvideotypes') {
+    label = `CASE id WHEN 'None' THEN 'SDR' WHEN 'DolbyVision' THEN 'Dolby Vision'
+      WHEN 'Hdr10' THEN 'HDR 10' WHEN 'Hdr10Plus' THEN 'HDR 10+' WHEN 'HyperLogGamma' THEN 'HLG' ELSE id END`;
+  } else if (page.field === 'audiolayouts') {
+    label = `CASE id WHEN 'mono' THEN 'Mono' WHEN 'stereo' THEN 'Stereo' ELSE id END`;
+  }
+  const filters: string[] = [];
+  if (page.ids?.length) {
+    filters.push(`${fold('id')} IN (SELECT ${sql.ordinalIgnoreCaseKey('requested')} FROM unnest(${bind(page.ids.map(nativeTextBytes))}::bytea[]) selected(requested))`);
+  }
+  const target = (value: string) => sql.ordinalIgnoreCaseKey(bind(nativeTextBytes(value)) + '::bytea');
+  const name = fold('name');
+  if (page.searchTerm) {
+    const term = target(page.searchTerm);
+    filters.push(`(position(${term} in ${name}) > 0 OR position(${term} in ${fold('id')}) > 0)`);
+  }
+  if (page.startsWith) filters.push(`position(${target(page.startsWith)} in ${name}) = 1`);
+  if (page.lowerBound) filters.push(`${name} >= ${target(page.lowerBound)}`);
+  if (page.upperBound) filters.push(`${name} < ${target(page.upperBound)}`);
+  const order = page.descending ? 'DESC' : 'ASC';
+  const paging = `OFFSET ${bind(page.startIndex)} LIMIT ${bind(page.limit ?? null)}`;
+  const count = page.enableTotalRecordCount ? 'SELECT count(*)::integer AS total FROM choices' : 'SELECT 0::integer AS total';
+  const text = `WITH visible AS (${plan.text}), identities AS (
+      SELECT DISTINCT ${source.value} AS id FROM ${source.from} JOIN visible
+        ON ${sql.guidKey(source.owner)} = ${sql.guidKey('visible."Id"')}
+      WHERE ${source.where}
+    ), named AS (
+      SELECT id, ${label} AS name FROM identities ${names}
+      WHERE id IS NOT NULL AND id <> '' AND position(',' in id) = 0
+    ), choices AS (
+      SELECT id, name, ${name} AS ordering FROM named ${filters.length ? 'WHERE ' + filters.join(' AND ') : ''}
+    ), requested AS (
+      SELECT * FROM choices ORDER BY ordering ${order}, id COLLATE "C" ${order} ${paging}
+    ), counts AS (${count})
+    SELECT ${sql.fromProjection('id')} AS id, ${sql.fromProjection('name')} AS name, total
+      FROM counts LEFT JOIN requested ON true ORDER BY ordering ${order}, requested.id COLLATE "C" ${order}`;
+  const { rows } = await database.client.query<{ id: Buffer | null; name: Buffer | null; total: number }>({ text, values, signal });
+  return { Items: rows.flatMap(row => row.id && row.name ? [{
+    Id: decodeNativeTextBytes(row.id), Name: decodeNativeTextBytes(row.name),
+  }] : []), TotalRecordCount: rows[0]?.total ?? 0 };
+}
 
 /** Emby lists these values as separate name-only pages. Apply the media
  * predicates before DISTINCT, including the account's visibility plan. */

@@ -84,7 +84,8 @@ import { visitPostgresPeople } from './postgres-people-query.js';
 import type { PeopleDiscoveryInput } from './postgres-people-query.js';
 import { visitPostgresMovieRecommendations } from './postgres-movie-recommendations.js';
 import { dtoItemCountKinds, queryPostgresDtoItemCounts, queryPostgresLibraryCounts } from './postgres-dto-item-counts-query.js';
-import { queryEmbyFilterPage, queryPostgresItemFilters } from './postgres-item-filters-query.js';
+import { queryEmbyFilterPage, queryEmbyMediaPage, queryPostgresItemFilters } from './postgres-item-filters-query.js';
+import { embyFormatKeys } from '../database/postgres-media-facets.js';
 import { querySuggestions } from './suggestions.js';
 import { queryYears } from './years.js';
 import { createYearSpecialChildren } from './year-user-view-source.js';
@@ -378,7 +379,7 @@ type ItemQueryRequestOptions = UserRequestOptions & {
   visitNativePage?: (items: readonly NativeItemEntity[]) => Promise<void>;
   sessionQueue?: readonly { id: string; occurrence: string }[];
   homeSection?: HomeSectionOptions;
-  aggregateFacets?: boolean;
+  aggregateFacets?: boolean | 'media';
   playedFolderScope?: ItemQueryOptions['playedFolderScope']; checkParentAccess?: boolean;
 };
 type PageProjection<Result = unknown> = (database: PostgresDatabase, plan: ItemQuerySql,
@@ -1851,14 +1852,21 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     // metadata filters are independent of the items that grant visibility.
     const tags = page.facet === 'tags' ? embyTagScope(input) : undefined;
     const controls = new Set(['limit', 'startindex', 'sortby', 'sortorder', 'fields', 'enabletotalrecordcount',
-      'recursive', 'collapseboxsetitems', 'groupprogramsbyseries', page.facet === 'years' ? 'years' : 'officialratings']);
+      'recursive', 'collapseboxsetitems', 'groupprogramsbyseries', 'outerids',
+      page.facet === 'media' ? page.field : page.facet === 'years' ? 'years' : 'officialratings']);
+    if (page.facet === 'media') {
+      for (const name of ['streamtype', 'searchterm', 'namestartswith', 'namestartswithorgreater', 'namelessthan']) controls.add(name);
+      controls.delete('recursive');
+    }
     const media = tags?.media ?? new URLSearchParams([...input].filter(([key]) => !controls.has(key.toLowerCase())));
-    media.set('Recursive', 'true');
+    if (![...media.keys()].some(key => key.toLowerCase() === 'recursive')) media.set('Recursive', 'true');
     media.set('CollapseBoxSetItems', 'false');
     let result: { Items: { Name: string; Id?: string }[]; TotalRecordCount: number } = { Items: [], TotalRecordCount: 0 };
-    await this.#queryItems(media, { user, signal, isApiKey, embyClient: true, aggregateFacets: true }, async (db, plan) => {
+    await this.#queryItems(media, { user, signal, isApiKey, embyClient: true, aggregateFacets: page.facet === 'media' ? 'media' : true }, async (db, plan) => {
       if (tags && !tags.matches) return;
-      result = page.facet === 'tags' ? await queryEmbyTags(db, plan, page, signal) : await queryEmbyFilterPage(db, plan, page, signal);
+      result = page.facet === 'tags' ? await queryEmbyTags(db, plan, page, signal)
+        : page.facet === 'media' ? await queryEmbyMediaPage(db, plan, page, signal)
+          : await queryEmbyFilterPage(db, plan, page, signal);
     });
     return result;
   }
@@ -4047,8 +4055,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       randomSeed: homeSection?.randomSeed,
       userId: user?.Id,
       includeOwnedItems: tvRoot || repositoryQuery && (query.ishd !== undefined || query.is4k !== undefined || query.is3d !== undefined
-        || Boolean(query.videotypes?.length || query.hassubtitles !== undefined || query.audiolanguages?.length || query.subtitlelanguages?.length)),
-      includeAlternateVersions: tvRoot || repositoryQuery && query.isresumable === true,
+        || Boolean(query.videotypes?.length || query.hassubtitles !== undefined || query.audiolanguages?.length || query.subtitlelanguages?.length)
+        || embyFormatKeys.some(key => query[key]?.length)),
+      includeAlternateVersions: aggregateFacets === 'media' || tvRoot || repositoryQuery && query.isresumable === true,
       groupByPresentationKey,
       nameAccessTypes,
       searchScores: searchScores ? [...searchScores].map(([id, score]) => ({ id, score })) : null,

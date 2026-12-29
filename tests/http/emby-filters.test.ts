@@ -6,6 +6,76 @@ import { ids, row, setupItemLibrary } from './library-media-fixture.ts';
 
 export const requiredValidationServices = ['postgres'];
 
+test('Emby media menus and item filters share the authorized stream scope', async t => {
+  const { database, origin, login, readerLogin } = await setupItemLibrary(t, { saveLocal: false });
+  await database.insertBatch('AncestorIds', [ids.movie, ids.hidden].map(ItemId =>
+    postgresTestRow('AncestorIds', { ItemId, ParentItemId: ids.folder })));
+  for (const [Id, Container] of [[ids.movie, 'MKV'], [ids.hidden, 'mp4']]) {
+    await database.update('BaseItems', { Id }, { PresentationUniqueKey: Id, Data: JSON.stringify({ Container, VideoType: 'VideoFile' }) });
+  }
+  const ItemValueId = randomUUID();
+  await database.insert('ItemValues', { ItemValueId, Type: 4, Value: 'secret', CleanValue: 'secret' });
+  await database.insert('ItemValuesMap', { ItemId: ids.hidden, ItemValueId });
+  await database.insertBatch('MediaStreamInfos', [
+    { ItemId: ids.movie, StreamIndex: 0, StreamType: 1, Codec: 'hevc', ColorTransfer: 'smpte2084', Hdr10PlusPresentFlag: true },
+    { ItemId: ids.movie, StreamIndex: 1, StreamType: 0, Codec: 'AAC', Language: 'eng', ChannelLayout: 'stereo' },
+    { ItemId: ids.movie, StreamIndex: 2, StreamType: 0, Codec: 'aac', Language: 'jpn', Channels: 2 },
+    { ItemId: ids.movie, StreamIndex: 3, StreamType: 2, Codec: 'ass', Language: 'zho' },
+    { ItemId: ids.hidden, StreamIndex: 0, StreamType: 1, Codec: 'h264' },
+    { ItemId: ids.hidden, StreamIndex: 1, StreamType: 0, Codec: 'ac3', Channels: 6, ChannelLayout: '5.1' },
+    { ItemId: ids.hidden, StreamIndex: 2, StreamType: 2, Codec: 'subrip', Language: 'eng' },
+  ].map(row => postgresTestRow('MediaStreamInfos', row)));
+  const get = (path: string, extra = '', token = readerLogin.AccessToken, emby = true) => fetch(origin +
+    (emby ? '/emby' : '') + path + '?Recursive=true&IncludeItemTypes=Movie&EnableImages=false' + extra, {
+    signal: t.signal, headers: { Authorization: 'MediaBrowser Client="' + (emby ? 'Emby Web' : 'Jellyfin Web') +
+      '", Device="Test", DeviceId="format-filter", Version="4.9.1.0", Token="' + token + '"' },
+  });
+  const page = async (path: string, extra = '', token?: string, emby = true) => {
+    const response = await get(path, extra, token, emby);
+    const text = await response.text();
+    assert.equal(response.status, 200, path + extra + ': ' + text);
+    return JSON.parse(text) as { Items: { Name: string; Id: string }[]; TotalRecordCount: number };
+  };
+  const keys = async (...args: Parameters<typeof page>) => (await page(...args)).Items.map(item => item.Id);
+  const movie = ids.movie.replaceAll('-', ''), hidden = ids.hidden.replaceAll('-', '');
+  for (const [route, choices] of [
+    ['/Containers', ['mkv']], ['/AudioCodecs', ['aac']], ['/VideoCodecs', ['hevc']],
+    ['/AudioLayouts', ['stereo']], ['/SubtitleCodecs', ['ass']], ['/ExtendedVideoTypes', ['Hdr10Plus']],
+  ] as const) {
+    assert.equal((await get(route, '', undefined, false)).status, 404);
+    assert.deepEqual(await keys(route, '', login.AccessToken), choices);
+    assert.deepEqual(await keys('/Items', '&' + route.slice(1) + '=' + choices[0]), [movie]);
+  }
+  assert.deepEqual(await keys('/StreamLanguages', '&StreamType=Audio', login.AccessToken), ['eng', 'jpn']);
+  assert.deepEqual(await keys('/StreamLanguages', '&StreamType=Subtitle', login.AccessToken), ['zho']);
+  assert.deepEqual(await keys('/StreamLanguages', '&StreamType=Audio&OuterIds=und'), ['und']);
+  assert.equal((await get('/StreamLanguages', '&StreamType=Invalid')).status, 400);
+  assert.deepEqual(await page('/AudioCodecs', '&StartIndex=1&Limit=1'), { Items: [{ Id: 'ac3', Name: 'AC3' }], TotalRecordCount: 2 });
+  assert.deepEqual(await keys('/AudioCodecs', '&SortOrder=Descending&Limit=1'), ['ac3']);
+  assert.deepEqual(await keys('/AudioCodecs', '&OuterIds=ac3&SearchTerm=C3'), ['ac3']);
+  assert.deepEqual(await keys('/AudioCodecs', '&OuterIds=ac3', login.AccessToken), []);
+  assert.deepEqual(await keys('/AudioCodecs', '&Ids=' + movie), ['aac']);
+  assert.deepEqual(await keys('/AudioCodecs', '&SubtitleCodecs=ass'), ['aac']);
+  assert.deepEqual(await keys('/AudioCodecs', '&OuterIds=other'), []);
+  assert.deepEqual(await keys('/Items', '&AudioLayouts=5.1&ExtendedVideoTypes=None'), [hidden]);
+  assert.deepEqual(await keys('/Items', '&AudioCodecs=AC3&Containers=mkv'), []);
+  assert.deepEqual(await keys('/Items', '&AudioCodecs=ac3', login.AccessToken), []);
+  assert.deepEqual(new Set(await keys('/Items', '&AudioCodecs=AC3,aac')), new Set([movie, hidden]));
+  assert.deepEqual(await keys('/Items', '&VideoCodecs=av1&Containers=mp4'), []);
+  const userItems = '/Users/' + readerLogin.User.Id + '/Items';
+  assert.deepEqual(await keys(userItems, '&AudioLanguages=jpn&SubtitleLanguages=zho'), [movie]);
+  assert.deepEqual(new Set(await keys(userItems, '&AudioLanguages=jpn&VideoCodecs=hevc', undefined, false)), new Set([movie, hidden]));
+  for (const [properties, choice] of [
+    [{ ColorTransfer: 'arib-std-b67' }, 'HyperLogGamma'],
+    [{ ColorTransfer: 'smpte2084', Hdr10PlusPresentFlag: false }, 'Hdr10'],
+    [{ CodecTag: 'dvh1' }, 'DolbyVision'],
+  ] as const) {
+    await database.update('MediaStreamInfos', { ItemId: ids.movie, StreamIndex: 0 }, properties);
+    assert.deepEqual(await keys('/ExtendedVideoTypes', '', login.AccessToken), [choice]);
+    assert.deepEqual(await keys('/Items', '&ExtendedVideoTypes=' + choice), [movie]);
+  }
+});
+
 test('Emby artist roles, initials and jump counts use the same visible recordings', async t => {
   const { database, origin, login, readerLogin } = await setupItemLibrary(t, { saveLocal: false });
   const roles = [

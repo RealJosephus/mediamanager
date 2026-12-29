@@ -35,6 +35,7 @@ import { registerYearRoutes } from './year-routes.js';
 import { registerTrailerRoutes } from './trailer-routes.js';
 import { registerSuggestionsRoutes } from './suggestions-routes.js';
 import { publicItemQueryEntries } from './item-query-parameters.js';
+import type { EmbyMediaFacet } from '../database/postgres-media-facets.js';
 import type { ServerConfigurationValues } from '../core/server-configuration-store.js';
 import type { ChannelService } from '../library/channel-service.js';
 import type { PeopleDiscoveryInput } from '../library/postgres-people-query.js';
@@ -208,7 +209,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     if (privateItemQueryNames.has(key)) return false;
     if (!context.embyClient && (key === 'wassearched' || key === 'projecttomedia')) return false;
     // The obsolete user-scoped action predates the two language parameters.
-    return !context.params.userId || !['audiolanguages', 'subtitlelanguages'].includes(key);
+    return context.embyClient || !context.params.userId || !['audiolanguages', 'subtitlelanguages'].includes(key);
   }));
   function requestUser(context: UserContext, options?: { required?: true; currentEmbyUser?: boolean }): Promise<UserSnapshot>;
   function requestUser(context: UserContext, options: { required: false; currentEmbyUser?: boolean }): Promise<UserSnapshot | null>;
@@ -255,10 +256,14 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     startsWith: query(context, 'nameStartsWith'), lowerBound: query(context, 'nameStartsWithOrGreater'),
     upperBound: query(context, 'nameLessThan'),
   });
-  const embyChoices = async (context: RouteContext, facet: EmbyFacetPage['facet']) => {
+  const embyChoices = async (context: RouteContext, facet: 'years' | 'ratings' | 'tags' | EmbyMediaFacet) => {
     const paging = { ...embyListOptions(context.query), enableTotalRecordCount: boolean(context, 'enableTotalRecordCount', true) };
-    const page: EmbyFacetPage = facet === 'tags' ? embyTagsPage(context) : { ...paging, facet,
-      descending: (paging.sortBy === 'sortname' || paging.sortBy === 'name') && paging.descending };
+    const page: EmbyFacetPage = facet === 'tags' ? embyTagsPage(context)
+      : facet === 'ratings' || facet === 'years' ? { ...paging, facet,
+        descending: (paging.sortBy === 'sortname' || paging.sortBy === 'name') && paging.descending }
+        : { ...paging, facet: 'media', field: facet, ids: commaStringValues(context.query, 'outerIds').filter(Boolean),
+          startsWith: query(context, 'nameStartsWith'), lowerBound: query(context, 'nameStartsWithOrGreater'),
+          upperBound: query(context, 'nameLessThan') };
     return library.queryEmbyFacets(itemQuery(context), {
       user: await requestUser(context, { required: false, currentEmbyUser: true }), isApiKey: context.auth.IsApiKey, signal: context.signal,
     }, page);
@@ -515,6 +520,23 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   }, { policy: 'RequiresElevation' });
 
   add('GET', '/Tags', context => embyChoices(context, 'tags'), { abortOnDisconnect: true });
+  for (const [path, field] of [
+    ['Containers', 'containers'], ['AudioCodecs', 'audiocodecs'], ['AudioLayouts', 'audiolayouts'],
+    ['VideoCodecs', 'videocodecs'], ['ExtendedVideoTypes', 'extendedvideotypes'], ['SubtitleCodecs', 'subtitlecodecs'],
+  ] as const) {
+    add('GET', '/' + path, context => context.embyClient ? embyChoices(context, field) : notFound(),
+      { abortOnDisconnect: true });
+  }
+  add('GET', '/StreamLanguages', context => {
+    if (!context.embyClient) return notFound();
+    switch (query(context, 'streamType')?.trim().toLowerCase()) {
+      case '0': case 'audio': return embyChoices(context, 'audiolanguages');
+      case '1': case 'video': return embyChoices(context, 'videolanguages');
+      case '2': case 'subtitle': return embyChoices(context, 'subtitlelanguages');
+      case undefined: case '': return embyChoices(context, 'streamlanguages');
+      default: throw new BindingError('streamType', 'The stream type is invalid.');
+    }
+  }, { abortOnDisconnect: true });
   add('GET', '/OfficialRatings', context => context.embyClient ? embyChoices(context, 'ratings') : notFound(),
     { abortOnDisconnect: true });
   add('GET', '/ItemTypes', async context => library.queryItemTypes(itemQuery(context), {

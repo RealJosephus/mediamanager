@@ -158,6 +158,8 @@ test('changing the Web search cancels each active category, hint and filter quer
     ['/emby/Artists/Prefixes?IncludeItemTypes=Audio', /^WITH selection AS \(/u],
     ['/emby/Tags?SearchTerm=Catalogue&Limit=10', /^WITH labels AS \(/u],
     ['/emby/OfficialRatings?IncludeItemTypes=Movie&Limit=10', /^WITH visible AS \(/u],
+    ['/emby/AudioCodecs?IncludeItemTypes=Movie&Limit=10', /^WITH visible AS \(/u],
+    ['/emby/StreamLanguages?StreamType=Subtitle&IncludeItemTypes=Movie&Limit=10', /^WITH visible AS \(/u],
     ['/emby/ItemTypes?SearchTerm=movie&Recursive=true&Limit=10', /^WITH matches AS \(/u],
   ];
   for (const [route, pattern] of queries) {
