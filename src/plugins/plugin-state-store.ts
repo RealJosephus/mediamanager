@@ -14,6 +14,29 @@ export interface PluginStateStore {
 
 const stateFilename = 'plugin-state.v1.json';
 
+interface StateOwner {
+  controller: AbortController;
+  track<T>(value: PromiseLike<T>): Promise<Awaited<T>>;
+}
+
+// Each activation has its own in-memory snapshot of the same durable file.
+// Finish admitted writes before a replacement can load or modify that file.
+export function activationStateStore(dataPath: string, owner: StateOwner): PluginStateStore {
+  const store = new FilePluginStateStore(dataPath);
+  const run = async <T>(operation: () => Promise<T>) => {
+    owner.controller.signal.throwIfAborted();
+    return owner.track(operation());
+  };
+  const api: PluginStateStore = {
+    get: key => run(() => store.get(key)),
+    set: (key, value) => run(() => store.set(key, value)),
+    delete: key => run(() => store.delete(key)),
+    keys: () => run(() => store.keys()),
+    prune: keys => run(() => store.prune(keys)),
+  };
+  return Object.freeze(api);
+}
+
 function parseStoredEntries(raw: string): Map<string, string> {
   const parsed: unknown = JSON.parse(raw);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -128,12 +151,13 @@ export class FilePluginStateStore implements PluginStateStore {
   }
 
   prune(keepKeys: ReadonlySet<string>): Promise<number> {
+    const keep = new Set(keepKeys);
     return this.#serialized(async () => {
       const entries = await this.#load();
       let removed = 0;
       const next = new Map<string, string>();
       for (const [key, value] of entries) {
-        if (keepKeys.has(key)) next.set(key, value);
+        if (keep.has(key)) next.set(key, value);
         else removed++;
       }
       if (!removed) return 0;

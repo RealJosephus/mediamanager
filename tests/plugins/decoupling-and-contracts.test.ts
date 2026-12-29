@@ -15,6 +15,44 @@ import { validateLiveTvChannelImage } from '../../src/plugins/live-tv-contract.j
 import { validateSubtitleExtension, type SubtitleExtension, type SubtitleResponse, type SubtitleSearchRequest, type SubtitleSearchResult } from '@mediamanager/plugin-sdk/subtitles/contract';
 import { activate as activateSegments, scanSegments } from '../../plugins/skip-segments/index.js';
 import { testDouble } from '../helpers/test-double.ts';
+import { fixturePackage, pluginFixture } from './fixture.ts';
+import type { PluginStateStore } from '@mediamanager/plugin-sdk/plugin-context';
+
+test('a replaced package drains its writes and cannot modify state through a retired store', { timeout: 30000 }, async t => {
+  const stores: PluginStateStore[] = [];
+  const fixture = await pluginFixture(t, { options: { fixture: { opened: (store: PluginStateStore) => stores.push(store) } } });
+  const source = await fixturePackage(fixture.root);
+  await fs.writeFile(path.join(source, 'index.js'), [
+    'export function activate({ stateStore, options }) { options.opened(stateStore); }',
+  ].join('\n'));
+  await fixture.host.install(source);
+  const first = stores[0];
+  assert.ok(Object.isFrozen(first));
+  const { get, set, keys, prune, delete: remove } = first;
+  const pending = Array.from({ length: 16 }, (_, index) => set(String(index), 'before'));
+  const keep = new Set(['2', '11']);
+  const pruned = prune(keep);
+  keep.clear();
+  await fixture.host.clearCache('fixture');
+  assert.notEqual(stores[1], first);
+  assert.deepEqual(await stores[1].keys(), ['2', '11']);
+  await Promise.all(pending);
+  assert.equal(await pruned, 14);
+  await stores[1].set('11', 'after');
+  for (const operation of [() => get('11'), keys, () => prune(new Set()), () => remove('11'), () => set('2', 'stale')]) {
+    await assert.rejects(operation(), { name: 'AbortError' });
+  }
+  await fixture.host.uninstall('fixture');
+  await assert.rejects(stores[1].set('new', 'stale'), { name: 'AbortError' });
+  await fixture.host.install(source);
+  await fixture.host.setEnabled('fixture', true);
+  assert.equal(await stores[2].get('11'), 'after');
+  assert.equal(await stores[2].get('2'), 'before');
+  assert.deepEqual(await stores[2].keys(), ['2', '11']);
+  await fixture.reopen();
+  await assert.rejects(stores[2].get('11'), { name: 'AbortError' });
+  assert.equal(await stores[3].get('11'), 'after');
+});
 
 test('FilePluginStateStore persists atomically, prunes removed keys, and rejects invalid formats', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mm-plugin-state-'));

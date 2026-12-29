@@ -38,7 +38,7 @@ import { hostedAuthenticationProvider, hostedPasswordResetProvider,
 import { copyIntroReferences, pluginIntroInput, pluginTaskInput } from './extension-inputs.js';
 import { pluginRouteMethods, type PluginExtensionMap } from './extension-contracts.js';
 import type { PluginMetadataContextProvider, PluginMetadataContribution, PluginImageRequest } from './metadata-context.js';
-import { FilePluginStateStore } from './plugin-state-store.js';
+import { activationStateStore } from './plugin-state-store.js';
 import { lyricSignalPositions, validateLyricExtension, copyLyricProviderResult } from '../lyrics/contract.js';
 import { subtitleSignalPositions, validateSubtitleExtension, copySubtitleProviderResult } from '../playback/remote-subtitles.js';
 import { storageOwnership } from '../storage/ownership.js';
@@ -1076,7 +1076,7 @@ export class PluginHost {
     const binding=this.#binding(id,record);
     const activationConfiguration=record.configurationKey===undefined?clone(binding.getCurrent()):undefined;
     const getConfiguration=record.configurationKey===undefined?()=>activationConfiguration:()=>binding.getCurrent();
-    const stateStore = new FilePluginStateStore(dataPath);
+    const stateStore = activationStateStore(dataPath, scope);
     const readLegacyPluginConfiguration = (filename: string): string | null => {
       if (typeof filename !== 'string' || !filename || filename.includes('/') || filename.includes('\\') || filename === '.' || filename === '..') {
         throw new TypeError('A legacy plugin configuration filename must be a single path segment.');
