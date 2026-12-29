@@ -13,7 +13,7 @@ import type { ItemQueryOptions, PostgresItemQuery } from '../database/postgres-i
 import type { NativeItemEntity } from './native-item-entity-contracts.js';
 
 export type LiveTvRecordingQuery = Pick<PostgresItemQuery, 'ismovie' | 'isseries' | 'issports' | 'iskids' | 'startindex'
-  | 'limit' | 'enabletotalrecordcount'> & { isinprogress?: boolean };
+  | 'limit' | 'enabletotalrecordcount'> & { isinprogress?: boolean; activeTimerId?: string };
 type RecordingQueryContext = Pick<ItemQueryOptions, 'userId' | 'visibility'> & {
   folderIds?: readonly string[];
   activeRecordingPaths?: readonly (string | null | undefined)[];
@@ -80,45 +80,51 @@ export async function createPostgresRecordingQuery(database: PostgresDatabase, i
   }
   if (input.issports === true) genres.push('Sports');
   if (input.iskids === true) genres.push('Kids', 'Children', 'Family');
+  const targeted = input.activeTimerId !== undefined;
   const query = { mediatypes: ['Video'], isfolder: false, ismissing: false,
     includeitemtypes: include, excludeitemtypes: exclude, genres,
-    startindex: Math.max(0, input.startindex ?? 0), limit: input.isinprogress === true ? undefined : input.limit,
+    startindex: Math.max(0, input.startindex ?? 0), limit: input.isinprogress === true && !targeted ? undefined : input.limit,
     sortby: ['DateCreated'], sortorder: ['Descending'], enabletotalrecordcount: input.enabletotalrecordcount };
-  const options = { scope: { ancestorIds: folderIds }, userId, visibility, includeOrdinal: true,
-    groupByPresentationKey: Boolean(userId) };
-  const source = buildPostgresItemPageQuery(database, query, options);
   const sql = nativeTextSql(database.schemaName);
+  const activeCondition = (values: unknown[]) => {
+    const activePaths = Array.isArray(activeRecordingPaths)
+    ? activeRecordingPaths.filter(value => typeof value === 'string' && value.length > 0) : [];
+    if (!activePaths.length) return 'FALSE';
+    const storedPath = 'item."Path"';
+    let expanded = sql.projection(storedPath);
+    const candidates: [string, string | null | undefined][] = [
+      ['%AppDataPath%', pathExpansion?.appDataPath], ['%MetadataPath%', pathExpansion?.metadataPath],
+    ];
+    const roots = candidates.filter((entry): entry is [string, string] => Boolean(entry[1]) && entry[1] !== entry[0]);
+    for (const [token, root] of roots) {
+      // regexp_replace treats backslash as an escape in replacement text.
+      values.push(nativeTextBytes(root.replaceAll('\\', '\\\\')));
+      expanded = `regexp_replace(${expanded}, '${token}', ${sql.projection(`$${values.length}::bytea`)}, 'gi')`;
+    }
+    values.push(activePaths.map(identity => nativeTextBytes(identity)));
+    return `(${storedPath} IS NOT NULL AND ${sql.pathKey(roots.length ? expanded : storedPath)} = ANY(
+      SELECT ${sql.pathKey('active.value')} FROM unnest($${values.length}::bytea[]) AS active(value)))`;
+  };
+  // Match a reservation before grouping and paging. The usual Jellyfin
+  // IsInProgress query also includes external livestreams, after its offset.
+  const parameters: unknown[] = [];
+  const itemIdsPlan = targeted ? {
+    text: `SELECT item."Id" FROM ${table(database, 'BaseItems')} item WHERE ${activeCondition(parameters)}`,
+    values: parameters,
+  } : undefined;
+  const options = { scope: { ancestorIds: folderIds }, userId, visibility, includeOrdinal: true,
+    groupByPresentationKey: Boolean(userId), itemIdsPlan };
+  const source = buildPostgresItemPageQuery(database, query, options);
   const values = [...source.values];
   let incomplete = '';
-  if (input.isinprogress === true) {
-    // Apply IsCompleteMedia after the repository offset: external Channel
-    // livestreams and active built-in DVR recordings remain incomplete.
+  if (input.isinprogress === true && !targeted) {
     values.push(nativeTextBytes('livestream'));
     const livestreamTag = `$${values.length}::bytea`;
     const videoTypes = `substring(${sql.projection('item."Type"')} from '[^.]+$') IN ('Video', 'Movie', 'Episode', 'MusicVideo', 'Trailer')`;
     const externalLivestream = `(COALESCE(${sql.guidKey('item."ChannelId"')}, '') NOT IN ('', '${'0'.repeat(32)}')
         AND EXISTS (SELECT 1 FROM unnest(string_to_array(${sql.projection('item."Tags"')}, '|')) tag(value)
           WHERE ${sql.ordinalIgnoreCaseKey(sql.fromProjection('tag.value'))} = ${sql.ordinalIgnoreCaseKey(livestreamTag)}))`;
-    const activePaths = Array.isArray(activeRecordingPaths)
-      ? activeRecordingPaths.filter(value => typeof value === 'string' && value.length > 0) : [];
-    let dvrActive = '';
-    if (activePaths.length) {
-      const storedPath = 'item."Path"';
-      let expanded = sql.projection(storedPath);
-      const candidates: [string, string | null | undefined][] = [
-        ['%AppDataPath%', pathExpansion?.appDataPath], ['%MetadataPath%', pathExpansion?.metadataPath],
-      ];
-      const roots = candidates.filter((entry): entry is [string, string] => Boolean(entry[1]) && entry[1] !== entry[0]);
-      for (const [token, root] of roots) {
-        // regexp_replace treats backslash as an escape in replacement text.
-        values.push(nativeTextBytes(root.replaceAll('\\', '\\\\')));
-        expanded = `regexp_replace(${expanded}, '${token}', ${sql.projection(`$${values.length}::bytea`)}, 'gi')`;
-      }
-      values.push(activePaths.map(identity => nativeTextBytes(identity)));
-      dvrActive = ` OR (${storedPath} IS NOT NULL AND ${sql.pathKey(roots.length ? expanded : storedPath)} = ANY(
-        SELECT ${sql.pathKey('active.value')} FROM unnest($${values.length}::bytea[]) AS active(value)))`;
-    }
-    incomplete = `WHERE ${videoTypes} AND (${externalLivestream}${dvrActive})`;
+    incomplete = `WHERE ${videoTypes} AND (${externalLivestream} OR ${activeCondition(values)})`;
   }
   const name = 'mm_recordings_' + randomUUID().replaceAll('-', '');
   const captured = `${q('pg_temp')}.${q(name)}`;

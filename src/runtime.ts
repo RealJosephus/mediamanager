@@ -888,7 +888,7 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
       // LibraryService has expanded the native virtual path.
       library.options.isActiveRecording = item => dvr.isActiveRecording(library.options.expandPath?.(item.Path) ?? item.Path);
       library.options.activeRecordingInfo = item => dvr.activeRecordingInfo(item);
-      library.options.activeRecordingPaths = () => dvr.activeRecordingPaths();
+      library.options.activeRecordingPaths = timer => dvr.activeRecordingPaths(timer);
       rollback.push(() => dvr.close());
     }
     const guideImages = liveTvGuideImages = new LiveTvGuideImages({ store, linkedChildren, loadContext: libraryContext, itemCreation,

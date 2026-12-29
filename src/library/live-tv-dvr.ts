@@ -14,7 +14,8 @@ import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '../storage/ordina
 import { identityPathStyle } from '../storage/uri.js';
 import { guideChannelId } from './live-tv-guide-channel.js';
 import { findPostgresLinkedChildByPath } from './postgres-linked-child-resolution.js';
-import { libraryError } from './records.js';
+import { libraryError, sameId } from './records.js';
+import { timerId } from './live-tv-state.js';
 import type { BigIntStats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import type { LiveTvConfiguration, LiveTvConfigurationStore } from '../core/live-tv-configuration-store.js';
@@ -267,10 +268,14 @@ export class LiveTvDvr {
 
   isActive(id: Text) { return Boolean(id && this.#jobs.get(key(id))?.writing); }
 
-  activeRecordingPaths() {
+  activeRecordingPaths(activeTimerId?: string) {
     const paths = [];
     for (const [id, job] of this.#jobs) {
-      if (job.path && this.#activeCapture(id, job)) paths.push(job.path);
+      if (!job.path) continue;
+      const active = this.#activeCapture(id, job);
+      if (active && (activeTimerId === undefined || active.timer.Id && sameId(timerId(active.timer.Id), activeTimerId))) {
+        paths.push(job.path);
+      }
     }
     return paths;
   }

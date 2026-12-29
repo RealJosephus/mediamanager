@@ -52,7 +52,7 @@ function bindQuery(context: { query: QueryValues }, { series = false } = {}) {
 
 interface LiveTvRecordingRouteServices {
   liveTvRecordings?: {
-    getRecordings(input: ReturnType<typeof bindQuery>, options?: { user?: UserSnapshot | null }): unknown;
+    getRecordings(input: ReturnType<typeof bindQuery> & { activeTimerId?: string }, options?: { user?: UserSnapshot | null }): unknown;
     getFolders(options?: { user?: UserSnapshot | null }): unknown;
     getRecording(id: string, options?: { user?: UserSnapshot | null }): unknown;
     deleteRecording(id: string, options?: { user?: UserSnapshot | null }): unknown;
@@ -84,7 +84,11 @@ export function registerLiveTvRecordingRoutes(add: RouteRegistrar, { liveTvRecor
   };
   add('GET', '/LiveTv/Recordings', async context => {
     const input = bindQuery(context);
-    return liveTvRecordings.getRecordings(input, { user: await requestUser(context, input.userid) });
+    const user = await requestUser(context, input.userid);
+    // Emby Web's live playback menu asks for the writer of one reservation.
+    // Native Jellyfin does not bind TimerId on the recordings endpoint.
+    const timerId = context.embyClient && input.isinprogress ? queryValue(context.query, 'timerId') : undefined;
+    return liveTvRecordings.getRecordings(timerId ? { ...input, activeTimerId: timerId } : input, { user });
   }, options);
   add('GET', '/LiveTv/Recordings/Series', context => { bindQuery(context, { series: true }); return emptyResult(); }, options);
   add('GET', '/LiveTv/Recordings/Groups', context => {

@@ -438,6 +438,21 @@ test('existing recordings match actual native manager and EF queries through Pos
     assert.equal(capture.Status, 'InProgress');
     assert.equal(capture.TimerId, indexed.internalId);
     assert.equal(capture.SeriesTimerId, indexed.seriesTimerInternalId);
+    const activePaths = library.options.activeRecordingPaths;
+    library.options.activeRecordingPaths = target => target === undefined ? activePaths()
+      : target === capture.TimerId ? activePaths().slice(1) : [];
+    const reservation = (activeTimerId: string, startindex = 0) => library!.queryLiveTvRecordings({
+      isinprogress: true, activeTimerId, enableimages: false, startindex, limit: 1,
+    }, { user, folderIds: folders.folderIds });
+    const targeted = await reservation(capture.TimerId!);
+    assert.deepEqual(targeted.Items.map(item => [item.Id, item.TimerId]), [[capture.Id, capture.TimerId]]);
+    assert.equal(targeted.TotalRecordCount, 1);
+    assert.deepEqual(await reservation(capture.TimerId!, 1), { Items: [], TotalRecordCount: 0, StartIndex: 1 });
+    assert.deepEqual(await reservation(capture.SeriesTimerId!), { Items: [], TotalRecordCount: 0, StartIndex: 0 });
+    library.options.activeRecordingPaths = () => activePaths().slice(1);
+    // The path still resolves, but is no longer owned by the requested timer at projection time.
+    assert.deepEqual(await reservation(capture.SeriesTimerId!), { Items: [], TotalRecordCount: 0, StartIndex: 0 });
+    library.options.activeRecordingPaths = activePaths;
     assert.equal(capture.EpisodeTitle, 'Morning game');
     assert.equal(capture.StartDate, indexed.dto.StartDate);
     assert.equal(capture.EndDate, indexed.dto.EndDate);

@@ -437,7 +437,7 @@ export type CurrentLibraryOptions = Omit<LibraryServiceOptions, 'store' | 'confi
   logger: LibraryLogger;
   reversePath(identity: string): string;
   filterSourceIds(db: PostgresDatabase, user: LibraryUser | null, ids: readonly string[]): Promise<ReadonlySet<string>>;
-  activeRecordingPaths?(): readonly string[];
+  activeRecordingPaths?(activeTimerId?: string): readonly string[];
   isActiveRecording?(item: NativeItemEntity): boolean;
   activeRecordingInfo?: DtoOptions['activeRecordingInfo'];
   getImageDimensions?: DtoOptions['getImageDimensions'];
@@ -2265,7 +2265,10 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       for (const field of ['candelete', 'candownload', 'displaypreferencesid', 'etag']) options.fields.delete(field);
       if (input.isinprogress === true) options.fields.add('tags');
       const Items = [];
-      const active = input.isinprogress === true ? (this.options.activeRecordingPaths?.() ?? []) : [];
+      const active = input.isinprogress === true ? (this.options.activeRecordingPaths?.(input.activeTimerId) ?? []) : [];
+      if (input.activeTimerId !== undefined && !active.length) {
+        return { Items: [], TotalRecordCount: 0, StartIndex: input.startindex ?? 0 };
+      }
       const expand = this.options.expandPath ?? ((value: string) => value);
       const query = await createPostgresRecordingQuery(db, input, { folderIds, userId: user.Id, visibility,
         activeRecordingPaths: active.map(identity => expand(identity)), pathExpansion: active.length ? {
@@ -2285,11 +2288,15 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
                 { checkStandaloneParents: false, resolveCollectionFolders })) selected.push(item);
             }
             await this.#prefetchPostgresDtos(selected, state, user, options);
-            for (const item of selected) Items.push(await projectItem(item, state, user, options, this.options));
+            for (const item of selected) {
+              const dto = await projectItem(item, state, user, options, this.options);
+              // The writer can stop or be replaced while the page is materialized.
+              if (input.activeTimerId === undefined || dto.Type === 'Recording' && sameId(dto.TimerId, input.activeTimerId)) Items.push(dto);
+            }
           } finally { await state.dispose({ session: db }); }
           if (page.rows.length < 128) break;
         }
-        return { Items, TotalRecordCount: query.total, StartIndex: input.startindex ?? 0 };
+        return { Items, TotalRecordCount: input.activeTimerId === undefined ? query.total : Items.length, StartIndex: input.startindex ?? 0 };
       } catch (error) { failure = error; throw error; }
       finally { await query.close(failure); }
     });

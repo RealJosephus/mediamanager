@@ -90,6 +90,19 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     assert.notEqual(entry.Id, linked.Id);
     assert.ok(entry.ServerId && connections > 0);
 
+    phase = 'resolve the Emby Web live playback menu without changing native recording queries';
+    const activeFor = async (id: string, client: 'Emby Web' | 'Jellyfin Web' = 'Emby Web') => {
+      const response = await fixture.administratorRequest((client === 'Emby Web' ? '/emby' : '') + activeList +
+        '&TimerId=' + encodeURIComponent(id), { client });
+      assert.equal(response.status, 200);
+      const page = await response.json();
+      assert.equal(page.TotalRecordCount, page.Items.length);
+      return page.Items.map((item: { Id: string; TimerId: string }) => [item.Id, item.TimerId]);
+    };
+    assert.deepEqual(await activeFor(linked.Id), [[entry.Id, linked.Id]]);
+    assert.deepEqual(await activeFor(linked.ProgramId), []);
+    assert.deepEqual(await activeFor(linked.ProgramId, 'Jellyfin Web'), [[entry.Id, linked.Id]]);
+
     phase = 'discover a live source and read through a growing file without opening a second tuner';
     const info = '/Items/' + entry.Id + '/PlaybackInfo';
     const playback = await read(info);
@@ -250,6 +263,7 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     await stop.waitFor({ state: 'hidden' });
     assert.deepEqual(deletes, [timerPath]);
     phase = 'verify the recording survived cancellation and is now a downloadable movie';
+    assert.deepEqual(await activeFor(linked.Id), []);
     assert.equal((await read(activeList)).TotalRecordCount, 0);
     const finished = await read('/LiveTv/Recordings/' + entry.Id);
     assert.equal(finished.Type, 'Movie');
