@@ -26,6 +26,14 @@ async function destinations(services: RecordingLibraryServices, signal?: AbortSi
   if (!library || !libraryScanHost || !libraryConfiguration) throw new HttpResult(503);
   const folders = await libraryConfiguration.getVirtualFolders();
   const physical = await libraryPhysicalLocations(library, libraryScanHost, signal);
+  return recordingDestinations(folders, physical);
+}
+
+type RecordingLibrary = Pick<Awaited<ReturnType<LibraryConfigurationService['getVirtualFolders']>>[number],
+  'Name' | 'CollectionType' | 'Locations'>;
+
+export function recordingDestinations(folders: readonly RecordingLibrary[],
+  physical: readonly { id: string; path: string | null }[]): Locations {
   const byPath = new Map<string, string | null>(), byId = new Map<string, string | null>();
   for (const row of physical) {
     const key = nativeFileSystemPathKey(row.path);
@@ -45,8 +53,24 @@ async function destinations(services: RecordingLibraryServices, signal?: AbortSi
       if (!key) continue;
       const id = byPath.get(key);
       if (!id || byId.get(id) !== key || rows.some(entry => entry.id === id)) continue;
-      const segment = path.split(/[\\/]/u).filter(Boolean).at(-1);
-      rows.push({ id, key, path, name: segment ? Name + ' - ' + segment : Name });
+      rows.push({ id, key, path, name: Name });
+    }
+  }
+  // Show just enough of each path to distinguish equally named destinations.
+  // Multiple disks often use the same last directory within one library.
+  for (const group of groups) {
+    const rows = result[group];
+    const labels = rows.map(row => {
+      const parts = row.path.split(/[\\/]/u).filter(Boolean);
+      return { prefix: row.name, parts };
+    });
+    for (const [index, row] of rows.entries()) {
+      const { prefix, parts } = labels[index]!;
+      if (!parts.length) continue;
+      let depth = 1;
+      while (depth < parts.length && labels.some((other, i) => i !== index && other.prefix === prefix &&
+        other.parts.slice(-depth).join('/') === parts.slice(-depth).join('/'))) depth++;
+      row.name = prefix + ' - ' + parts.slice(-depth).join('/');
     }
   }
   return result;

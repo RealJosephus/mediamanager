@@ -1,4 +1,5 @@
 import { failureProperty } from '../../src/core/operation-failure.js';
+import { recordingDestinations } from '../../src/http/emby-recording-folders.js';
 import { pluginGuid } from '../../src/plugins/repository.js';
 
 import test from 'node:test';
@@ -9,6 +10,24 @@ import path from 'node:path';
 import os from 'node:os';
 import { createTestRuntime } from '../helpers/runtime.ts';
 import { createPostgresTestDatabase, dropPostgresTestDatabase, postgresTestConnectionString } from '../database/postgres-fixture.ts';
+
+test('recording locations distinguish identical folder names and omit ambiguous physical identities', () => {
+  const locations = ['/north/media/TV', '/south/media/TV', '/west/Films', '/unscanned', '/overlap'];
+  const ids = ['1', '2', '3', '4', '5', '6'].map(value => value.repeat(32));
+  const options = recordingDestinations([
+    { Name: 'Shows', CollectionType: 'tvshows', Locations: locations.slice(0, 2) },
+    { Name: 'Cinema', CollectionType: 'movies', Locations: locations.slice(2) },
+    { Name: 'Mixed', CollectionType: null, Locations: ['/other', '/alternative'] },
+  ], [
+    ...locations.slice(0, 3).map((path, i) => ({ id: ids[i]!, path })),
+    { id: ids[3]!, path: '/overlap' }, { id: ids[4]!, path: '/overlap' },
+    { id: ids[5]!, path: '/other' }, { id: ids[5]!, path: '/alternative' },
+  ]);
+  assert.deepEqual(options.SeriesRecording.map(({ id, name }) => [id, name]),
+    [[ids[0], 'Shows - north/media/TV'], [ids[1], 'Shows - south/media/TV']]);
+  assert.deepEqual(options.MovieRecording.map(({ id, name }) => [id, name]), [[ids[2], 'Cinema - Films']]);
+  assert.deepEqual(options.Recording, []);
+});
 
 test('actual route plugins publish configuration pages with client permissions and activation lifetime', {
   skip: !postgresTestConnectionString, timeout: 60000,
@@ -58,7 +77,11 @@ test('actual route plugins publish configuration pages with client permissions a
   assert.equal((await request(liveConfiguration, emby)).status, 403);
   assert.equal((await request(liveConfiguration, operator)).status, 200);
   const defaults = '/emby/LiveTv/TunerHosts/Default/m3u';
-  for (const route of [wizard, defaults]) {
+  const destinations = '/emby/LiveTv/AvailableRecordingOptions';
+  assert.equal((await request(destinations, admin)).status, 404);
+  assert.deepEqual((await request(destinations, operator)).body,
+    { RecordingFolders: [], MovieRecordingFolders: [], SeriesRecordingFolders: [] });
+  for (const route of [wizard, defaults, destinations]) {
     assert.equal((await request(route)).status, 401);
     assert.equal((await request(route, emby)).status, 403);
   }
