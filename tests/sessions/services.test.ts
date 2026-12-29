@@ -476,25 +476,31 @@ test('a shared viewer cannot inherit a pending attachment or playback write afte
     sessions.on('PlaybackProgress', event => participants.push(event.Users.map(user => guidN(user.Id))));
     userData.on('UserDataSaved', event => saved.push(guidN(event.UserId)));
     const mutate = userData.mutate.bind(userData);
-    let replaced = false;
-    userData.mutate = (id, item, change, reason) => mutate(id, item, async (data, database) => {
-      if (sameGuid(id, SECOND)) {
-        // The second account is already inside its PostgreSQL mutation.
+    for (const phase of ['start', 'progress'] as const) {
+      let replaced = false;
+      userData.mutate = (id, item, change, reason, current) => mutate(id, item, async (data, database) => {
+        if (!sameGuid(id, SECOND)) return change(data, database);
+        // Revoke once before computing a change, then after computing it but
+        // before the upsert so the latter must be rolled back.
+        const result = phase === 'progress' ? await change(data, database) : undefined;
         await sessions.removeUser(Id, SECOND);
         await sessions.addUser(Id, SECOND);
         replaced = true;
-      }
-      return change(data, database);
-    }, reason);
-    try { await sessions.playbackStart(Id, { ItemId: ITEM, PositionTicks: 0n }); }
-    finally { userData.mutate = mutate; }
-    assert.equal(replaced, true);
-    assert.equal(sessions.getSession(Id).AdditionalUsers.length, 1);
-    assert.deepEqual(participants, [[guidN(USER)]]);
-    assert.deepEqual(saved, [guidN(USER)]);
-    assert.deepEqual(await db.rows('UserData', { where: { UserId: SECOND } }), []);
+        return phase === 'start' ? change(data, database) : result;
+      }, reason, current);
+      try {
+        if (phase === 'start') await sessions.playbackStart(Id, { ItemId: ITEM, PositionTicks: 0n });
+        else await sessions.playbackProgress(Id, { ItemId: ITEM, PositionTicks: 32000000000n });
+      } finally { userData.mutate = mutate; }
+      assert.equal(replaced, true);
+      assert.equal(sessions.getSession(Id).AdditionalUsers.length, 1);
+      assert.deepEqual(participants.at(-1), [guidN(USER)]);
+      assert.deepEqual(saved, [guidN(USER)]);
+      saved.length = 0;
+      assert.deepEqual(await db.rows('UserData', { where: { UserId: SECOND } }), []);
+    }
     await sessions.playbackProgress(Id, { ItemId: ITEM, PositionTicks: 36000000000n });
-    assert.deepEqual(participants[1], [guidN(USER), guidN(SECOND)]);
+    assert.deepEqual(participants[2], [guidN(USER), guidN(SECOND)]);
     assert.equal((await userData.get(SECOND, ITEM))!.PlaybackPositionTicks, 36000000000n);
     users.emit('UserLockedOut', { Id: SECOND, Policy: { IsDisabled: true } });
     assert.deepEqual(sessions.getSession(Id).AdditionalUsers, []);

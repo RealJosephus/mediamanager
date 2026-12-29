@@ -138,6 +138,12 @@ test('folder marking saves children in bounded pages and reports only the commit
     await service.setPlayed(USER, PARENT, false);
     assert.deepEqual(events.slice().sort(), ids.map(guidN).sort());
     assert.ok((await rows()).every(row => !row.Played && row.PlayCount === 0 && !row.LastPlayedDate));
+    events.length = 0;
+    await service.setPlayed(USER, PARENT, true, { isCurrentViewer: () => events.length < 128 });
+    const snapshot = await rows();
+    assert.equal(events.length, 128);
+    assert.equal(snapshot.filter(row => !row.Played && row.PlayCount === 0).length, 4);
+    assert.deepEqual(new Set(events), new Set(snapshot.filter(row => row.Played).map(row => guidN(row.ItemId))));
   } finally {
     // Reopening a closed fixture verifies the original schema before dropping it.
     // Remove every fault injection object even if the first assertion failed.

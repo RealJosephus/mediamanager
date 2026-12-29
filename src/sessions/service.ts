@@ -417,7 +417,16 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
       return item ? this.library.getItemDto(item, { user, fields: nowPlayingFields, enableUserData: false }) : null;
     }, (session, _controller, item) => { session.NowViewingItem = item; });
   }
-  async logActivity(auth: SessionAuthentication, { remoteEndPoint = null }: { remoteEndPoint?: string | null } = {}) {
+  logActivity(auth: SessionAuthentication, { remoteEndPoint = null }: { remoteEndPoint?: string | null } = {}) {
+    return this.#activity(auth, remoteEndPoint, session => this.#dto(session));
+  }
+  logPlayedActivity(auth: SessionAuthentication, remoteEndPoint: string | null) {
+    return this.#activity(auth, remoteEndPoint, session => session.AdditionalUsers.map(member => ({
+      UserId: member.UserId,
+      isCurrentViewer: () => this.#sessions.get(session.Id) === session && session.AdditionalUsers.includes(member),
+    })));
+  }
+  #activity<Result>(auth: SessionAuthentication, remoteEndPoint: string | null, project: (session: SessionRecord) => Result) {
     return this.#run(async () => {
       const { Client, DeviceId, Version, User } = auth;
       if (!Client || !DeviceId || !Version) throw failure(400, 'Client, device id and application version are required.');
@@ -470,7 +479,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
       if (new Date(session.LastActivityDate).valueOf() - new Date(previous).valueOf() > 10000) {
         this.emit('SessionActivity', { SessionInfo: this.#dto(session) });
       }
-      return this.#dto(session);
+      return project(session);
     });
   }
   #reportTimerError(error: unknown) {

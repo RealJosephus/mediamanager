@@ -126,7 +126,7 @@ export interface DomainRouteServices {
   tasks?: Pick<ScheduledTaskManager, 'has'>;
   playlists?: { removeForDeletedUser(user: UserSnapshot): unknown };
   mediaSegments?: SegmentReader;
-  sessions: Pick<SessionService, 'logActivity' | 'getSessions' | 'reportCapabilities' | 'getSessionUserSnapshot' | 'addUser' | 'removeUser'
+  sessions: Pick<SessionService, 'logActivity' | 'logPlayedActivity' | 'getSessions' | 'reportCapabilities' | 'getSessionUserSnapshot' | 'addUser' | 'removeUser'
     | 'playbackStart' | 'playbackProgress' | 'playbackStopped' | 'sendMessageToUserSessions'>;
   userData: Pick<UserDataService, 'get' | 'update' | 'setFavorite' | 'setLikes' | 'setPlayed' | 'clearTrackSelections'>;
   hls?: { stop(deviceId: string | null, sessionId: string, owner: ReturnType<typeof playbackJobOwner>): unknown };
@@ -1243,23 +1243,29 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       const itemId = guid(context, 'itemId', '');
       const record = await library.getItemRecord(itemId, { user, ...(context.embyClient && { embyClient: true }) });
       const spokenAlbum = context.embyClient && guidValue(record.Id, 'itemId') !== itemId;
-      const session = await sessions.logActivity({ ...context.auth, User: user, UserId: guidValue(user.Id, 'userId') }, { remoteEndPoint: context.remoteEndPoint });
+      const additionalUsers = await sessions.logPlayedActivity({ ...context.auth, User: user, UserId: guidValue(user.Id, 'userId') },
+        context.remoteEndPoint);
       if (spokenAlbum) {
-        const update = async (viewer: UserSnapshot) => {
+        const update = async (viewer: UserSnapshot, isCurrentViewer?: () => boolean) => {
           const item = await library.getItemRecord(itemId, { user: viewer, embyClient: true });
+          if (isCurrentViewer && !isCurrentViewer()) return;
           if (item.Id !== record.Id) throw httpError(404, 'Item not found.');
-          await userData.setPlayed(viewer.Id, item.Id, set, { datePlayed, spokenAlbum: true });
+          await userData.setPlayed(viewer.Id, item.Id, set, { datePlayed, spokenAlbum: true, isCurrentViewer });
+          if (isCurrentViewer && !isCurrentViewer()) return;
           return albumUserData(itemId, viewer, true);
         };
         const result = await update(user);
-        for (const additional of session.AdditionalUsers) {
-          const viewer = await users.getUser(additional.UserId);
-          if (viewer) await update(viewer);
+        for (const { UserId, isCurrentViewer } of additionalUsers) {
+          if (!isCurrentViewer()) continue;
+          const viewer = await users.getUser(UserId);
+          if (viewer && isCurrentViewer()) await update(viewer, isCurrentViewer);
         }
         return result;
       }
       const dto = await userData.setPlayed(user.Id, itemId, set, { datePlayed });
-      for (const additional of session.AdditionalUsers) await userData.setPlayed(additional.UserId, itemId, set, { datePlayed });
+      for (const { UserId, isCurrentViewer } of additionalUsers) {
+        if (isCurrentViewer()) await userData.setPlayed(UserId, itemId, set, { datePlayed, isCurrentViewer });
+      }
       return dto;
     });
     add(method, embyDelete ? ['/Users/{userId}/Items/{itemId}/Rating/Delete'] : ['/UserItems/{itemId}/Rating', '/Users/{userId}/Items/{itemId}/Rating'],

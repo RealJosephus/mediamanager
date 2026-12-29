@@ -98,6 +98,7 @@ interface UserDataUpdate {
 }
 
 type PlaybackPhase = 'start' | 'progress' | 'stop';
+type ViewerCheck = () => boolean;
 interface PlaybackUserDataInfo extends Partial<StreamSelection> {
   PositionTicks?: NativePosition | null;
   Failed?: boolean;
@@ -503,11 +504,32 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
     userId = nativeGuid(userId);
     return this.store.run(db => readUserData(db, userId, item));
   }
+  // Session membership can change while PostgreSQL is executing a statement.
+  // Roll back only that viewer's unfinished save, leaving earlier commits and
+  // their notification order intact. A rollback failure must still propagate.
+  async #viewerTransaction<Result>(current: ViewerCheck | undefined, save: (db: Database) => Promise<Result>) {
+    if (!current) return this.store.transaction(save);
+    let revoked: Error | undefined;
+    try {
+      return await this.store.transaction(async db => {
+        if (!current()) return;
+        const result = await save(db);
+        if (!current()) {
+          revoked = new Error('The additional viewer left the session.');
+          throw revoked;
+        }
+        return result;
+      });
+    } catch (error) {
+      if (!revoked || error !== revoked) throw error;
+    }
+  }
   async mutate(userId: string, item: UserDataItem,
-    mutate: (data: UserDataState, database: Database) => boolean | void | PromiseLike<boolean | void>, reason: string) {
+    mutate: (data: UserDataState, database: Database) => boolean | void | PromiseLike<boolean | void>, reason: string,
+    isCurrentViewer?: ViewerCheck) {
     userId = nativeGuid(userId);
     const event = await this.store.serializeWrites(async () => {
-      const saved = await this.store.transaction(async (db): Promise<UserDataSavedEvent | undefined> => {
+      const saved = await this.#viewerTransaction(isCurrentViewer, async (db): Promise<UserDataSavedEvent | undefined> => {
         const keys = requiredKeys(await postgresUserDataKeyMap(db, [item]), item);
         const existing = await loadPostgresUserDataRows(db, userId, [item.Id]);
         const data = await readUserDataRows(db, item, existing, keys);
@@ -567,8 +589,12 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
     return this.get(userId, itemId);
   }
   async setPlayed(userId: string, itemId: string, played: boolean,
-    { datePlayed, spokenAlbum = false }: { datePlayed?: Date | string | null; spokenAlbum?: boolean } = {}) {
+    { datePlayed, spokenAlbum = false, isCurrentViewer }: {
+      datePlayed?: Date | string | null; spokenAlbum?: boolean; isCurrentViewer?: ViewerCheck;
+    } = {}) {
+    if (isCurrentViewer && !isCurrentViewer()) return;
     const item = await this.requireItem(userId, itemId);
+    if (isCurrentViewer && !isCurrentViewer()) return;
     if (item.IsFolder) {
       if (!this.users) throw new TypeError(`Cannot read properties of ${this.users} (reading 'getUser')`);
       const user = await this.users.getUser(userId);
@@ -587,19 +613,26 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
       const publish = AsyncLocalStorage.snapshot();
       await this.store.serializeWrites(() => this.store.run(db => visitPlayedFolder(db,
         visit => library.visitItemList(selection, { user, ...(spokenAlbum && { embyClient: true }) }, visit),
-        (children, claim) => this.#setPlayedItemsPostgres(userId, children, played, datePlayed, {
+        (children, claim) => this.#setPlayedItemsPostgres(userId, children, played, datePlayed, isCurrentViewer, {
           parent: item, claim, emit: event => publish(() => this.emit('UserDataSaved', event)),
-        }))));
-      return this.get(userId, itemId);
-    }
-    await this.#setPlayedItem(userId, item, played, datePlayed);
-    return this.get(userId, itemId);
+        }), isCurrentViewer)));
+    } else await this.#setPlayedItemsPostgres(userId, [item], played, datePlayed, isCurrentViewer);
+    if (!isCurrentViewer || isCurrentViewer()) return this.get(userId, itemId);
   }
-  async #setPlayedItem(userId: string, item: UserDataItem, played: boolean, datePlayed: Date | string | null | undefined) {
-    await this.#setPlayedItemsPostgres(userId, [item], played, datePlayed);
+  async #savePlayedVersions(userId: string, operations: readonly VersionUserDataOperation[],
+    committed: UserDataSavedEvent[], isCurrentViewer?: ViewerCheck) {
+    for (const operation of operations) {
+      const saved = await this.#viewerTransaction(isCurrentViewer, async db => {
+        await upsertPostgresUserDataRows(db, userDataRowsForSave(userId, operation.item, operation.data, operation.keys, operation.rows));
+        return true;
+      });
+      if (!saved) break;
+      operation.item.UserData = await this.store.run(db => loadPostgresUserDataRows(db, null, [operation.item.Id]));
+      committed.push(operation.event);
+    }
   }
   async #setPlayedItemsPostgres(userId: string, items: readonly UserDataItem[], played: boolean,
-    datePlayed: Date | string | null | undefined,
+    datePlayed: Date | string | null | undefined, isCurrentViewer?: ViewerCheck,
     folder?: { parent: UserDataItem; claim: ClaimAlternates; emit: (event: UserDataSavedEvent) => void }) {
     if (!items.length) return;
     userId = nativeGuid(userId);
@@ -679,13 +712,7 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
       // UserDataManager.SaveUserData separately. Preserve that committed
       // prefix: a later alternate or folder child failure cannot roll back
       // earlier rows, and prevents subsequent saves.
-      for (const operation of operations) {
-        await this.store.transaction(db => upsertPostgresUserDataRows(db,
-          userDataRowsForSave(userId, operation.item, operation.data, operation.keys, operation.rows)));
-        operation.item.UserData = await this.store.run(db => loadPostgresUserDataRows(db, null,
-          [operation.item.Id]));
-        committedEvents.push(operation.event);
-      }
+      await this.#savePlayedVersions(userId, operations, committedEvents, isCurrentViewer);
     };
     try {
       if (folder) await save();
@@ -700,7 +727,7 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
   async versions(item: UserDataItem) {
     return this.store.run((db) => itemVersions(db, item));
   }
-  async propagatePlayed(userId: string, item: UserDataItem, played: boolean) {
+  async propagatePlayed(userId: string, item: UserDataItem, played: boolean, isCurrentViewer?: ViewerCheck) {
     userId = nativeGuid(userId);
     const committedEvents: UserDataSavedEvent[] = [];
     let failure: unknown;
@@ -740,13 +767,7 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
               Item: version, ChangeReferences: changeReferences } });
         }
         });
-        for (const operation of operations) {
-          await this.store.transaction(db => upsertPostgresUserDataRows(db,
-            userDataRowsForSave(userId, operation.item, operation.data, operation.keys, operation.rows)));
-          operation.item.UserData = await this.store.run(db => loadPostgresUserDataRows(db, null,
-            [operation.item.Id]));
-          committedEvents.push(operation.event);
-        }
+        await this.#savePlayedVersions(userId, operations, committedEvents, isCurrentViewer);
       });
     } catch (error) { failure = error; }
     for (const event of committedEvents) this.emit('UserDataSaved', event);
@@ -789,9 +810,9 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
         }
         if (!changed) return false;
       }
-    }, { start: 'PlaybackStart', progress: 'PlaybackProgress', stop: 'PlaybackFinished' }[phase]);
+    }, { start: 'PlaybackStart', progress: 'PlaybackProgress', stop: 'PlaybackFinished' }[phase], isCurrentViewer);
     if (!isCurrentViewer()) return false;
-    if (phase !== 'start' && data?.Played) await this.propagatePlayed(user.Id, item, true);
+    if (phase !== 'start' && data?.Played) await this.propagatePlayed(user.Id, item, true, isCurrentViewer);
     if (phase === 'progress' && (
       !(user.RememberAudioSelections ?? user.Configuration?.RememberAudioSelections) && info.AudioStreamIndex != null
       || !(user.RememberSubtitleSelections ?? user.Configuration?.RememberSubtitleSelections) && info.SubtitleStreamIndex != null)) {
@@ -799,7 +820,7 @@ export class UserDataService<Database extends UserDataDatabase = UserDataDatabas
       // The separate account-wide clearTrackSelections action only clears one kind.
       const where = { ItemId: item.Id, UserId: nativeGuid(user.Id) };
       await this.store.serializeWrites(async () => {
-        const changed = await this.store.transaction(async db => {
+        const changed = await this.#viewerTransaction(isCurrentViewer, async db => {
           const rows = await db.rows('UserData', { where });
           if (!isCurrentViewer()) return false;
           if (!rows.some(row => row.AudioStreamIndex != null || row.SubtitleStreamIndex != null)) return false;

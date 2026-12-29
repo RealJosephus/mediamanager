@@ -214,6 +214,25 @@ test('real runtime HTTP binds session bodies and user data without losing Int64 
     assert.equal((await call(`/UserPlayedItems/${itemId}?datePlayed=20260926123000`, { token, method: 'POST' })).status, 200);
     assert.equal((await runtime.userData.get(second.Id, itemId))!.Played, true);
     assert.equal((await runtime.userData.get(second.Id, itemId))!.LastPlayedDate, '2026-09-26T12:30:00.0000000Z');
+    const shared = String(fixtureValue(login.body!, "SessionInfo", "Id"));
+    const lookup = runtime.userData.requireItem.bind(runtime.userData);
+    let replaced = false;
+    runtime.userData.requireItem = async (viewer, entry) => {
+      const item = await lookup(viewer, entry);
+      if (wireGuid(viewer) === second.Id) {
+        runtime.userData.requireItem = lookup;
+        await runtime.sessions.removeUser(shared, second.Id);
+        await runtime.sessions.addUser(shared, second.Id);
+        replaced = true;
+      }
+      return item;
+    };
+    try { assert.equal((await call(`/UserPlayedItems/${itemId}`, { token, method: 'DELETE' })).status, 200); }
+    finally { runtime.userData.requireItem = lookup; }
+    assert.equal(replaced, true);
+    assert.equal(runtime.sessions.getSession(shared).AdditionalUsers.length, 1);
+    assert.equal((await runtime.userData.get(first.Id, itemId))!.Played, false);
+    assert.equal((await runtime.userData.get(second.Id, itemId))!.Played, true);
     assert.equal((await call(`/Sessions/${(fixtureValue(login.body!, "SessionInfo") as Record<string, unknown>).Id}/User/${second.Id}`, { token, method: 'DELETE' })).status, 204);
     assert.equal((await call(`/UserPlayedItems/${itemId}`, { token, method: 'DELETE' })).status, 200);
     assert.equal((await runtime.userData.get(first.Id, itemId))!.Played, false);

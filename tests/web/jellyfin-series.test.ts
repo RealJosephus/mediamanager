@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { administrator } from './fixtures/dashboard/administrator.mts';
 
@@ -120,7 +121,7 @@ test('Jellyfin Web marks an episode watched and starts the series queue at the n
   let step = 'scan and sign in';
   const calls: Array<{ path: string; status: number; first?: string }> = [];
   t.after(() => t.diagnostic(JSON.stringify({ step, calls })));
-  const { fixture, page, check } = await administrator(t, undefined, 'series', tab => {
+  const { fixture, page, check, sessionId, userRequest } = await administrator(t, undefined, 'series', tab => {
     tab.on('response', response => {
       const url = new URL(response.url());
       if (response.request().method() !== 'OPTIONS' && /^\/(?:Shows|PlayedItems|Sessions\/Playing|Videos)\//iu.test(url.pathname))
@@ -179,6 +180,34 @@ test('Jellyfin Web marks an episode watched and starts the series queue at the n
   const mark = details.locator('button[is="emby-playstatebutton"][data-id="' + one.Id + '"]');
   await mark.waitFor();
   await paint();
+  step = 'share the signed-in Web session with a second viewer';
+  const Password = randomUUID();
+  fixture.secrets.add(Password);
+  const created = await fixture.administratorRequest('/Users/New', { method: 'POST', body: { Name: 'Series guest', Password } });
+  assert.equal(created.status, 200);
+  const guest = await created.json();
+  const membership = '/Sessions/' + sessionId + '/User/' + guest.Id;
+  const inspect = async (attached: boolean) => {
+    const review = await userRequest(membership);
+    assert.equal(review.status, 200);
+    const { Session, User } = await review.json();
+    assert.equal(Session.Id, sessionId);
+    assert.equal(Session.UserId, fixture.userId);
+    assert.deepEqual(User, { Id: guest.Id, Name: guest.Name });
+    assert.deepEqual(Session.AdditionalUsers.map((entry: { UserId: string }) => entry.UserId), attached ? [guest.Id] : []);
+    const tag = review.headers.get('etag');
+    assert.ok(tag);
+    return tag;
+  };
+  const guestData = async (episode: Episode) => {
+    const state = await fixture.administratorRequest('/Users/' + guest.Id + '/Items/' + episode.Id + '/UserData');
+    assert.equal(state.status, 200);
+    return state.json();
+  };
+  const original = await inspect(false);
+  assert.equal((await userRequest(membership, { method: 'POST', ifMatch: original })).status, 204);
+  assert.notEqual(await inspect(true), original);
+  assert.equal((await guestData(one)).Played, false);
   step = 'mark the premiere watched';
   assert.equal(await mark.getAttribute('data-played'), 'false');
   const [played] = await Promise.all([page.waitForResponse(response =>
@@ -186,6 +215,10 @@ test('Jellyfin Web marks an episode watched and starts the series queue at the n
   assert.equal(played.status(), 200);
   assert.equal((await played.json()).Played, true);
   await details.locator('button[data-id="' + one.Id + '"][data-played="true"]').waitFor();
+  assert.equal((await guestData(one)).Played, true);
+  step = 'remove the guest before continuing the series';
+  assert.equal((await userRequest(membership, { method: 'DELETE', ifMatch: await inspect(true) })).status, 204);
+  assert.notEqual(await inspect(false), original);
 
   step = 'discover a series beside the registered playlist folder';
   const roots = await fixture.administratorRequest('/Users/' + fixture.userId + '/Items?EnableImages=false');
@@ -256,6 +289,10 @@ test('Jellyfin Web marks an episode watched and starts the series queue at the n
   assert.deepEqual(await discovery(), [two.Id]);
   const watched = await fixture.savedUserData(one.Id) as Array<{ Played: boolean }>;
   assert.ok(watched.length && watched.every(row => row.Played));
+  assert.equal((await guestData(one)).Played, true);
+  const nextGuest = await guestData(two);
+  assert.equal(nextGuest.PlayCount, 0);
+  assert.equal(nextGuest.PlaybackPositionTicks, 0);
   step = 'verified';
   check({ series: series.Id, first: one.Id, playing: playing.ItemId, queue: selected.map(item => item.Id) });
 });

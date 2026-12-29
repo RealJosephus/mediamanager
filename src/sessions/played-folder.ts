@@ -25,7 +25,8 @@ function snapshot(item: UserDataItem, includeSeries = true): UserDataItem {
  * repeated direct occurrences, but propagate to an alternate just once and
  * never before its own direct occurrence in a later batch. */
 export async function visitPlayedFolder(db: UserDataQueryDatabase, select: (visit: Visit) => Promise<void>,
-  save: (items: readonly UserDataItem[], claim: ClaimAlternates) => Promise<void>) {
+  save: (items: readonly UserDataItem[], claim: ClaimAlternates) => Promise<void>, isCurrentViewer?: () => boolean) {
+  if (isCurrentViewer && !isCurrentViewer()) return;
   const suffix = randomUUID().replaceAll('-', '');
   const children = quoteIdentifier('mm_played_children_' + suffix);
   const claimed = quoteIdentifier('mm_played_versions_' + suffix);
@@ -36,6 +37,7 @@ export async function visitPlayedFolder(db: UserDataQueryDatabase, select: (visi
     let count = 0;
     await select(async page => {
       for (let start = 0; start < page.length; start += 128) {
+        if (isCurrentViewer && !isCurrentViewer()) return;
         const batch = page.slice(start, start + 128);
         await query(`INSERT INTO ${children} SELECT $1::bigint + seq, id, item
           FROM unnest($2::text[], $3::bytea[]) WITH ORDINALITY AS input(id, item, seq)`,
@@ -43,6 +45,7 @@ export async function visitPlayedFolder(db: UserDataQueryDatabase, select: (visi
         count += batch.length;
       }
     });
+    if (isCurrentViewer && !isCurrentViewer()) return;
     await query(`INSERT INTO ${claimed} SELECT DISTINCT id FROM ${children}`);
     const claim: ClaimAlternates = async keys => {
       if (!keys.length) return new Set<string>();
@@ -51,6 +54,7 @@ export async function visitPlayedFolder(db: UserDataQueryDatabase, select: (visi
       return new Set(rows.map(row => row.id));
     };
     for (let after = 0; after < count;) {
+      if (isCurrentViewer && !isCurrentViewer()) return;
       const { rows } = await db.client.query<{ item: Buffer }>(
         `SELECT item FROM ${children} WHERE ordinal > $1 ORDER BY ordinal LIMIT 128`, [after]);
       if (!rows.length) throw new Error('Incomplete played folder selection.');

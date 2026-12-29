@@ -232,17 +232,19 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     assert.equal(login.User.Policy.IsAdministrator, isAdministrator);
     await page.waitForURL(/#\/home(?:[?]|$)/u);
     await page.locator('#indexPage').waitFor({ state: 'visible' });
-    const userRequest = (pathname: string, { method = 'GET', body }: { method?: string; body?: object } = {}) => {
+    const userRequest = (pathname: string, { method = 'GET', body, ifMatch }: {
+      method?: string; body?: object; ifMatch?: string;
+    } = {}) => {
       const target = new URL(pathname, fixture.origin);
       assert.equal(target.origin, fixture.origin);
       return fetch(target, { method, signal: t.signal, redirect: 'error',
-        headers: { 'X-Emby-Token': login.AccessToken, 'Content-Type': 'application/json' },
+        headers: { 'X-Emby-Token': login.AccessToken, 'Content-Type': 'application/json', ...(ifMatch && { 'If-Match': ifMatch }) },
         ...(body !== undefined && { body: JSON.stringify(body) }) });
     };
     return { page, views, userRequest, sessionId: String(login.SessionInfo.Id), deviceId: String(login.SessionInfo.DeviceId) };
   }
   const waitForQueryExpiry = () => waitForDashboardQueryExpiry(web.root, t.signal);
-  const { page, userRequest } = await signIn(fixture.username, fixture.password, fixture.userId, true);
+  const { page, userRequest, sessionId } = await signIn(fixture.username, fixture.password, fixture.userId, true);
   // ParentalControl.tsx requests Music, while the pinned English dictionary
   // has TabMusic. Only account for the diagnostic after checking the actual
   // fallback label and the corresponding permission in this document.
@@ -261,7 +263,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
       t.diagnostic(JSON.stringify({ hash, fallback: consoleErrors[index], checked }));
     }
   }
-  return { fixture, client, page, userRequest, responses, openLogin, signIn, waitForQueryExpiry, observeRestart, observeSignOut, verifyParentalMusic,
+  return { fixture, client, page, userRequest, sessionId, responses, openLogin, signIn, waitForQueryExpiry, observeRestart, observeSignOut, verifyParentalMusic,
     check(details: Record<string, unknown>,
     expectedMissingResource?: string) {
     const runtimeErrors = preparation.runtimeErrors?.map(entry => ({
