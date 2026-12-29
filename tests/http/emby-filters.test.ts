@@ -74,6 +74,16 @@ test('Emby media menus and item filters share the authorized stream scope', asyn
     assert.deepEqual(await keys('/ExtendedVideoTypes', '', login.AccessToken), [choice]);
     assert.deepEqual(await keys('/Items', '&ExtendedVideoTypes=' + choice), [movie]);
   }
+  const collection = randomUUID();
+  await database.insert('BaseItems', row('Music films', 'Movies.BoxSet', { Id: collection, ParentId: ids.folder,
+    TopParentId: ids.folder, IsFolder: true, Path: 'Z:\\EditMedia\\Music films', PresentationUniqueKey: collection }));
+  await database.insert('AncestorIds', postgresTestRow('AncestorIds', { ItemId: collection, ParentItemId: ids.folder }));
+  await database.insert('LinkedChildren', { ParentId: collection, ChildId: ids.movie, ChildType: 0, SortOrder: 0 });
+  assert.deepEqual(await keys('/Items', '&VideoCodecs=hevc&GroupItemsIntoCollections=false'), [movie]);
+  assert.deepEqual(await keys('/Items', '&VideoCodecs=hevc&GroupItemsIntoCollections=true'), [collection.replaceAll('-', '')]);
+  assert.deepEqual(await keys('/VideoCodecs', '&GroupItemsIntoCollections=true', login.AccessToken), ['hevc']);
+  assert.equal((await get('/Items', '&GroupItemsIntoCollections=invalid')).status, 400);
+  assert.deepEqual(await keys('/Items', '&Ids=' + movie + '&GroupItemsIntoCollections=true', undefined, false), [movie]);
 });
 
 test('Emby artist roles, initials and jump counts use the same visible recordings', async t => {

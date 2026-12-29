@@ -1852,7 +1852,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     // metadata filters are independent of the items that grant visibility.
     const tags = page.facet === 'tags' ? embyTagScope(input) : undefined;
     const controls = new Set(['limit', 'startindex', 'sortby', 'sortorder', 'fields', 'enabletotalrecordcount',
-      'recursive', 'collapseboxsetitems', 'groupprogramsbyseries', 'outerids',
+      'recursive', 'collapseboxsetitems', 'groupitemsintocollections', 'groupprogramsbyseries', 'outerids',
       page.facet === 'media' ? page.field : page.facet === 'years' ? 'years' : 'officialratings']);
     if (page.facet === 'media') {
       for (const name of ['streamtype', 'searchterm', 'namestartswith', 'namestartswithorgreater', 'namelessthan']) controls.add(name);

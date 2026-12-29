@@ -76,6 +76,11 @@ test('boxset collapse binds the first nullable boolean and remains a dispatch op
     error instanceof BindingError && error.status === 400
     && error.errors.collapseBoxSetItems[0] === "The value 'invalid' is not valid.");
   assert.equal(hasFilters({ collapseboxsetitems: true }), false);
+  const embyClient = true;
+  assert.deepEqual(parseQuery({ GroupItemsIntoCollections: true }, { embyClient }), { collapseboxsetitems: true });
+  assert.deepEqual(parseQuery(new URLSearchParams('GroupItemsIntoCollections=false&CollapseBoxSetItems=true'), { embyClient }),
+    { collapseboxsetitems: false });
+  assert.throws(() => parseQuery({ GroupItemsIntoCollections: 'invalid' }, { embyClient }), BindingError);
 });
 
 test('boxset plans preserve repository and memory configuration differences', () => {

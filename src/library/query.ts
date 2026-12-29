@@ -275,6 +275,12 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
   { allowNegativePaging = false, embyClient = false } = {}): ParsedItemQuery {
   const query: ParsedItemQuery = {};
   const entries: QueryEntry[] = [...(input instanceof URLSearchParams ? input.entries() : Object.entries(input))];
+  // Emby Web uses this spelling for the same per-request box set override.
+  // Rename before binding so the first value, validation and explicit false
+  // all follow the normal repository and folder dispatch paths.
+  if (embyClient) for (const pair of entries) {
+    if (pair[0].toLowerCase() === 'groupitemsintocollections') pair[0] = 'collapseboxsetitems';
+  }
   const boolNames: ReadonlySet<QueryFlag> = embyClient ? new Set([...bools, 'wassearched', 'canedititems',
     'groupprogramsbyseries', 'isneworpremiere', 'hasaired', 'isfolder', 'projecttomedia', 'isspecialepisode', 'isstandalonespecial']) : bools;
   for (const [key, names] of [['sortby', embyClient ? [...itemSortNames, 'DateLastSearched', 'ListItemOrder'] : itemSortNames], ['sortorder', sortOrderNames]] as const) {
