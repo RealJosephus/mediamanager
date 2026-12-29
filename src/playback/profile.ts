@@ -500,7 +500,12 @@ export function negotiateSource<Source extends NegotiationSource>(source: Source
       const rank = (entry: { failed: number }) => { const i = rankings.findIndex(flag => entry.failed & flag); return i < 0 ? rankings.length : i; };
       const failed = analyzed.filter(entry => !containerSupported || !(entry.failed & reasons.ContainerNotSupported)).sort((a, b) => rank(b) - rank(a) || a.index - b.index)[0];
       mask |= failed?.failed || reasons.DirectPlayError;
-      if (!video && !analyzed.some(entry => !(entry.failed & reasons.ContainerNotSupported))) mask |= reasons.VideoCodecNotSupported;
+      if (!video && !containerSupported) {
+        // StreamBuilder only checks codec wildcards within a supported input
+        // container. A matching remux profile can still carry the audio.
+        mask = audio && audioContainerRemuxProfile(source, profiles, audio) ? reasons.ContainerNotSupported
+          : reasons.ContainerNotSupported | reasons.VideoCodecNotSupported | reasons.AudioCodecNotSupported;
+      }
     }
   }
   const directPlay = Boolean(compatible && options.EnableDirectPlay !== false && source.SupportsDirectPlay);

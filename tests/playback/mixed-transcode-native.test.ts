@@ -447,6 +447,7 @@ async function playback(origin: string | URL | undefined, authorization: string,
     assert.equal(disabled.status, 200);
     assert.equal(linesWithUris(disabled.bytes.toString()).length, 1);
     url.searchParams.set('EnableAdaptiveBitrateStreaming', 'true');
+    url.searchParams.set('sTaRtTimeTicks', '10000000');
     const local = await request(url);
     assert.equal(local.status, 200);
     assert.equal(linesWithUris(local.bytes.toString()).length, 1);
@@ -467,6 +468,7 @@ async function playback(origin: string | URL | undefined, authorization: string,
     const variants = linesWithUris((report.master as string)).map((uri) => new URL(uri, url));
     if (adaptive) {
       assert.equal(variants.length, 3);
+      for (const uri of variants) assert.ok(![...uri.searchParams.keys()].some(name => name.toLowerCase() === 'starttimeticks'));
       const rates = [...report.master.matchAll(/^#EXT-X-STREAM-INF:BANDWIDTH=(\d+),AVERAGE-BANDWIDTH=\1,/gmu)].map(match => Number(match[1]));
       assert.equal(rates.length, variants.length);
       report.adaptive = variants.map((uri, index) => ({ bandwidth: rates[index], videoBitrate: Number(uri.searchParams.get('VideoBitrate')) }));

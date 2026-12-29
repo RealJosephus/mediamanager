@@ -4,6 +4,70 @@ import { administrator } from './fixtures/dashboard/administrator.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
 
+test('Jellyfin Web uses one universal audio session for HLS playback, reporting and encoder statistics', {
+  timeout: 240000,
+}, async t => {
+  const { fixture, page, userRequest, sessionId, check } = await administrator(t, undefined, 'wma');
+  const { origin, media } = fixture;
+  assert.ok(media?.item && media.item.MediaStreams?.some(stream => stream.Type === 'Audio' && stream.Codec === 'wmav2'));
+  const track = media.item.Id;
+  const wait = (method: string, match: RegExp) => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === origin && response.request().method() === method && match.test(url.pathname);
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator('#indexPage a[aria-label="' + media.libraryName + '"]').click();
+  await page.locator('button[aria-controls="library-view-menu"]').click();
+  await page.getByRole('menuitem', { name: 'Songs', exact: true }).click();
+  const universal = new RegExp('/Audio/' + track + '/universal$', 'iu');
+  const [head, master, variant, segment, started] = await Promise.all([
+    wait('HEAD', universal), wait('GET', universal), wait('GET', /\/main\.m3u8$/iu),
+    wait('GET', /\/hls1\/main\/\d+\.(ts|mp4)$/iu), wait('POST', /\/Sessions\/Playing$/iu),
+    page.locator('.listItem[data-id="' + track + '"]:visible .listItemBody.itemAction').click(),
+  ]);
+  const report = started.request().postDataJSON();
+  assert.equal(started.status(), 204);
+  assert.equal(report.ItemId, track);
+  assert.equal(report.PlayMethod, 'Transcode');
+  assert.ok(report.PlaySessionId);
+  for (const response of [head, master, variant, segment]) {
+    assert.equal(response.status(), 200);
+    const params = new URL(response.url()).searchParams;
+    assert.equal(params.get('PlaySessionId'), report.PlaySessionId);
+    if (response === variant || response === segment) {
+      assert.equal(params.has('StartTimeTicks'), false);
+      assert.ok(params.get('TranscodeReasons')?.includes('AudioCodecNotSupported'));
+    }
+  }
+  assert.equal(head.headers()['content-type'], 'application/vnd.apple.mpegurl');
+  await page.waitForFunction(() => Array.from(document.querySelectorAll('audio.mediaPlayerAudio')).some(node =>
+    node instanceof HTMLAudioElement && !node.paused && !node.error && node.readyState >= 2 && node.currentTime > 2));
+  const device = new URL(master.url()).searchParams.get('DeviceId');
+  assert.ok(device);
+  const read = async () => {
+    const response = await userRequest('/Sessions?DeviceId=' + encodeURIComponent(device));
+    assert.equal(response.status, 200);
+    const [session] = await response.json();
+    assert.equal(session.Id, sessionId);
+    return session;
+  };
+  const active = await read();
+  assert.equal(active.NowPlayingItem.Id, track);
+  assert.equal(active.PlayState.PlayMethod, 'Transcode');
+  assert.equal(active.TranscodingInfo.AudioCodec, 'aac');
+  assert.equal(active.TranscodingInfo.IsAudioDirect, false);
+  assert.ok(active.TranscodingInfo.TranscodeReasons.includes('AudioCodecNotSupported'));
+  const [stop] = await Promise.all([
+    wait('POST', /\/Sessions\/Playing\/Stopped$/iu), page.locator('.stopButton:visible').first().click(),
+  ]);
+  assert.equal(stop.status(), 204);
+  assert.equal(stop.request().postDataJSON().PlaySessionId, report.PlaySessionId);
+  const idle = await read();
+  assert.equal(idle.NowPlayingItem, undefined);
+  assert.equal(idle.TranscodingInfo, undefined);
+  check({ track, encoding: active.TranscodingInfo, files: media.files });
+});
+
 const cases = [
   { mode: 'video-transcode', title: 'Transcoding', section: 'Transcoding Info',
     reason: 'VideoCodecNotSupported', description: 'The video codec is not supported' },

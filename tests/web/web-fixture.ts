@@ -148,7 +148,7 @@ export async function serveWebClient(root: string) {
     }) };
 }
 
-export type WebLibrary = boolean | EncoderMovie | 'photos' | 'collections' | 'recommendations' | 'similarity' | 'series' | 'concert' | 'album' | 'lyrics' | 'books' | 'spoken'
+export type WebLibrary = boolean | EncoderMovie | 'photos' | 'collections' | 'recommendations' | 'similarity' | 'series' | 'concert' | 'album' | 'lyrics' | 'books' | 'spoken' | 'wma'
   | 'captions' | 'search' | 'track-preferences' | 'accessible-tracks' | 'styled-captions' | 'extras' | 'stack' | 'stack-editions';
 
 /** Import the current native database, then use the production entry and public APIs. */
@@ -214,17 +214,24 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
     if (concert || populated === 'lyrics') {
       audioFixture = new URL('../playback/fixtures/flac-copy-current/assets/upstream/subset/60 - mono audio.flac', import.meta.url);
     }
-    if (audioFixture) {
+    const music = Boolean(audioFixture) || populated === 'wma';
+    if (music) {
       const tracks = populated === 'album' ? path.join(mediaRoot, 'Chamber Ensemble', 'Evening programme') : mediaRoot;
       await mkdir(tracks, { recursive: true });
-      const name = 'Universal Audio Fixture.flac', filename = path.join(tracks, name);
-      await copyFile(audioFixture, filename);
+      const name = audioFixture ? 'Universal Audio Fixture.flac' : 'Universal Audio Fixture.wma', filename = path.join(tracks, name);
+      if (audioFixture) await copyFile(audioFixture, filename);
+      else {
+        const commands: MediaToolRun[] = [];
+        preparation.mediaPreparation = { commands };
+        await runMediaTool('ffmpeg', ['-nostdin', '-hide_banner', '-loglevel', 'error', '-n', '-f', 'lavfi',
+          '-i', 'sine=frequency=620:sample_rate=48000', '-t', '90', '-c:a', 'wmav2', '-ac', '2', '-b:a', '128k', filename], commands, signal);
+      }
       if (populated === 'lyrics') await writeFile(path.join(tracks, 'Universal Audio Fixture.lrc'),
         '[00:01.25]Harbour <b>lights</b> & waves\n[00:04.50]Evening ferry\n');
       const bytes = await readFile(filename);
       media = { name, libraryName: 'Universal Audio', filename,
         files: { [name]: { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') } } };
-      if (concert) {
+      if (concert && audioFixture) {
         const second = 'Evening Overture.flac';
         await copyFile(audioFixture, path.join(tracks, second));
         media.files[second] = media.files[name];
@@ -464,7 +471,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
     if (media) {
       // The controlled NFO/image consumer has no external metadata dependency.
       assert.equal((await administratorRequest(pluginActivationPath('tmdb', application.plugins.get('tmdb').version, false), { method: 'POST' })).status, 204);
-      const collectionType = audioFixture ? 'music' : populated === 'photos' ? 'homevideos' : populated === 'series' ? 'tvshows'
+      const collectionType = music ? 'music' : populated === 'photos' ? 'homevideos' : populated === 'series' ? 'tvshows'
         : populated === 'books' || populated === 'spoken' ? 'books' : 'movies';
       assert.equal((await administratorRequest(`/Library/VirtualFolders?name=${encodeURIComponent(media.libraryName)}&collectionType=${collectionType}&refreshLibrary=false`, {
         method: 'POST', body: { LibraryOptions: { PathInfos: [{ Path: mediaRoot }], EnableRealtimeMonitor: false,
@@ -472,7 +479,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
           EnableInternetProviders: false, PreferredMetadataLanguage: 'en-US' } }
       })).status, 204);
       const scan = await refreshLibrary();
-      const discovered = await administratorRequest(audioFixture
+      const discovered = await administratorRequest(music
         ? '/Items?IncludeItemTypes=Audio&Recursive=true&Fields=Path,MediaStreams'
         : populated === 'spoken' ? '/Items?IncludeItemTypes=AudioBook&Recursive=true&Fields=Path,MediaStreams,ParentId&SortBy=SortName'
         : populated === 'books' ? '/Items?IncludeItemTypes=Book&Recursive=true&Fields=Path'
@@ -492,7 +499,7 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
           row.MediaStreams?.some(stream => stream.Type === 'Audio' && stream.Codec === 'flac') &&
           Math.abs(Number(row.RunTimeTicks) / 10000000 - 1200) < 0.1));
       }
-      else if (audioFixture) assert.equal(fixtureValue(media, "item", "Path"), media.filename);
+      else if (music) assert.equal(fixtureValue(media, "item", "Path"), media.filename);
       else if (populated === 'books') {
         assert.equal(media.item?.Path, media.filename);
         assert.equal(media.item?.Name, media.name);

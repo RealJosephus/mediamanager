@@ -412,6 +412,7 @@ test('native HLS manifest semantics, reader delivery, copy packets, seek and tas
       assert.equal(source.SupportsDirectStream, false);
       assert.equal(source.DirectStreamUrl, undefined);
       const master = new URL(origin + '/emby' + source.TranscodingUrl);
+      master.searchParams.set('startTimeTicks', String(position));
       assert.equal(master.searchParams.get('allowVideoStreamCopy'), stage === 'remux' ? null : 'false');
       assert.equal(master.searchParams.get('allowAudioStreamCopy'), stage === 'full' ? 'false' : null);
       const uris = async (url: URL) => {
@@ -420,6 +421,7 @@ test('native HLS manifest semantics, reader delivery, copy packets, seek and tas
         return (await playlist.text()).split(/\r?\n/u).filter(line => line && !line.startsWith('#')).map(line => new URL(line, url));
       };
       const [variant] = await uris(master);
+      assert.ok(![...variant.searchParams.keys()].some(name => name.toLowerCase() === 'starttimeticks'));
       const segment = (await uris(variant)).find(entry => {
         const start = Number(entry.searchParams.get('runtimeTicks'));
         return start <= position && position < start + Number(entry.searchParams.get('actualSegmentLengthTicks'));

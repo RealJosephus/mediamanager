@@ -264,6 +264,7 @@ test('native audio HLS manifests, copy packets, seek and task lifecycle on Postg
       // The recorded manifests and packet hashes were captured with this
       // explicit copy request.
       masterUrl.searchParams.set('AudioCodec', 'copy');
+      masterUrl.searchParams.set('StartTimeTicks', '120000000');
       const master = await fetch(masterUrl, { headers }), masterText = await master.text();
       assert.deepEqual({ ...headersOf(master), text: projectHlsRequestIdentities(masterText, { token, playSessionId }) }, expected.master, expected.name + ' master');
       assert.deepEqual(headersOf(await fetch(masterUrl, { headers, method: 'HEAD' })), expected.head);
@@ -321,6 +322,47 @@ test('native audio HLS manifests, copy packets, seek and task lifecycle on Postg
       assert.equal((await fetch(origin + '/Videos/ActiveEncodings?' + new URLSearchParams({ deviceId: 'hls-fixture',
         playSessionId: infoResult.PlaySessionId }), { method: 'DELETE', headers })).status, 204);
     }
+    const universal = new URL('/Audio/' + id + '/universal', origin);
+    universal.search = new URLSearchParams({ Container: 'mkv|ac3', TranscodingContainer: 'ts', TranscodingProtocol: 'hls',
+      AudioCodec: 'ac3', DeviceId: 'hls-fixture', playSessionId: '1718099812551', StartTimeTicks: '100000000' }).toString();
+    const next = async (address: URL) => {
+      const playlist = await fetch(address, { headers });
+      assert.equal(playlist.status, 200);
+      const uri = (await playlist.text()).split(/\r?\n/u).find(line => line && !line.startsWith('#'));
+      assert.ok(uri);
+      return new URL(uri, address);
+    };
+    const variant = await next(universal);
+    assert.equal(variant.searchParams.get('PlaySessionId'), '1718099812551');
+    assert.equal(variant.searchParams.get('AudioCodec'), 'ac3');
+    assert.equal(variant.searchParams.get('TranscodeReasons'), 'AudioCodecNotSupported');
+    const segment = await next(variant);
+    assert.equal(segment.searchParams.get('PlaySessionId'), '1718099812551');
+    assert.equal(segment.searchParams.get('TranscodeReasons'), 'AudioCodecNotSupported');
+    assert.equal(segment.searchParams.has('StartTimeTicks'), false);
+    const media = await fetch(segment, { headers });
+    assert.equal(media.status, 200);
+    assert.ok((await media.arrayBuffer()).byteLength);
+    assert.equal(runtime.hls!.hasJob('1718099812551'), true);
+    assert.deepEqual(runtime.hls!.getTranscodingInfo('hls-fixture')?.TranscodeReasons, ['AudioCodecNotSupported']);
+    const session = variant.searchParams.get('PlaySessionId');
+    assert.ok(session);
+    assert.equal((await fetch(origin + '/Videos/ActiveEncodings?' + new URLSearchParams({ deviceId: 'hls-fixture',
+      playSessionId: session }), { method: 'DELETE', headers })).status, 204);
+    assert.equal(runtime.hls!.hasJob('1718099812551'), false);
+    const progressive = new URL(universal);
+    progressive.searchParams.set('playSessionId', '1718099812552');
+    progressive.searchParams.set('TranscodingProtocol', 'http');
+    progressive.searchParams.set('TranscodingContainer', 'wav');
+    progressive.searchParams.set('AudioCodec', 'pcm_s16le');
+    const wave = await fetch(progressive, { headers });
+    assert.equal(wave.status, 200);
+    assert.equal(Buffer.from(await wave.arrayBuffer()).subarray(0, 4).toString(), 'RIFF');
+    assert.equal(runtime.hls!.hasJob('1718099812552'), true);
+    assert.deepEqual(runtime.hls!.getTranscodingInfo('hls-fixture')?.TranscodeReasons, ['AudioCodecNotSupported']);
+    assert.equal((await fetch(origin + '/Videos/ActiveEncodings?deviceId=hls-fixture&playSessionId=1718099812552',
+      { method: 'DELETE', headers })).status, 204);
+    assert.equal(runtime.hls!.hasJob('1718099812552'), false);
     assert.equal((await fetch(origin + '/Audio/' + id + '/master.m3u8', { headers })).status, 400);
   } finally {
     await runtime?.close(); await fixture.close(); await state.close();

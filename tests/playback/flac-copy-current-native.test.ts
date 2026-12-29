@@ -202,6 +202,7 @@ test('existing mono FLAC copies through current Native audio admission and forma
     const mainUrl = new URL(variant!, origin + masterRoute);
     assert.equal(mainUrl.searchParams.get('AudioCodec'), 'copy');
     assert.equal(mainUrl.searchParams.get('SegmentContainer'), 'mp4');
+    assert.equal(mainUrl.searchParams.get('TranscodeReasons'), universal ? 'ContainerNotSupported' : null);
     const mainRoute = mainUrl.pathname + mainUrl.search;
     const main = await request(mainRoute); assert.equal(fixtureField(main, "status"), 200);
     const text = main.raw.toString(), initialization = /#EXT-X-MAP:URI="([^"]+)"/u.exec(text)?.[1]; assert.ok(initialization);
@@ -213,6 +214,7 @@ test('existing mono FLAC copies through current Native audio admission and forma
     await comparePayload(label + '-hls', Buffer.concat(payloads), captured.native.cases.find((row: { name: string }) => row.name === 'hls-copy'));
     const session = mainUrl.searchParams.get('PlaySessionId');
     assert.ok(session);
+    assert.deepEqual(runtime!.hls!.getTranscodingInfo('flac-copy-device')?.TranscodeReasons, universal ? ['ContainerNotSupported'] : []);
     const stop = await request(`/Videos/ActiveEncodings?deviceId=flac-copy-device&playSessionId=${session}`, { method: 'DELETE' }); assert.equal(fixtureField(stop, "status"), 204);
     await releasedLeases(); await removedHlsCaches();
   };

@@ -167,6 +167,7 @@ function bindUniversalAudioQuery(query: QueryValues) {
   }
   options.MediaSourceId = queryValue(query, 'mediaSourceId');
   options.DeviceId = queryValue(query, 'deviceId');
+  options.PlaySessionId = queryValue(query, 'playSessionId');
   return options;
 }
 

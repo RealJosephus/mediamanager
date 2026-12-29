@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import input from './fixtures/profile-expansion-input.json' with { type: 'json' };
 import oracle from './fixtures/profile-expansion-output.json' with { type: 'json' };
-import { negotiateSource, subtitleProfile } from '../../src/playback/profile.js';
+import { negotiateSource, subtitleProfile, type NegotiationSource } from '../../src/playback/profile.js';
 import { selectDefaultTracks } from '../../src/library/media-streams.js';
 
 test('audio selection and profile conditions match additional StreamBuilder DLL cases', () => {
@@ -26,6 +26,19 @@ test('audio selection and profile conditions match additional StreamBuilder DLL 
       return { Index: stream.Index, DeliveryMethod: delivery.Method, Format: delivery.Format };
     }), expected!.subtitles, `${entry.name} delivery`);
   }
+});
+
+test('audio codec wildcards only apply to the matching container during direct play negotiation', () => {
+  const item = { Id: 'b'.repeat(32), MediaType: 'Audio' };
+  const select = (container: string, codec: string, accepted: string) => {
+    const source: NegotiationSource = { Id: item.Id, Container: container, Bitrate: 128000, SupportsDirectPlay: true, SupportsDirectStream: true,
+      MediaStreams: [{ Type: 'Audio', Index: 0, Codec: codec, IsDefault: true }], MediaAttachments: [] };
+    const profile = { DirectPlayProfiles: [{ Type: 'Audio', Container: accepted }] };
+    return negotiateSource(source, item, profile, { EnableTranscoding: false }).TranscodeReasons;
+  };
+  assert.equal(select('mp3', 'mp3', 'mp3'), undefined);
+  assert.deepEqual(select('mkv', 'mp3', 'mp3'), ['ContainerNotSupported']);
+  assert.deepEqual(select('asf', 'wmav2', 'mp3'), ['ContainerNotSupported', 'VideoCodecNotSupported', 'AudioCodecNotSupported']);
 });
 
 test('track selection retains native preference flags without exposing them in JSON', () => {

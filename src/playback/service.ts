@@ -150,6 +150,7 @@ export interface UniversalAudioOptions extends PlaybackSessionOptions {
   StartTimeTicks?: ExactInteger | null;
   EnableAudioVbrEncoding?: boolean;
   DeviceId?: string | null;
+  PlaySessionId?: string | null;
 }
 export interface PlaybackFileOptions extends PlaybackAccess {
   authenticated?: boolean;
@@ -419,7 +420,11 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       AudioChannels: hls ? undefined : options.MaxAudioChannels,
       TranscodingMaxAudioChannels: options.TranscodingAudioChannels, MaxAudioBitDepth: options.MaxAudioBitDepth,
       StartTimeTicks: options.StartTimeTicks, CopyTimestamps: !hls, EnableAudioVbrEncoding: options.EnableAudioVbrEncoding,
-      DeviceId: options.DeviceId ?? auth.DeviceId, PlaySessionId: randomUUID().replaceAll('-', ''),
+      TranscodeReasons: copyContainer ? 'ContainerNotSupported' : source.TranscodeReasons?.join(', '),
+      // Web reports the playback identifier from the universal URL. Preserve
+      // it across HEAD, GET, variant selection and the encoder lifecycle.
+      DeviceId: options.DeviceId ?? auth.DeviceId,
+      PlaySessionId: options.PlaySessionId?.trim() ? options.PlaySessionId : randomUUID().replaceAll('-', ''),
     };
     if (hls) await this.hls?.initialize();
     const supported = hls ? this.hls?.supports(source, stream) : this.remux?.supports(source, stream);

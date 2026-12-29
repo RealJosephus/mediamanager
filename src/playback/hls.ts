@@ -486,7 +486,9 @@ function playlistAudioCodec(output: AudioPlan | undefined, stream: PlaybackStrea
 
 export function masterPlaylist(source: HlsSource, options: HlsOptions = {}, query = '', tools?: HlsTools) {
   const plan = hlsPlan(source, options, tools), { video, videoOutput, audio, audioOutput } = plan;
-  const parameters = [...new URLSearchParams(query)];
+  // The variant timeline is driven by each segment's runtimeTicks. Carrying
+  // the master's resume position into segment requests makes them invalid.
+  const parameters = [...new URLSearchParams(query)].filter(([name]) => lower(name) !== 'starttimeticks');
   const videoCopied = videoOutput?.encoder === 'copy';
   if (videoCopied && plan.container === 'ts' && video?.Rotation) {
     // MPEG-TS cannot carry the display matrix used by the original file.
@@ -500,6 +502,9 @@ export function masterPlaylist(source: HlsSource, options: HlsOptions = {}, quer
     if (audioKey) audioKey[1] = codec; else parameters.push(['AudioCodec', codec]);
   }
   if (options.SegmentContainer && !parameters.some(([key]) => lower(key) === 'segmentcontainer')) parameters.push(['SegmentContainer', options.SegmentContainer]);
+  if (options.TranscodeReasons?.trim() && !parameters.some(([key]) => lower(key) === 'transcodereasons')) {
+    parameters.push(['TranscodeReasons', options.TranscodeReasons]);
+  }
   const playlist = plan.live ? options.LivePlaylistPath ?? 'live.m3u8' : 'main.m3u8';
   const variantUrl = (entries: readonly [string, string][]) => playlist + '?'
     + entries.map(([key, value]) => `${encode(key)}=${encodeQueryValue(value, Boolean(video))}`).join('&');
