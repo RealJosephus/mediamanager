@@ -72,7 +72,7 @@ export interface EmbyTagPage {
 }
 
 type QueryFlag = SetMember<typeof bools> | 'wassearched' | 'canedititems' | 'groupprogramsbyseries' | 'isneworpremiere' | 'hasaired' | 'isresumable'
-  | 'isfolder' | 'projecttomedia' | 'likes' | 'favoriteorlikes' | 'isspecialepisode' | 'isstandalonespecial' | 'haslyrics';
+  | 'isfolder' | 'projecttomedia' | 'likes' | 'favoriteorlikes' | 'isspecialepisode' | 'isstandalonespecial' | 'haslyrics' | 'isduplicate';
 type QueryList = EmbyFormatKey | Exclude<keyof typeof arrays, 'years'> | 'sortby' | 'sortorder' | 'videotypes' | 'seriesstatuses'
   | 'imagetypes' | 'audiolanguages' | 'subtitlelanguages' | 'artists' | 'albums' | 'genres' | 'studios' | 'tags' | 'officialratings'
   | 'personids' | 'persontypes' | 'albumids' | 'artistids' | 'albumartistids' | 'contributingartistids' | 'excludeartistids'
@@ -111,7 +111,7 @@ const scalarNames: Readonly<Record<string, string>> = {
   collapseboxsetitems: 'collapseBoxSetItems', isfolder: 'isFolder', projecttomedia: 'projectToMedia',
   isspecialepisode: 'isSpecialEpisode', isstandalonespecial: 'isStandaloneSpecial', startitemid: 'startItemId',
   isfavorite: 'isFavorite', isplayed: 'isPlayed', ismissing: 'isMissing', isunaired: 'isUnaired', islocked: 'isLocked', isplaceholder: 'isPlaceHolder',
-  ismovie: 'isMovie', isseries: 'isSeries', issports: 'isSports', isnews: 'isNews', iskids: 'isKids',
+  ismovie: 'isMovie', isseries: 'isSeries', issports: 'isSports', isnews: 'isNews', iskids: 'isKids', isduplicate: 'isDuplicate',
   is3d: 'is3D', ishd: 'isHd', is4k: 'is4K', hassubtitles: 'hasSubtitles', hasoverview: 'hasOverview',
   hasofficialrating: 'hasOfficialRating', hasparentalrating: 'hasParentalRating', hasimdbid: 'hasImdbId',
   hasthemesong: 'hasThemeSong', hasthemevideo: 'hasThemeVideo', hasspecialfeature: 'hasSpecialFeature', hastrailer: 'hasTrailer',
@@ -281,7 +281,7 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
   if (embyClient) for (const pair of entries) {
     if (pair[0].toLowerCase() === 'groupitemsintocollections') pair[0] = 'collapseboxsetitems';
   }
-  const boolNames: ReadonlySet<QueryFlag> = embyClient ? new Set([...bools, 'wassearched', 'canedititems',
+  const boolNames: ReadonlySet<QueryFlag> = embyClient ? new Set([...bools, 'wassearched', 'canedititems', 'isduplicate',
     'groupprogramsbyseries', 'isneworpremiere', 'hasaired', 'isfolder', 'projecttomedia', 'isspecialepisode', 'isstandalonespecial']) : bools;
   for (const [key, names] of [['sortby', embyClient ? [...itemSortNames, 'DateLastSearched', 'ListItemOrder'] : itemSortNames], ['sortorder', sortOrderNames]] as const) {
     const values = enumCollection(entries, key, names);

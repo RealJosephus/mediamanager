@@ -86,6 +86,50 @@ test('Emby media menus and item filters share the authorized stream scope', asyn
   assert.deepEqual(await keys('/Items', '&Ids=' + movie + '&GroupItemsIntoCollections=true', undefined, false), [movie]);
 });
 
+test('duplicate films have independent visible identities before alphabet, count and page selection', async t => {
+  const { database, origin, login, readerLogin } = await setupItemLibrary(t, { saveLocal: false });
+  const namesake = randomUUID(), edition = randomUUID();
+  for (const [Id, Name, code, primary] of [
+    [ids.movie, 'Valley', '12', null], [ids.hidden, 'Delta', '12', null],
+    [namesake, 'Valley', '35', null], [edition, 'Valley extended', '35', namesake],
+  ] as const) {
+    const data = { Name, SortName: Name.toLowerCase(), CleanName: Name.toLowerCase(),
+      ProductionYear: 2020, PresentationUniqueKey: 'film-' + code, PrimaryVersionId: primary };
+    if (Id === namesake || Id === edition) {
+      await database.insert('BaseItems', row(Name, 'Movies.Movie', { ...data, Id, ParentId: ids.folder,
+        TopParentId: ids.folder, MediaType: 'Video', Path: 'Z:\\EditMedia\\' + Name + '.mkv' }));
+    } else await database.update('BaseItems', { Id }, data);
+    await database.insert('AncestorIds', postgresTestRow('AncestorIds', { ItemId: Id, ParentItemId: ids.folder }));
+    await database.insert('BaseItemProviders', { ItemId: Id, ProviderId: Id === ids.movie ? 'TmDb' : 'tmdb', ProviderValue: code });
+    await database.insert('BaseItemProviders', { ItemId: Id, ProviderId: 'Imdb', ProviderValue: 'tt00000' + code });
+    await database.insert('BaseItemProviders', { ItemId: Id, ProviderId: 'TmdbCollection', ProviderValue: '99' });
+  }
+  const ItemValueId = randomUUID();
+  await database.insert('ItemValues', { ItemValueId, Type: 4, Value: 'secret', CleanValue: 'secret' });
+  await database.insert('ItemValuesMap', { ItemId: ids.hidden, ItemValueId });
+  const read = async (tail = '', token = readerLogin.AccessToken, path = '/Items', emby = true) => {
+    const response = await fetch(origin + (emby ? '/emby' : '') + path +
+      '?Recursive=true&IncludeItemTypes=Movie&SortBy=SortName&IsDuplicate=true' + tail, {
+      signal: t.signal, headers: { Authorization: 'MediaBrowser Client="' + (emby ? 'Emby Web' : 'Jellyfin Web') +
+        '", Device="Test", DeviceId="duplicate-filter", Version="4.9.1.0", Token="' + token + '"' },
+    });
+    const text = await response.text();
+    assert.equal(response.status, 200, text);
+    return JSON.parse(text);
+  };
+  const id = (value: string) => value.replaceAll('-', '');
+  const listed = (page: { Items: { Id: string }[] }) => page.Items.map(item => item.Id);
+  const path = '/Users/' + readerLogin.User.Id + '/Items';
+  assert.deepEqual(listed(await read('', undefined, path)), [id(ids.hidden), id(ids.movie)]);
+  assert.deepEqual(listed(await read('', login.AccessToken)), []);
+  assert.deepEqual(await read('', undefined, '/Items/Prefixes'), [{ Name: 'D' }, { Name: 'V' }]);
+  assert.deepEqual(await read('&NameStartsWithOrGreater=V&Limit=0'), { Items: [], TotalRecordCount: 1 });
+  const page = await read('&StartIndex=1&Limit=1');
+  assert.equal(page.TotalRecordCount, 2);
+  assert.deepEqual(listed(page), [id(ids.movie)]);
+  assert.ok(listed(await read('', undefined, '/Items', false)).includes(id(namesake)));
+});
+
 test('Emby song filters distinguish lyrics from subtitles before counts and paging', async t => {
   const { database, origin, readerLogin } = await setupItemLibrary(t, { saveLocal: false });
   const song = randomUUID(), instrumental = randomUUID();

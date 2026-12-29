@@ -70,7 +70,7 @@ const SUPPORTED_FILTERS = new Set<string>([
   'isresumable', 'namestartswith', 'namestartswithorgreater', 'namelessthan', 'searchterm',
   'artiststartswithorgreater', 'albumartiststartswithorgreater',
   'ismissing', 'locationtypes', 'excludelocationtypes', 'minwidth', 'minheight', 'maxwidth',
-  'maxheight', 'is3d', 'videotypes', 'audiolanguages', 'subtitlelanguages', 'hassubtitles', 'haslyrics', ...embyFormatKeys,
+  'maxheight', 'is3d', 'videotypes', 'audiolanguages', 'subtitlelanguages', 'hassubtitles', 'haslyrics', 'isduplicate', ...embyFormatKeys,
   'startindex', 'limit', 'sortby', 'sortorder', 'enabletotalrecordcount', 'enableimages',
   'enableuserdata', 'enableimagetypes', 'imagetypelimit', 'fields', 'recursive', 'parentid',
   'userid', 'collapseboxsetitems', 'filters', 'isplayed', 'isunaired', 'isplaceholder',
@@ -1363,7 +1363,8 @@ function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
   const hasNameLessThan = hasNameFilter(query.namelessthan);
   const hasSearchTerm = Boolean(query.searchterm?.trim());
   const addNamePredicate = (expression: string) => {
-    if (collapseTypes === null) predicates.push(expression);
+    if (query.isduplicate !== undefined) postCollapsePredicates.push(expression);
+    else if (collapseTypes === null) predicates.push(expression);
     else if (collapseMode === 'memory') {
       // Folder.Children filters materialized children, collapses them, and then
       // repeats the name filter against any introduced collection entity.
@@ -2402,12 +2403,37 @@ function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
   if (startIndex) pagination += ` OFFSET ${bind(startIndex)}`;
 
   const boundedBoxMembership = boxSet.boundedMembership;
+  const detectDuplicates = query.isduplicate !== undefined;
   const ctes = [
     ...relationalCtes,
     ...(boundedBoxMembership?.ctes(predicates.filter((_predicate, index) => index !== boundedBoxMembership.visibilityPredicateIndex)) ?? []),
-    `filtered AS (\n  SELECT i.*${sourceExpansion ? ', source_child."Ordinal" AS "__source_ordinal", source_child."ParentOrdinal" AS "__source_parent_ordinal"' : ''}\n  FROM ${primaryItems} i\n  ${sourceExpansion}\n  WHERE ${predicates.join('\n    AND ')}\n)`,
+    `${detectDuplicates ? 'duplicate_scope' : 'filtered'} AS (\n  SELECT i.*${sourceExpansion ? ', source_child."Ordinal" AS "__source_ordinal", source_child."ParentOrdinal" AS "__source_parent_ordinal"' : ''}\n  FROM ${primaryItems} i\n  ${sourceExpansion}\n  WHERE ${predicates.join('\n    AND ')}\n)`,
   ];
-  const groupResults = groupByPresentationKey || query.groupprogramsbyseries;
+  if (detectDuplicates) {
+    // Both sides must survive the user's library and policy filters. A
+    // presentation can hide independent copies, while a joined edition or a
+    // repeated playlist entry must never manufacture a second identity.
+    const join = nativeItemsPlan
+      ? 'CROSS JOIN LATERAL unnest(d."__ProviderKeys", d."__ProviderValues") p("ProviderId","ProviderValue")'
+      : `JOIN ${providers} p ON ${sql.guidLower('p."ItemId"')} = ${sql.guidLower('d."Id"')}`;
+    const provider = ordinalKey('p."ProviderId"');
+    const identity = ordinalKey('p."ProviderValue"');
+    ctes.push(`duplicate_keys AS MATERIALIZED (
+      SELECT DISTINCT d."Id", ${leafType('d')} AS kind, ${provider} AS provider, ${identity} AS external_id
+      FROM duplicate_scope d ${join}
+      WHERE d."PrimaryVersionId" IS NULL AND ${leafType('d')} IN ('Movie','Series','Episode','Video')
+        AND ${provider} = ANY(${bindOrdinalArray(['Imdb', 'Tmdb', 'Tvdb'])})
+        AND ${project('p."ProviderValue"')} IS NOT NULL AND btrim(${project('p."ProviderValue"')}) NOT IN ('', '0')
+    )`, `duplicate_matches AS (
+      SELECT kind, provider, external_id FROM duplicate_keys GROUP BY kind, provider, external_id HAVING count(*) > 1
+    )`, `filtered AS (
+      SELECT d.* FROM duplicate_scope d WHERE ${query.isduplicate ? '' : 'NOT '}EXISTS (
+        SELECT 1 FROM duplicate_keys k JOIN duplicate_matches USING (kind, provider, external_id)
+        WHERE k."Id" = d."Id"
+      )
+    )`);
+  }
+  const groupResults = (groupByPresentationKey && !query.isduplicate) || query.groupprogramsbyseries;
   if (groupResults) {
     let partition = groupByPresentationKey ? '"PresentationUniqueKey"' : '"Id"';
     let order = '("PrimaryVersionId" IS NOT NULL) ASC, "Id" ASC';

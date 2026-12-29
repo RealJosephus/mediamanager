@@ -775,6 +775,14 @@ test('real PostgreSQL child source groups deduplicate within each source and pre
   assert.deepEqual(first.rows.map(row => row.Id), [alpha, beta, zulu, alpha]);
   assert.deepEqual(last.rows.map(row => row.Id), [beta]);
   assert.deepEqual(hydrated, [[alpha, beta, zulu, alpha], [beta]], 'only the requested pages are hydrated');
+  await postgres.insert('BaseItemProviders', { ItemId: beta, ProviderId: 'imdb', ProviderValue: 'tt4321' });
+  const repeated = await queryPostgresItemPage(postgres, { isduplicate: true }, options);
+  assert.equal(repeated.total, 0, 'two links to the same movie do not count as separate copies');
+  await postgres.insert('BaseItemProviders', { ItemId: zulu, ProviderId: 'Imdb', ProviderValue: 'TT4321' });
+  const duplicate = await queryPostgresItemPage(postgres, { isduplicate: true }, options);
+  assert.deepEqual(duplicate.rows.map(row => row.Id), [beta, zulu, beta], 'each source retains its own matching occurrences');
+  const unique = await queryPostgresItemPage(postgres, { isduplicate: false }, options);
+  assert.deepEqual(unique.rows.map(row => row.Id), [alpha, alpha]);
   const filtered = await queryPostgresItemPage(testDouble<PostgresDatabase>(bounded), { excludeitemids: [beta], limit: 10 }, options);
   assert.equal(filtered.total, 3);
   assert.deepEqual(filtered.rows.map(row => row.Id), [alpha, zulu, alpha]);
