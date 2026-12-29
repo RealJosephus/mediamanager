@@ -169,6 +169,10 @@ test('production PG official M3U raw HTTP readers compose with Session HTTP, Web
       request(client, prefix + '/LiveStreams/MediaInfo', { method: 'POST', body: { LiveStreamId } });
     for (const invalid of ['', ' ', null, 18, {}]) assert.equal((await inspect(first, invalid)).status, 400);
     assert.equal((await inspect(second, identity)).status, 403);
+    const existing = (client: typeof first) => request(client, '/Items/' + channel.Id + '/PlaybackInfo',
+      { method: 'POST', body: { LiveStreamId: identity } });
+    assert.equal((await existing(second)).status, 403);
+    assert.equal((await existing(first)).status, 200);
     assert.equal((await inspect(first, 'missing')).status, 404);
     for (const prefix of ['', '/emby']) {
       const current = await inspect(first, identity.toUpperCase(), prefix);

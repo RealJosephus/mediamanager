@@ -52,6 +52,7 @@ import type { DeviceProfile, NegotiationSource } from './profile.js';
 import type { RemuxOptions, RemuxService } from './remux.js';
 
 type PlaybackUser = UserSnapshot | null | undefined;
+const liveViewer = (user: PlaybackUser) => user ? { userId: user.Id, isAdmin: user.Policy.IsAdministrator } : undefined;
 type PlaybackAuth = RouteAuthentication;
 type ActivityAuth = Parameters<ActivityLogManager['downloading']>[2];
 type ItemId = string | undefined;
@@ -453,7 +454,9 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const selectedId = options.MediaSourceId?.trim() ? sourceIdKey(options.MediaSourceId) : undefined;
     let sources: PlaybackSourcePayload[];
     if (options.LiveStreamId?.trim()) {
-      const source = this.getLiveStreams?.()?.getLiveStream(options.LiveStreamId);
+      const source = this.getLiveStreams?.()?.getLiveStream(options.LiveStreamId, item.Id, {
+        userId: auth.UserId, isAdmin: Boolean(auth.IsAdministrator || auth.IsApiKey),
+      });
       if (!source) throw httpError(500, 'The requested live stream is unavailable.');
       applySubtitleIndexDefaults(source.MediaStreams);
       sources = [source];
@@ -717,7 +720,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const liveStreams = liveId ? this.getLiveStreams?.() : undefined;
     let source: PlaybackSourcePayload | null | undefined;
     if (liveId) {
-      source = liveStreams?.getLiveStream(liveId, item.Id);
+      source = liveStreams?.getLiveStream(liveId, item.Id, liveViewer(user));
       applySubtitleIndexDefaults(source?.MediaStreams);
       options.LiveInput = true;
       options.Container ??= 'ts';
@@ -770,7 +773,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     if ((liveId || item.Type === 'LiveTvChannel') && user && !user.Policy.IsAdministrator && user.Policy.EnableLiveTvAccess === false) {
       throw httpError(403, 'Live TV access is not allowed.');
     }
-    const liveSource = liveId ? liveStreams?.getLiveStream(liveId, item.Id) : null;
+    const liveSource = liveId ? liveStreams?.getLiveStream(liveId, item.Id, liveViewer(user)) : null;
     applySubtitleIndexDefaults(liveSource?.MediaStreams);
     const sources = liveId ? liveSource ? [liveSource] : [] : await this.sources(item, user);
     const selectedId = options.MediaSourceId && sourceIdKey(options.MediaSourceId);

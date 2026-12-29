@@ -96,7 +96,7 @@ function fixture({ bytes = false, probe = { async addMediaInfo(value) { return a
   const tuners = new LiveTvTunerService({ plugins: { entries: (kind?: string) => kind === 'tuner' ? [tuner] : [] },
     sources: { async addProviderMetadata() {}, async getPrograms() { return []; } } });
   const library = { itemCreation: { async getItemById(id: string) {
-    assert.equal(id.replaceAll('-', ''), channelId); return { Type: 'LiveTvChannel', ChannelType: 'TV', ExternalId: 'external-channel', ServiceName: 'Emby' };
+    assert.equal(id.replaceAll('-', ''), channelId); return { Id: id, Type: 'LiveTvChannel', ChannelType: 'TV', ExternalId: 'external-channel', ServiceName: 'Emby' };
   } } };
   const streams = new LiveStreamsService({ tuners, library: testDouble<NonNullable<NonNullable<ConstructorParameters<typeof LiveStreamsService>[0]>["library"]>>(library), probe, getRetainedDirectory, onStreamClosed: id => closedStreams.push(id),
     getLocalApiUrl: () => 'http://127.0.0.1:1', onError: error => errors.push(error) });
@@ -214,8 +214,12 @@ test('live media inspection excludes recording-only leases and never reopens a d
   try {
     const request = { OpenToken: token('url') }, recording = await value.streams.openOwned(request);
     const id = recording.MediaSource.LiveStreamId;
+    assert.equal(value.streams.getLiveStream(id, channelId, { isAdmin: true }), null);
     await assert.rejects(value.streams.getLiveStreamMediaInfo(id, { isAdmin: true }), { status: 404 });
     const opened = await value.streams.open(request, { ownerUserId: channelId });
+    assert.equal(value.streams.getLiveStream(id, 'other-channel', { isAdmin: true }), null);
+    assert.throws(() => value.streams.getLiveStream(id, channelId, { userId: 'other' }), { status: 403 });
+    assert.deepEqual(value.streams.getLiveStream(id, channelId, { userId: channelId }), opened.MediaSource);
     await assert.rejects(value.streams.getLiveStreamMediaInfo(id, { userId: 'other' }), { status: 403 });
     const current = await value.streams.getLiveStreamMediaInfo(id.toUpperCase(), { userId: channelId });
     assert.deepEqual(current, opened.MediaSource);

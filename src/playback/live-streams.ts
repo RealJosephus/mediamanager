@@ -19,8 +19,8 @@ const defaultIdleLeaseTimeoutMs = 120_000;
 
 interface LiveOpenRequest { OpenToken?: string | null }
 interface LiveOpenSignal { signal?: AbortSignal; ownerUserId?: string | null }
-interface LiveCloseAccess { userId?: string | null; isAdmin?: boolean }
-interface LiveMediaInfoAccess extends LiveCloseAccess {
+interface LiveAccess { userId?: string | null; isAdmin?: boolean }
+interface LiveMediaInfoAccess extends LiveAccess {
   signal?: AbortSignal;
   authorize?(channelId: string): Promise<void>;
 }
@@ -132,10 +132,19 @@ export class LiveStreamsService {
   }
   snapshot() { return [...this.#entries.values()].map(entry => ({ LiveStreamId: entry.source.LiveStreamId, UniqueId: entry.uniqueId,
     ConsumerCount: entry.owners.length, TunerHostId: entry.owners.at(-1)?.lease.tunerHostId ?? null, ReaderCount: entry.readers.size })); }
-  getLiveStream(id: string, itemId?: string | null) {
+  #publicOwner(entry: LiveEntry, access?: LiveAccess) {
+    const owners = entry.owners.filter(owner => !owner.privateOwner);
+    if (!owners.length || !access || access.isAdmin) return owners.at(-1);
+    const viewer = access.userId && idKey(access.userId);
+    const owner = owners.findLast(candidate => viewer && candidate.ownerUserId === viewer);
+    if (!owner) throw libraryError(403, 'User is not permitted to inspect this live stream.');
+    return owner;
+  }
+  getLiveStream(id: string, itemId?: string | null, access?: LiveAccess) {
     if (typeof id !== 'string' || !id) throw libraryError(400, 'Live stream id cannot be empty.');
     const entry = this.#entries.get(key(id));
     if (!entry || itemId !== undefined && entry.itemId !== idKey(itemId)) return null;
+    if ((itemId !== undefined || access) && !this.#publicOwner(entry, access)) return null;
     this.#scheduleIdleReap(entry);
     return cloneNativeValue(entry.source);
   }
@@ -143,10 +152,8 @@ export class LiveStreamsService {
     return this.#admit(async () => {
       if (typeof id !== 'string' || !id) throw libraryError(400, 'Live stream id cannot be empty.');
       const entry = this.#entries.get(key(id));
-      const publicOwners = entry?.owners.filter(owner => !owner.privateOwner);
-      if (!entry || !publicOwners?.length) throw libraryError(404, 'Live stream not found.');
-      const owner = publicOwners.findLast(owner => isAdmin || userId && owner.ownerUserId === idKey(userId));
-      if (!owner) throw libraryError(403, 'User is not permitted to inspect this live stream.');
+      const owner = entry && this.#publicOwner(entry, { userId, isAdmin });
+      if (!entry || !owner) throw libraryError(404, 'Live stream not found.');
       const active = AbortSignal.any([this.#lifetime.signal, entry.lifetime.signal, owner.lifetime.signal, ...(signal ? [signal] : [])]);
       const check = () => {
         if (this.#entries.get(entry.identity) !== entry || !entry.owners.includes(owner)) {
@@ -365,7 +372,7 @@ export class LiveStreamsService {
     const errors = results.filter(result => result.status === 'rejected').map(result => result.reason);
     if (errors.length) throw new AggregateError(errors, 'Live stream ownership failed to close.');
   }
-  closeLiveStream(id: string, access?: LiveCloseAccess) {
+  closeLiveStream(id: string, access?: LiveAccess) {
     if (typeof id !== 'string' || !id) return Promise.reject(libraryError(400, 'Live stream id cannot be empty.'));
     // Session controllers can detach after runtime shutdown has revoked the
     // public owners. Their cleanup joins the same drain, without admitting work.
