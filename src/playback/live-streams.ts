@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
+import { addAbortListener, once } from 'node:events';
 import { md5Guid } from '../core/identity.js';
 import { ordinalIgnoreCaseEquals, ordinalIgnoreCaseKey } from '../storage/ordinal-comparer.js';
 import { guid, idKey, libraryError } from '../library/records.js';
@@ -20,11 +20,16 @@ const defaultIdleLeaseTimeoutMs = 120_000;
 interface LiveOpenRequest { OpenToken?: string | null }
 interface LiveOpenSignal { signal?: AbortSignal; ownerUserId?: string | null }
 interface LiveCloseAccess { userId?: string | null; isAdmin?: boolean }
+interface LiveMediaInfoAccess extends LiveCloseAccess {
+  signal?: AbortSignal;
+  authorize?(channelId: string): Promise<void>;
+}
 interface LiveOpenedSource { MediaSource: OpenedLiveSource }
 interface OwnedLiveOpen extends LiveOpenedSource { tunerHostId?: string | null; openRead?: OpenLiveRead; release(): Promise<void> }
 type OpenedLiveSource = LiveTvMediaSource & { LiveStreamId: string; RequiresClosing: true };
 type LiveReader = { close(): Promise<void> };
 type LiveOwner = { lease: LiveTvConsumer; lifetime: AbortController; privateOwner: boolean; ownerUserId?: string | null };
+type TrackRefresh = { source: OpenedLiveSource; controller: AbortController; work: Promise<void>; waiting: number };
 
 interface LiveEntry {
   identity: string;
@@ -34,6 +39,7 @@ interface LiveEntry {
   owners: LiveOwner[];
   readers: Set<LiveReader>;
   probes: Set<Promise<unknown>>;
+  refresh?: TrackRefresh;
   lifetime: AbortController;
   buffer?: LiveStreamBuffer;
   idleTimer?: NodeJS.Timeout;
@@ -132,6 +138,75 @@ export class LiveStreamsService {
     if (!entry || itemId !== undefined && entry.itemId !== idKey(itemId)) return null;
     this.#scheduleIdleReap(entry);
     return cloneNativeValue(entry.source);
+  }
+  getLiveStreamMediaInfo(id: string, { userId, isAdmin, authorize, signal }: LiveMediaInfoAccess) {
+    return this.#admit(async () => {
+      if (typeof id !== 'string' || !id) throw libraryError(400, 'Live stream id cannot be empty.');
+      const entry = this.#entries.get(key(id));
+      const publicOwners = entry?.owners.filter(owner => !owner.privateOwner);
+      if (!entry || !publicOwners?.length) throw libraryError(404, 'Live stream not found.');
+      const owner = publicOwners.findLast(owner => isAdmin || userId && owner.ownerUserId === idKey(userId));
+      if (!owner) throw libraryError(403, 'User is not permitted to inspect this live stream.');
+      const active = AbortSignal.any([this.#lifetime.signal, entry.lifetime.signal, owner.lifetime.signal, ...(signal ? [signal] : [])]);
+      const check = () => {
+        if (this.#entries.get(entry.identity) !== entry || !entry.owners.includes(owner)) {
+          throw libraryError(404, 'Live stream not found.');
+        }
+        active.throwIfAborted();
+      };
+      check();
+      await authorize?.(entry.itemId);
+      check();
+      // Only a retained tuner input corresponds to an IDirectStreamProvider.
+      // A direct URL already has the source information from Open.
+      if (owner.lease.stream) await this.#refreshTracks(entry, active);
+      check();
+      this.#scheduleIdleReap(entry);
+      return cloneNativeValue(entry.source);
+    });
+  }
+  async #refreshTracks(entry: LiveEntry, signal: AbortSignal) {
+    const source = entry.source;
+    if (!entry.refresh || entry.refresh.source !== source || entry.refresh.controller.signal.aborted) {
+      const controller = new AbortController();
+      const probeSignal = AbortSignal.any([this.#lifetime.signal, entry.lifetime.signal, controller.signal]);
+      const work = Promise.resolve().then(async () => {
+        probeSignal.throwIfAborted();
+        const info = await this.probe.addMediaInfo(cloneNativeValue(source), {
+          signal: probeSignal, refreshTracks: true, openRead: options => this.#read(entry, options),
+        });
+        probeSignal.throwIfAborted();
+        // Reopening the same channel may replace the source while ffprobe runs.
+        if (this.#entries.get(entry.identity) !== entry || entry.source !== source) return;
+        source.MediaStreams = info.MediaStreams;
+        source.Container = info.Container;
+        source.Bitrate = info.Bitrate;
+      });
+      entry.refresh = { source, controller, work, waiting: 0 };
+      entry.probes.add(work);
+      this.#clearIdleTimer(entry);
+      const finished = () => {
+        if (entry.refresh?.work === work) delete entry.refresh;
+        entry.probes.delete(work);
+        this.#scheduleIdleReap(entry);
+      };
+      work.then(finished, finished);
+    }
+    // Viewers sharing a tuner may poll simultaneously. Detaching one viewer
+    // must keep the probe alive until the final waiter leaves.
+    const refresh = entry.refresh;
+    refresh.waiting++;
+    const detached = Promise.withResolvers<never>();
+    const leave = addAbortListener(signal, () => detached.reject(signal.reason));
+    try { await Promise.race([refresh.work, detached.promise]); }
+    finally {
+      leave[Symbol.dispose]();
+      refresh.waiting--;
+      if (refresh.waiting === 0 && entry.probes.has(refresh.work)) {
+        refresh.controller.abort();
+        await Promise.allSettled([refresh.work]);
+      }
+    }
   }
   hasByteReader(id?: string | null) { return Boolean(id && this.#entries.get(key(id))?.owners.at(-1)?.lease.stream); }
   getTunerHostId(id?: string | null) { return id ? this.#entries.get(key(id))?.owners.at(-1)?.lease.tunerHostId ?? null : null; }

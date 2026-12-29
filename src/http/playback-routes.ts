@@ -3,7 +3,7 @@ import { validatePlaybackBody } from './playback-binding.js';
 import { embyPlaybackSources } from './emby-dto.js';
 import type { LyricService } from '../lyrics/service.js';
 import { bindOpenLiveStreamBody, bindOpenLiveStreamQuery, openLiveStreamOptions, bindCloseLiveStreamQuery,
-  bindLiveStreamFileContainer } from './live-stream-binding.js';
+  bindLiveStreamFileContainer, bindLiveStreamMediaInfoBody } from './live-stream-binding.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import type { UserService } from '../users/user-service.js';
 import type { QueryValues } from './binding.js';
@@ -170,7 +170,7 @@ function bindUniversalAudioQuery(query: QueryValues) {
   return options;
 }
 
-type PlaybackRouteService = Pick<PlaybackService, 'info' | 'universalAudio' | 'openLiveStream' | 'closeLiveStream' | 'liveStreamFile' | 'attachment'
+type PlaybackRouteService = Pick<PlaybackService, 'info' | 'universalAudio' | 'openLiveStream' | 'liveStreamMediaInfo' | 'closeLiveStream' | 'liveStreamFile' | 'attachment'
   | 'file' | 'download' | 'remuxStream' | 'stopHls' | 'hlsStream' | 'externalAudio' | 'subtitleHlsPlaylist' | 'subtitle'>;
 
 export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, lyrics }: {
@@ -208,6 +208,12 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
       remoteEndPoint: context.remoteEndPoint, request: context.request, signal: context.signal });
   }, { body: true, optionalBody: true, bindBody: bindOpenLiveStreamBody, bindQuery: bindOpenLiveStreamQuery,
     bodyType: 'Jellyfin.Api.Models.MediaInfoDtos.OpenLiveStreamDto' });
+  add('POST', '/LiveStreams/MediaInfo', async context => {
+    const source = await playback.liveStreamMediaInfo(context.body, {
+      auth: context.auth, request: context.request, signal: context.signal,
+    });
+    return new HttpResult(200, source, { headers: { 'Cache-Control': 'private, no-store' } });
+  }, { body: true, bindBody: bindLiveStreamMediaInfoBody, abortOnDisconnect: true });
   add('POST', '/LiveStreams/Close', async context => {
     await playback.closeLiveStream(context.queryInput, {
       userId: context.auth.UserId ?? null,

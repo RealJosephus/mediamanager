@@ -2,7 +2,7 @@ import { playbackBodySchema, playbackFields, playbackDeviceProfileRule, withEmby
 import type { RouteBindingContext } from './route-contracts.js';
 import { bindJsonModel, validateJsonModel, type JsonModelObject, type JsonModelObjectRule,
   type JsonModelRule, type JsonModelSchema } from './json-model-binding.js';
-import { BindingError, queryValue, booleanValue, integerValue, guidValue, type QueryValues } from './binding.js';
+import { BindingError, member, queryValue, booleanValue, integerValue, guidValue, type QueryValues } from './binding.js';
 import { clrTrim } from '../metadata/whitespace.js';
 
 const reference = 'Jellyfin.Api.Models.MediaInfoDtos.OpenLiveStreamDto';
@@ -53,6 +53,12 @@ export function openLiveStreamOptions({ body, queryInput }: { body?: JsonModelOb
   for (const [name, value] of Object.entries(queryInput ?? {})) if (value != null) result[name] = value;
   result.EnableDirectPlay ??= true; result.EnableDirectStream ??= true; result.AlwaysBurnInSubtitleWhenTranscoding ??= false;
   return result;
+}
+
+export function bindLiveStreamMediaInfoBody(body: unknown) {
+  const id = body && typeof body === 'object' && !Array.isArray(body) ? member(body, 'LiveStreamId') : undefined;
+  if (typeof id !== 'string' || !clrTrim(id)) throw new BindingError('LiveStreamId', 'The LiveStreamId field is required.');
+  return id;
 }
 
 export function bindCloseLiveStreamQuery(query: QueryValues) {

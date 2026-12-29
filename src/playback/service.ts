@@ -105,7 +105,7 @@ interface PlaybackDependencies<Library extends PlaybackLibrary = PlaybackLibrary
     & Partial<Pick<HlsService, 'hasEventPlaylist'>>;
   keyframes?: Pick<MatroskaKeyframeService, 'get'>;
   getLiveTvMediaSources?(): Pick<LiveTvMediaSources, 'getMediaSources' | 'getRecording'> | null | undefined;
-  getLiveStreams?(): (Pick<LiveStreamsService, 'getLiveStream' | 'hasByteReader' | 'openRead' | 'open' | 'closeLiveStream' | 'streamFile'>
+  getLiveStreams?(): (Pick<LiveStreamsService, 'getLiveStream' | 'getLiveStreamMediaInfo' | 'hasByteReader' | 'openRead' | 'open' | 'closeLiveStream' | 'streamFile'>
     & Partial<Pick<LiveStreamsService, 'getTunerHostId'>>) | null | undefined;
 }
 
@@ -586,6 +586,24 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       if (source.Container) source.Container = source.Container.split(',')[0];
       return { ...opened, MediaSource: source };
     }
+  }
+
+  async liveStreamMediaInfo(id: string, { auth, request, signal }: PlaybackSessionOptions) {
+    const service = this.getLiveStreams?.();
+    if (!service) throw httpError(503, 'Live streams have not been configured.');
+    const source = await service.getLiveStreamMediaInfo(id, {
+      userId: auth.UserId, isAdmin: Boolean(auth.IsApiKey || auth.IsAdministrator), signal,
+      authorize: async channelId => {
+        if (auth.IsApiKey) return;
+        const user = auth.User;
+        if (!user?.Policy.EnableLiveTvAccess || !user.Policy.EnableMediaPlayback) throw httpError(403, 'Forbidden');
+        const item = await this.library.getItemRecord(channelId, { user });
+        if (item.Type !== 'LiveTvChannel') throw httpError(404, 'Live stream not found.');
+      },
+    });
+    applySubtitleIndexDefaults(source.MediaStreams);
+    this.#publishedLivePath(source, request);
+    return source;
   }
 
   closeLiveStream(id: string, access?: { userId?: string | null; isAdmin?: boolean }) {

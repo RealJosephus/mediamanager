@@ -34,6 +34,7 @@ interface LiveProbeOptions {
   openRead?: OpenLiveRead;
   signal?: AbortSignal;
   addProbeDelay?: boolean;
+  refreshTracks?: boolean;
 }
 
 interface LiveProbeDependencies {
@@ -136,16 +137,22 @@ export class LiveStreamProbe {
   get cachePath() { return this.pathOptions.cachePath; }
   get probeOptions() { return { ...this.inputProbeOptions, executable: this.mediaEncoder.probePath, environment: this.mediaEncoder.environment, threads: this.mediaEncoder.probeThreads }; }
 
-  addMediaInfo<Source extends LiveProbeSource>(source: Source, { cacheKey, openRead, signal, tunerHostId, addProbeDelay = true }: LiveProbeOptions = {}) {
+  addMediaInfo<Source extends LiveProbeSource>(source: Source, { cacheKey, openRead, signal, tunerHostId,
+    addProbeDelay = true, refreshTracks = false }: LiveProbeOptions = {}) {
     if (this.#lifetime.signal.aborted) return Promise.reject(new Error('Live probing is closed.'));
     const combined = signal ? AbortSignal.any([signal, this.#lifetime.signal]) : this.#lifetime.signal;
-    const pending = this.#add(source, { cacheKey, openRead, signal: combined, tunerHostId, addProbeDelay });
+    const pending = this.#add(source, { cacheKey: refreshTracks ? null : cacheKey, openRead, signal: combined, tunerHostId,
+      addProbeDelay: !refreshTracks && addProbeDelay, refreshTracks });
     this.#work.add(pending); const finished = () => this.#work.delete(pending); pending.then(finished, finished); return pending;
   }
 
-  async #add<Source extends LiveProbeSource>(source: Source, { cacheKey, openRead, signal, tunerHostId, addProbeDelay }: LiveProbeOptions & { signal: AbortSignal }) {
+  async #add<Source extends LiveProbeSource>(source: Source, { cacheKey, openRead, signal, tunerHostId, addProbeDelay, refreshTracks }: LiveProbeOptions & { signal: AbortSignal }) {
     signal.throwIfAborted();
-    if (requiredStreams(source.MediaStreams).some(stream => { if (stream == null) throw nullReference(); return stream.Index !== -1; }) || source.SupportsProbing === false) return addLiveMediaInfo(source);
+    if (refreshTracks && !openRead) throw new TypeError('A live track refresh requires a retained reader.');
+    if (!refreshTracks && (requiredStreams(source.MediaStreams).some(stream => {
+      if (stream == null) throw nullReference();
+      return stream.Index !== -1;
+    }) || source.SupportsProbing === false)) return addLiveMediaInfo(source);
     const filename = cacheKey ? path.join(this.cachePath, 'mediainfo', md5Guid(cacheKey) + '.json') : null;
     let information: LiveMediaInfo | null | undefined;
     if (filename) try { information = readLiveMediaInfoCache(await this.files.readFile(filename, { signal })); }
@@ -181,7 +188,15 @@ export class LiveStreamProbe {
       }
       if (filename) await this.#replaceCache(filename, information, signal);
     }
-    signal.throwIfAborted(); return applyLiveProbeInfo(source, information, { cacheKey });
+    signal.throwIfAborted();
+    if (refreshTracks) {
+      if (information == null) throw nullReference();
+      source.MediaStreams = requiredStreams(information.MediaStreams);
+      source.Container = information.Container;
+      source.Bitrate = information.Bitrate;
+      return source;
+    }
+    return applyLiveProbeInfo(source, information, { cacheKey });
   }
   async #replaceCache(filename: string, information: LiveMediaInfo | null, signal: AbortSignal) {
     const directory = path.dirname(filename);

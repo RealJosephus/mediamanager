@@ -237,9 +237,10 @@ test('designated Jellyfin Web browses official M3U live TV and opens, decodes, s
       assert.equal(advertised.LiveStreamId, undefined);
       const sourceCount = report.upstream.length;
       const opensBefore = report.opens.length;
-      const [negotiationResponse, startResponse, progressResponse] = await Promise.all([
+      const [negotiationResponse, startResponse, progressResponse, tracksResponse] = await Promise.all([
         api(new RegExp('/Items/' + (fixtureValue(channel, "Id") as string) + '/PlaybackInfo$', 'iu'), 'POST'), api(/\/Sessions\/Playing$/iu, 'POST'),
         api(/\/Sessions\/Playing\/Progress$/iu, 'POST', (response) => Number(response.request().postDataJSON()?.PositionTicks) >= 10000000),
+        api(/\/LiveStreams\/MediaInfo$/iu, 'POST'),
         page!.waitForFunction(() => { const video = document.querySelector<HTMLVideoElement>('video.htmlvideoplayer'); return video && !video.paused && !video.error && video.readyState >= 2 && video.currentTime >= 4 && video.videoWidth > 0; }),
         play.click(),
       ]);
@@ -248,6 +249,12 @@ test('designated Jellyfin Web browses official M3U live TV and opens, decodes, s
       assert.equal(report.opens.length, opensBefore, 'The actual AutoOpen client must reuse the returned LiveStreamId without another explicit Open request.');
       const source = negotiation.MediaSources.find((source: { Id: unknown }) => source.Id === advertised.Id), playing = startResponse.request().postDataJSON(), progress = progressResponse.request().postDataJSON(), video = await videoState();
       assert.ok(source); assert.equal(source.RequiresOpening, true); assert.equal(typeof source.LiveStreamId, 'string'); assert.ok(source.LiveStreamId.length > 0);
+      const current = await json(tracksResponse);
+      assert.deepEqual(tracksResponse.request().postDataJSON(), { LiveStreamId: source.LiveStreamId });
+      assert.equal(current.LiveStreamId, source.LiveStreamId);
+      assert.equal(tracksResponse.headers()['cache-control'], 'private, no-store');
+      const track = (row: { Type: string; Index: number; Codec: string }) => [row.Type, row.Index, row.Codec];
+      assert.deepEqual(current.MediaStreams.map(track), source.MediaStreams.map(track));
       assert.equal(source.Protocol, 'Http'); assert.equal(source.Path, upstream!.origin + '/original.mp4');
       assert.equal(source.SupportsDirectPlay, true);
       assert.equal(source.SupportsTranscoding, true);
@@ -315,11 +322,7 @@ test('designated Jellyfin Web browses official M3U live TV and opens, decodes, s
       requests: report.requests.filter(probes.unverified),
       transitions: report.transitions,
       allowOfflineRestart: true,
-      ...jellyfinWebObservationPolicy(client, fixture, {
-        allowedHttpError: (entry) => entry.origin === fixture!.origin
-          && entry.path === '/LiveStreams/MediaInfo'
-          && entry.status === 404,
-      }),
+      ...jellyfinWebObservationPolicy(client, fixture),
     });
   } catch (error) {
     failure = error; report.failure = { name: failureProperty(error, 'name'), message: failureProperty(error, 'message'), stack: failureProperty(error, 'stack') };

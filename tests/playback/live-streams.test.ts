@@ -208,6 +208,80 @@ test('public counter closes reuse only the same input while private HTTP readers
   }
 });
 
+test('live media inspection excludes recording-only leases and never reopens a direct URL', async () => {
+  let probes = 0;
+  const value = fixture({ probe: { async addMediaInfo(source) { probes++; return addLiveMediaInfo(source); } } });
+  try {
+    const request = { OpenToken: token('url') }, recording = await value.streams.openOwned(request);
+    const id = recording.MediaSource.LiveStreamId;
+    await assert.rejects(value.streams.getLiveStreamMediaInfo(id, { isAdmin: true }), { status: 404 });
+    const opened = await value.streams.open(request, { ownerUserId: channelId });
+    await assert.rejects(value.streams.getLiveStreamMediaInfo(id, { userId: 'other' }), { status: 403 });
+    const current = await value.streams.getLiveStreamMediaInfo(id.toUpperCase(), { userId: channelId });
+    assert.deepEqual(current, opened.MediaSource);
+    current.MediaStreams = [];
+    assert.deepEqual(await value.streams.getLiveStreamMediaInfo(id, { isAdmin: true }), opened.MediaSource);
+    assert.equal(probes, 2);
+    assert.equal(value.streams.snapshot()[0].ConsumerCount, 2);
+    await value.streams.closeLiveStream(id, { userId: channelId });
+    await assert.rejects(value.streams.getLiveStreamMediaInfo(id, { userId: channelId }), { status: 404 });
+    await recording.release();
+    assert.deepEqual(value.streams.snapshot(), []);
+  } finally { await value.close(); }
+});
+
+test('simultaneous live track refreshes share one probe with independent cancellation and drain on close', { timeout: 20000 }, async t => {
+  const entered = [Promise.withResolvers<AbortSignal>(), Promise.withResolvers<AbortSignal>()];
+  const release = Promise.withResolvers<void>();
+  let refreshes = 0;
+  const value = fixture({ bytes: true, probe: { async addMediaInfo(source, options) {
+    if (!options?.refreshTracks) return addLiveMediaInfo(source);
+    assert.ok(options.signal && options.openRead);
+    const signal = options.signal;
+    const reader = await options.openRead({ signal });
+    const index = refreshes++;
+    try {
+      entered[index].resolve(signal);
+      if (index === 0) await release.promise;
+      else await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      signal.throwIfAborted();
+      source.MediaStreams = [{ Type: 'Audio', Index: 3, BitRate: 192000 }];
+      source.Container = 'mpegts';
+      source.Bitrate = 192000;
+      return source;
+    } finally { await reader.close(); }
+  } } });
+  t.signal.addEventListener('abort', () => release.resolve(), { once: true });
+  try {
+    const request = { OpenToken: token('shared') };
+    const { MediaSource } = await value.streams.open(request, { ownerUserId: channelId });
+    const id = MediaSource.LiveStreamId, cancelled = new AbortController();
+    const read = (signal?: AbortSignal) => value.streams.getLiveStreamMediaInfo(id, { userId: channelId, signal });
+    const stopped = assert.rejects(read(cancelled.signal), { name: 'AbortError' });
+    const pending = read();
+    const signal = await entered[0].promise;
+    assert.equal(value.streams.snapshot()[0].ReaderCount, 1);
+    cancelled.abort();
+    await stopped;
+    assert.equal(signal.aborted, false);
+    release.resolve();
+    const current = await pending;
+    assert.equal(refreshes, 1);
+    assert.deepEqual(current.MediaStreams, [{ Type: 'Audio', Index: 3, BitRate: 192000 }]);
+    assert.equal(current.Container, 'mpegts');
+    assert.equal(current.Bitrate, 192000);
+    assert.deepEqual(value.streams.getLiveStream(id), current);
+    assert.equal(value.streams.snapshot()[0].ReaderCount, 0);
+    const closing = assert.rejects(read(), { name: 'AbortError' });
+    const second = await entered[1].promise;
+    await value.streams.closeLiveStream(id);
+    await closing;
+    assert.ok(second.aborted);
+    assert.deepEqual(value.streams.snapshot(), []);
+    assert.ok(value.inputs[0].records.every(record => record.closed && record.closes === 1));
+  } finally { release.resolve(); await value.close(); }
+});
+
 test('a fresh source with the same public ID replaces its visible input without reusing or counting retired ownership', async () => {
   const value = fixture();
   try {

@@ -115,7 +115,7 @@ test('production PG official M3U raw HTTP readers compose with Session HTTP, Web
     origin = 'http://127.0.0.1:' + runtime.networkHost.listeners.find(entry => entry.scheme === 'http')!.port;
 
     const authorization = (client: { deviceId: string; token?: string }) => 'MediaBrowser Client="OriginalRuntime", Device="HTTP and WS", DeviceId="' + client.deviceId + '", Version="1", Token="' + (client.token ?? '') + '"';
-    const request = async (client: { deviceId: string; }, route: string, { method = 'GET', body }: { method?: string; body?: { Type?: string; Url?: string; AllowStreamSharing?: boolean; TunerCount?: number;  Username?: unknown; OpenToken?: string;  Pw?: string; ItemId?: string; } } = {}) => {
+    const request = async (client: { deviceId: string; }, route: string, { method = 'GET', body }: { method?: string; body?: { Type?: string; Url?: string; AllowStreamSharing?: boolean; TunerCount?: number;  Username?: unknown; OpenToken?: string; LiveStreamId?: unknown; Pw?: string; ItemId?: string; } } = {}) => {
       const response = await fetch(origin + route, { method, signal: AbortSignal.timeout(30000), headers: { Authorization: authorization(client), Accept: 'application/json',
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: stringifyNativeJson(body) }) });
       const text = await response.text(); let value: ReturnType<typeof parseLosslessJson> | undefined; if (text && response.headers.get('content-type')?.startsWith('application/json')) value = parseLosslessJson(text);
@@ -163,7 +163,27 @@ test('production PG official M3U raw HTTP readers compose with Session HTTP, Web
       cacheBytes: cacheBytes.length, cacheSha256: sha256(cacheBytes), cacheStreams: cache!.MediaStreams };
     assert.equal(fixtureValue(warmed, "MediaStreams", 0, "Codec"), 'pcm_s16le'); assert.equal(fixtureValue(warmed, "MediaStreams", 0, "Index"), -1);
     assert.equal(source.records.length, 1); assert.equal(source.records[0].mode, 'finite'); assert.equal(source.records[0].bytesWritten, bytes.length);
+    const identity = fixtureValue(warmed, 'LiveStreamId');
+    assert.ok(typeof identity === 'string');
+    const inspect = (client: typeof first, LiveStreamId: unknown, prefix = '') =>
+      request(client, prefix + '/LiveStreams/MediaInfo', { method: 'POST', body: { LiveStreamId } });
+    for (const invalid of ['', ' ', null, 18, {}]) assert.equal((await inspect(first, invalid)).status, 400);
+    assert.equal((await inspect(second, identity)).status, 403);
+    assert.equal((await inspect(first, 'missing')).status, 404);
+    for (const prefix of ['', '/emby']) {
+      const current = await inspect(first, identity.toUpperCase(), prefix);
+      assert.equal(current.status, 200);
+      assert.equal(fixtureValue(current.value, 'LiveStreamId'), identity);
+      assert.equal(fixtureValue(current.value, 'MediaStreams', 0, 'Codec'), 'pcm_s16le');
+      assert.equal(fixtureValue(current.value, 'MediaStreams', 0, 'Index'), 0);
+      assert.equal(fixtureValue(current.value, 'Path'), fixtureValue(warmed, 'Path'));
+    }
+    assert.equal(source.records.length, 1, 'Refreshing tracks must reuse retained bytes from the original tuner.');
+    assert.equal(runtime.liveStreams.snapshot()[0].ConsumerCount, 1);
+    assert.equal(runtime.liveStreams.snapshot()[0].ReaderCount, 0);
+    assert.deepEqual(await readFile(cacheFile), cacheBytes);
     assert.equal((await request(first, '/LiveStreams/Close?liveStreamId=' + (warmed as Record<string, unknown>).LiveStreamId, { method: 'POST' })).status, 204);
+    assert.equal((await inspect(first, identity)).status, 404);
     assert.deepEqual(observe('actual ffprobe warm owner closed'), []);
     await mark('official-m3u-guide-real-open-ffprobe-cache');
     source.hold();
