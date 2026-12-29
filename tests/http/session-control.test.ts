@@ -159,6 +159,91 @@ test('a queued cast cannot cross a receiver or sender sign-in or a revoked playb
   assert.equal(fixtureValue(runtime.sessions.getSession(receiver.login.SessionInfo.Id).NowViewingItem, 'Id'), movie().Id.replaceAll('-', ''));
 });
 
+test('session viewer reviews bind the login, playback and membership without invalidating on progress', async t => {
+  const { runtime, origin, user } = await setup();
+  t.after(() => runtime.close());
+  const screen = await controlledSession(runtime, 'living-room');
+  const id = screen.login.SessionInfo.Id;
+  const viewer = await runtime.users.createUser({ Name: 'Guest', Password: 'guest-password' });
+  const guest = await runtime.authentication.login({ Username: 'Guest', Pw: 'guest-password' },
+    { Client: 'UserViewPlaybackTest', Device: 'Device', DeviceId: 'guest', Version: '1.0' }, { remoteEndPoint: '127.0.0.1' });
+  const key = await runtime.apiKeys.create('ViewerManagement');
+  const path = '/Sessions/' + id + '/User/' + viewer.Id;
+  const request = async (method: string, etag?: string, token = screen.login.AccessToken, device = 'living-room', prefix = '') => {
+    const response = await fetch(origin + prefix + path, { method, signal: t.signal, headers: {
+      Authorization: 'MediaBrowser Client="UserViewPlaybackTest", Device="Device", DeviceId="' + device + '", Version="1.0", Token="' + token + '"',
+      ...(etag && { 'If-Match': etag }),
+    } });
+    const body = await response.text();
+    return { status: response.status, etag: response.headers.get('etag'), body };
+  };
+  const read = async (token = screen.login.AccessToken, device = 'living-room') => {
+    const reply = await request('GET', undefined, token, device);
+    assert.equal(reply.status, 200);
+    assert.ok(reply.etag);
+    assert.match(reply.etag, /^"[0-9a-f]{64}"$/u);
+    return { etag: reply.etag, value: parseLosslessJson(reply.body) };
+  };
+  assert.equal((await request('GET', undefined, guest.AccessToken, 'guest')).status, 403);
+  assert.equal((await request('GET', undefined, screen.login.AccessToken, 'living-room', '/emby')).status, 404);
+  const initial = await read();
+  assert.deepEqual(initial.value, {
+    Session: { Id: id, UserId: user.Id, UserName: 'CoreFlowAdmin', DeviceId: 'living-room', DeviceName: 'Device',
+      Client: 'UserViewPlaybackTest', AdditionalUsers: [] },
+    User: { Id: viewer.Id, Name: 'Guest' },
+  });
+  assert.equal((await request('POST', initial.etag, key.AccessToken, 'dashboard')).status, 412);
+  assert.equal((await request('POST', 'invalid')).status, 400);
+  const report = { ItemId: movie().Id, PlaySessionId: 'evening', PositionTicks: 0 };
+  await runtime.sessions.playbackStart(id, report);
+  assert.equal((await request('POST', initial.etag)).status, 412);
+  const playing = await read();
+  assert.deepEqual(fixtureValue(playing.value!, 'Session', 'NowPlayingItem'), { Id: movie().Id.replaceAll('-', ''), Name: 'Movie' });
+  await runtime.sessions.playbackProgress(id, { ...report, PositionTicks: 65000000 });
+  assert.equal((await read()).etag, playing.etag);
+  const pair = await Promise.all([request('POST', playing.etag), request('POST', playing.etag)]);
+  assert.deepEqual(pair.map(reply => reply.status).toSorted(), [204, 412]);
+  const attached = await read(key.AccessToken, 'dashboard');
+  assert.deepEqual(fixtureValue(attached.value!, 'Session', 'AdditionalUsers'), [{ UserId: viewer.Id, UserName: 'Guest' }]);
+  assert.equal((await request('DELETE', attached.etag, key.AccessToken, 'dashboard')).status, 204);
+  const vacant = await read(key.AccessToken, 'dashboard');
+  assert.equal((await request('POST', vacant.etag, key.AccessToken, 'dashboard')).status, 204);
+  assert.equal((await request('DELETE', attached.etag, key.AccessToken, 'dashboard')).status, 412);
+  const playback = await read();
+  await runtime.sessions.playbackStopped(id, report);
+  await runtime.sessions.playbackStart(id, report);
+  assert.equal((await request('DELETE', playback.etag)).status, 412);
+  const current = await read();
+  const lookup = runtime.users.getUser.bind(runtime.users);
+  let rejoined = false;
+  runtime.users.getUser = async account => {
+    const selected = await lookup(account);
+    if (selected?.Username === 'Guest') {
+      runtime.users.getUser = lookup;
+      await runtime.sessions.removeUser(id, viewer.Id);
+      await runtime.sessions.addUser(id, viewer.Id);
+      rejoined = true;
+    }
+    return selected;
+  };
+  try { assert.equal((await request('DELETE', current.etag)).status, 412); }
+  finally { runtime.users.getUser = lookup; }
+  assert.equal(rejoined, true);
+  assert.equal(runtime.sessions.getSession(id).AdditionalUsers.length, 1);
+  const named = await read();
+  await runtime.users.updateUser(viewer.Id, { Name: 'New guest' });
+  assert.equal((await request('DELETE', named.etag)).status, 412);
+  assert.deepEqual(runtime.sessions.getSession(id).AdditionalUsers, [{ UserId: viewer.Id, UserName: 'New guest' }]);
+  await runtime.sessions.playbackStopped(id, report);
+  assert.equal((await request('DELETE')).status, 204);
+  const before = await read(key.AccessToken, 'dashboard');
+  await runtime.sessions.endSession(id);
+  const replacement = await controlledSession(runtime, 'living-room');
+  assert.equal(replacement.login.SessionInfo.Id, id);
+  assert.equal((await request('POST', before.etag, key.AccessToken, 'dashboard')).status, 412);
+  assert.deepEqual(runtime.sessions.getSession(id).AdditionalUsers, []);
+});
+
 test('remote play and browse query binding matches the recorded native required and comma-collection branches', async () => {
   const { runtime, origin } = await setup();
   try {

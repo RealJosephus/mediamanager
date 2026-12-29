@@ -40,6 +40,7 @@ interface PlaybackOptions {
   queuePosition?: { index: number; length: number };
   reportedRunTimeTicks?: bigint | null;
 }
+type SessionViewerEdit = SessionControlOptions & { check?: (revision: unknown) => void };
 
 function playStateFromReport(info: SessionPlaybackReport): SessionPlayState {
   return {
@@ -58,7 +59,7 @@ function playStateFromReport(info: SessionPlaybackReport): SessionPlayState {
   };
 }
 
-function mediaProperty(value: unknown, key: 'Id' | 'RunTimeTicks'): unknown {
+function mediaProperty(value: unknown, key: 'Id' | 'Name' | 'RunTimeTicks'): unknown {
   if (value == null) return undefined;
   const media: Readonly<Record<string, unknown>> = Object(value);
   return media[key];
@@ -106,6 +107,7 @@ function messageFactory(value: unknown): value is () => unknown {
 
 export class SessionService<Database extends SessionDatabase = SessionDatabase> extends EventEmitter<SessionEvents> {
   #sessions = new Map<string, SessionRecord>();
+  #reviewIds = new WeakMap<SessionRecord | SessionRecord['AdditionalUsers'], string>();
   #capabilities = new Map<string, SessionCapabilities>();
   #tail: Promise<unknown> = Promise.resolve();
   #timers = new Map<string, NodeJS.Timeout>();
@@ -179,7 +181,15 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
   }
   #cacheUser = (user: SessionUser | null | undefined) => {
     if (!user?.Id) return;
-    this.#users.set(guidN(user.Id), user);
+    const id = guidN(user.Id), previous = this.#users.get(id);
+    this.#users.set(id, user);
+    if (previous && user.Username && user.Username !== previous.Username) {
+      for (const session of this.#sessions.values()) {
+        if (session.UserId === id) session.UserName = user.Username;
+        const member = session.AdditionalUsers.find(entry => entry.UserId === id);
+        if (member) member.UserName = user.Username;
+      }
+    }
     // Revoking a viewer's token ends their own sessions, but a shared
     // screen belongs to another account and survives that revocation.
     if (user.Policy?.IsDisabled) this.#detachAdditionalUser(user.Id);
@@ -582,20 +592,71 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     }
     this.emit('CapabilitiesChanged', { SessionInfo: this.#dto(session) });
   }
-  async addUser(sessionId: string, userId: string, { controllingSessionId }: SessionControlOptions = {}) {
-    const session = this.#session(sessionId);
-    const controlling = await this.#assertControl(session, controllingSessionId, userId);
-    if (sameGuid(session.UserId, userId)) throw failure(400, 'The requested user is already the primary user of the session.');
-    const user = await this.#user(userId);
-    this.#checkControl(session, controlling, userId);
-    if (!user) throw failure(400, 'The requested user does not exist.');
-    if (user.Policy?.IsDisabled) throw failure(403, 'Forbidden');
-    if (!this.#contains(session, user.Id)) session.AdditionalUsers.push({ UserId: guidN(user.Id), UserName: user.Username });
+  // Session ids are deterministic across logins. Additional users can also
+  // leave and rejoin in the same order. Neither change may revive a review.
+  #reviewId(value: SessionRecord | SessionRecord['AdditionalUsers']) {
+    let id = this.#reviewIds.get(value);
+    if (!id) {
+      id = randomUUID();
+      this.#reviewIds.set(value, id);
+    }
+    return id;
   }
-  async removeUser(sessionId: string, userId: string, { controllingSessionId }: SessionControlOptions = {}) {
-    const session = this.#session(sessionId); await this.#assertControl(session, controllingSessionId);
+  #viewerSnapshot(session: SessionRecord, controller: SessionRecord, viewer: SessionUser) {
+    const actor = this.#users.get(controller.UserId), owner = this.#users.get(session.UserId);
+    if (controller.UserId !== emptyGuid && (!actor?.Policy?.IsAdministrator || actor.Policy.IsDisabled)
+        || !owner || owner.Policy?.IsDisabled) throw failure(403, 'Forbidden');
+    const { Id, UserId, UserName, DeviceId, DeviceName, Client, AdditionalUsers, NowPlayingItem } = session;
+    const itemId = mediaProperty(NowPlayingItem, 'Id'), title = mediaProperty(NowPlayingItem, 'Name');
+    const value = {
+      Session: { Id, UserId, UserName, DeviceId, DeviceName, Client, AdditionalUsers: structuredClone(AdditionalUsers),
+        NowPlayingItem: NowPlayingItem && { Id: typeof itemId === 'string' ? itemId : null, Name: typeof title === 'string' ? title : null } },
+      User: { Id: guidN(viewer.Id), Name: viewer.Username },
+    };
+    const revision = [value, this.#reviewId(controller), this.#reviewId(session), this.#reviewId(AdditionalUsers),
+      session.PlaybackGeneration, session.PlayState.MediaSourceId, session.PlayState.LiveStreamId,
+      this.#reports.get(Id)?.PlaySessionId, actor?.Policy, owner.Username, owner.Policy, viewer.Policy];
+    return { value, revision };
+  }
+  async #sessionUser(sessionId: string, userId: string, operation: 'inspect' | 'add' | 'remove',
+    { controllingSessionId, check }: SessionViewerEdit) {
+    const session = this.#session(sessionId), reviewing = operation === 'inspect' || !!check;
+    const attaching = operation === 'add' ? userId : undefined;
+    const controller = await this.#assertControl(session, controllingSessionId, attaching);
     if (sameGuid(session.UserId, userId)) throw failure(400, 'The requested user is already the primary user of the session.');
-    session.AdditionalUsers = session.AdditionalUsers.filter((user) => !sameGuid(user.UserId, userId));
+    if (reviewing) {
+      if (!controller || session.UserId === emptyGuid) throw failure(403, 'Forbidden');
+      if (controller.UserId !== emptyGuid && controller !== session && !await this.#user(controller.UserId))
+        throw failure(403, 'Forbidden');
+      if (!await this.#user(session.UserId)) throw failure(403, 'Forbidden');
+    }
+    const viewer = reviewing || operation === 'add' ? await this.#user(userId) : undefined;
+    // Account reads can race a replacement session or a revoked grant.
+    // Check both endpoints, the revision and the edit in one synchronous turn.
+    this.#checkControl(session, controller, attaching);
+    if (reviewing || operation === 'add') {
+      if (!viewer) throw failure(400, 'The requested user does not exist.');
+      if (viewer.Policy?.IsDisabled) throw failure(403, 'Forbidden');
+      if (reviewing && controller) {
+        const snapshot = this.#viewerSnapshot(session, controller, viewer);
+        if (operation === 'inspect') return snapshot;
+        check!(snapshot.revision);
+      }
+    }
+    if (operation === 'add' && viewer && !this.#contains(session, viewer.Id)) {
+      session.AdditionalUsers = [...session.AdditionalUsers, { UserId: guidN(viewer.Id), UserName: viewer.Username }];
+    } else if (operation === 'remove' && this.#contains(session, userId)) {
+      session.AdditionalUsers = session.AdditionalUsers.filter(user => !sameGuid(user.UserId, userId));
+    }
+  }
+  async getSessionUserSnapshot(sessionId: string, userId: string, options: SessionControlOptions) {
+    return (await this.#sessionUser(sessionId, userId, 'inspect', options))!;
+  }
+  async addUser(sessionId: string, userId: string, options: SessionViewerEdit = {}) {
+    await this.#sessionUser(sessionId, userId, 'add', options);
+  }
+  async removeUser(sessionId: string, userId: string, options: SessionViewerEdit = {}) {
+    await this.#sessionUser(sessionId, userId, 'remove', options);
   }
   updateDeviceOptions(deviceId: string, customName: unknown) {
     for (const session of this.#sessions.values()) if (session.DeviceId === deviceId) {

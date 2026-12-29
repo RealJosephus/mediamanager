@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { ScheduledTaskManager } from '../tasks/scheduled-task-manager.js';
-import { accountRevisionCheck, configurationCheck, configurationSnapshot, entityTag, resourceSnapshot } from './configuration-revision.js';
+import { accountRevisionCheck, checkResourceRevision, configurationCheck, configurationSnapshot, entityTag, resourceSnapshot } from './configuration-revision.js';
 import { HttpResult, BindingError, noContent, notFound, badRequest, httpError, member, requireMember,
   queryValue, booleanValue, integerValue, guidValue, commaStringValues, commaGuidValues, commaInt32Values } from './binding.js';
 import { validateUserBody } from './user-binding.js';
@@ -126,7 +126,7 @@ export interface DomainRouteServices {
   tasks?: Pick<ScheduledTaskManager, 'has'>;
   playlists?: { removeForDeletedUser(user: UserSnapshot): unknown };
   mediaSegments?: SegmentReader;
-  sessions: Pick<SessionService, 'logActivity' | 'getSessions' | 'reportCapabilities' | 'addUser' | 'removeUser'
+  sessions: Pick<SessionService, 'logActivity' | 'getSessions' | 'reportCapabilities' | 'getSessionUserSnapshot' | 'addUser' | 'removeUser'
     | 'playbackStart' | 'playbackProgress' | 'playbackStopped' | 'sendMessageToUserSessions'>;
   userData: Pick<UserDataService, 'get' | 'update' | 'setFavorite' | 'setLikes' | 'setPlayed' | 'clearTrackSelections'>;
   hls?: { stop(deviceId: string | null, sessionId: string, owner: ReturnType<typeof playbackJobOwner>): unknown };
@@ -1314,8 +1314,18 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     return noContent();
   });
   add('POST', '/Sessions/Logout', async context => { await authentication.logout(context.auth.Token); return noContent(); });
-  for (const [method, action] of [['POST', 'addUser'], ['DELETE', 'removeUser']] as const) add(method, '/Sessions/{sessionId}/User/{userId}', async context => {
-    await sessions[action](context.params.sessionId, guid(context, 'userId', ''), { controllingSessionId: await currentSession(context) });
+  const viewerPath = '/Sessions/{sessionId}/User/{userId}';
+  add('GET', viewerPath, async context => {
+    if (context.embyClient) return notFound();
+    const snapshot = await sessions.getSessionUserSnapshot(context.params.sessionId, guid(context, 'userId', ''),
+      { controllingSessionId: await currentSession(context) });
+    return resourceSnapshot(context.request, 'session-viewer', snapshot.value, [context.auth.Token, snapshot.revision]);
+  }, { policy: 'RequiresElevation' });
+  for (const [method, action] of [['POST', 'addUser'], ['DELETE', 'removeUser']] as const) add(method, viewerPath, async context => {
+    const { headers } = context.request;
+    const reviewed = !context.embyClient && (headers['if-match'] !== undefined || headers['if-none-match'] !== undefined);
+    await sessions[action](context.params.sessionId, guid(context, 'userId', ''), { controllingSessionId: await currentSession(context),
+      check: reviewed ? revision => checkResourceRevision(context.request, 'session-viewer', [context.auth.Token, revision], false) : undefined });
     return noContent();
   });
   for (const [suffix, method] of [['', 'playbackStart'], ['/Progress', 'playbackProgress'], ['/Stopped', 'playbackStopped']] as const) {
