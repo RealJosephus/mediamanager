@@ -142,6 +142,8 @@ test('DVR admits one live directory refresh after metadata and the first local b
 test('DVR recreates a remote recording directory removed during capture', { timeout: 20000 }, async t => {
   const fixture = await recordingFixture(t, { endIn: 1500, subdirectory: 'recordings', stream: async function* (signal) {
     yield footage;
+    assert.equal(run.dvr.isActive(fixture.timer.Id), true);
+    assert.deepEqual(run.dvr.activeRecordingPaths(), []);
     await fixture.remote.delete!('/recordings', { recursive: true });
     if (!signal.aborted) await once(signal, 'abort');
   } });

@@ -267,20 +267,27 @@ export class LiveTvDvr {
 
   activeRecordingPaths() {
     const paths = [];
-    for (const job of this.#jobs.values()) {
-      if (job.writing && typeof job.path === 'string' && job.path) paths.push(job.path);
+    for (const [id, job] of this.#jobs) {
+      if (job.path && this.#activeCapture(id, job)) paths.push(job.path);
     }
     return paths;
   }
 
+  #activeCapture(id: string, job: PendingJob) {
+    // A staged writer owns the spool, not a file which may appear at its
+    // preferred destination before publication chooses the final name.
+    if (!job.writing || !job.publication?.fileIdentity || !job.channel
+      || job.controller.signal.aborted || this.#lifetime.signal.aborted) return;
+    const timer = this.#timers.get(id);
+    if (timer?.Status === 'InProgress') return { timer, channel: job.channel };
+  }
+
   activeRecordingInfo(item: { Path?: string | null }) {
-    if (!item.Path || !this.#jobs.size || this.#lifetime.signal.aborted) return;
+    if (!item.Path) return;
     for (const [id, job] of this.#jobs) {
       // The recording DTO follows the exact path and live timer. The broader
       // deletion guard below also protects aliases during cancellation.
-      if (!job.writing || job.path !== item.Path || job.controller.signal.aborted || !job.channel) continue;
-      const timer = this.#timers.get(id);
-      if (timer?.Status === 'InProgress') return { timer, channel: job.channel };
+      if (job.path === item.Path) return this.#activeCapture(id, job);
     }
   }
 
