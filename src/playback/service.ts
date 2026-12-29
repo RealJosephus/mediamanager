@@ -557,7 +557,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
   async openLiveStream(options: OpenPlaybackStream, { user, auth, embyClient, remoteEndPoint, request, signal }: PlaybackSessionOptions) {
     const liveStreams = this.getLiveStreams?.();
     if (!liveStreams) throw httpError(503, 'Live streams have not been configured.');
-    const opened = await liveStreams.open(options, { signal, ownerUserId: auth?.UserId ?? user?.Id ?? null });
+    const opened = await liveStreams.open(options, { signal, ownerUserId: auth?.UserId ?? user?.Id ?? null, ownerDeviceId: auth?.DeviceId });
     const source = opened.MediaSource;
     if (!source) throw httpError(500, 'The requested live stream is unavailable.');
     applySubtitleIndexDefaults(source.MediaStreams);

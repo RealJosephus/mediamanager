@@ -208,6 +208,37 @@ test('public counter closes reuse only the same input while private HTTP readers
   }
 });
 
+test('playback and delayed HLS closure follow the owning device and play session on a shared input', async () => {
+  const value = fixture({ bytes: true });
+  try {
+    const open = (device: string, play: string) => value.streams.open({ OpenToken: token('original'), PlaySessionId: play },
+      { ownerUserId: channelId, ownerDeviceId: device });
+    const access = (deviceId: string, playSessionId: string) => ({ userId: channelId, session: { deviceId, playSessionId } });
+    const first = await open('living-room', 'screen-1');
+    const id = first.MediaSource.LiveStreamId;
+    await open('mobile', 'screen-2');
+    await open('living-room', 'screen-3');
+    assert.equal(value.inputs.length, 1);
+    assert.equal(value.streams.snapshot()[0].ConsumerCount, 3);
+    const mismatched = access('mobile', 'screen-1');
+    assert.throws(() => value.streams.assertPlaybackOwner(id, channelId, mismatched), { status: 403 });
+    assert.throws(() => value.streams.assertPlaybackOwner(id, 'other-channel', access('mobile', 'screen-2')), { status: 403 });
+    await value.streams.closeLiveStream(id, mismatched);
+    assert.equal(value.streams.snapshot()[0].ConsumerCount, 3);
+    const stopped = access('living-room', 'screen-1');
+    await value.streams.closeLiveStream(id, stopped);
+    await value.streams.closeLiveStream(id, stopped);
+    assert.equal(value.streams.getLiveStream(id, channelId, stopped), null);
+    assert.ok(value.streams.getLiveStream(id, channelId, access('mobile', 'screen-2')));
+    assert.ok(value.streams.getLiveStream(id, channelId, access('living-room', 'screen-3')));
+    assert.equal(value.streams.snapshot()[0].ConsumerCount, 2);
+    await value.streams.closeLiveStream(id, access('mobile', 'screen-2'));
+    await value.streams.closeLiveStream(id, access('living-room', 'screen-3'));
+    assert.deepEqual(value.streams.snapshot(), []);
+    assert.ok(value.inputs[0].records.every(record => record.closed && record.closes === 1));
+  } finally { await value.close(); }
+});
+
 test('live media inspection excludes recording-only leases and never reopens a direct URL', async () => {
   let probes = 0;
   const value = fixture({ probe: { async addMediaInfo(source) { probes++; return addLiveMediaInfo(source); } } });

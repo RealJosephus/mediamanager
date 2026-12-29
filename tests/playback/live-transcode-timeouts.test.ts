@@ -83,7 +83,7 @@ test('live transcodes keep producing past the execution deadline and release sta
     const input = liveInput(result.stdout), errors: Array<{ code?: string; }> = [], stopped: Array<(string | null | undefined)[]> = [], launches: HlsProcessEvent [] = [];
     const hls = new HlsService({ vfs: testDouble<NonNullable<NonNullable<ConstructorParameters<typeof HlsService>[0]>["vfs"]>>({}), mediaEncoder, getCacheDirectory: () => directory,
       getEncodingOptions: () => encoding, timeoutMs, idleTimeoutMs: 1200, onError: error => errors.push((error as { code?: string; })),
-      onProcess: entry => launches.push(entry), onEventStop: (id, session) => stopped.push([id, session]) });
+      onProcess: entry => launches.push(entry), onEventStop: (id, session, user, device) => stopped.push([id, session, user, device]) });
     t.after(async () => { await hls.close(); await rm(directory, { recursive: true, force: true }); });
     const read = await serve(t, async (request, response) => {
       const url = new URL(request.url!, 'http://127.0.0.1');
@@ -95,7 +95,8 @@ test('live transcodes keep producing past the execution deadline and release sta
         return;
       }
       const session = url.searchParams.get('session') ?? 'live';
-      await hls.eventPlaylist(source, undefined, { ...playback, PlaySessionId: session }, request, response, { openRead: input.openRead });
+      await hls.eventPlaylist(source, undefined, { ...playback, PlaySessionId: session, PlaybackUserId: 'owner', DeviceId: 'tv' },
+        request, response, { openRead: input.openRead });
     }, errors);
     const playlist = async (route?: string) => {
       const response = await read(route), manifest = await response.text();
@@ -128,7 +129,7 @@ test('live transcodes keep producing past the execution deadline and release sta
     input.stalled = false;
     await playlist('/?session=idle');
     await eventually(t, async () => stopped.length === 2 && (await readdir(directory)).length === 0);
-    assert.deepEqual(stopped, [['owned', 'live'], ['owned', 'idle']]);
+    assert.deepEqual(stopped, [['owned', 'live', 'owner', 'tv'], ['owned', 'idle', 'owner', 'tv']]);
     assert.equal(input.closed, 2);
 
     const failed = await playlist('/?session=failed');
@@ -136,7 +137,7 @@ test('live transcodes keep producing past the execution deadline and release sta
     try {
       process.kill(launches.at(-1)!.pid!, 'SIGKILL');
       await eventually(t, async () => stopped.length === 3 && (await readdir(directory)).length === 0);
-      assert.deepEqual(stopped.at(-1), ['owned', 'failed']);
+      assert.deepEqual(stopped.at(-1), ['owned', 'failed', 'owner', 'tv']);
       assert.equal((await read('/' + failed.at(-1))).status, 404);
       assert.equal(input.closed, 3);
     } finally { clearInterval(retry); }

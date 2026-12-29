@@ -653,7 +653,7 @@ interface HlsServiceOptions {
   onError?(error: unknown): unknown;
   onProcess?(event: HlsProcessEvent): unknown;
   onProgress?(event: HlsProgressEvent): unknown;
-  onEventStop?(liveStreamId: string, playSessionId?: string | null): unknown;
+  onEventStop?(liveStreamId: string, playSessionId?: string | null, userId?: string | null, deviceId?: string | null): unknown;
   tunerHttpOrigins?(hostId?: string | null): Promise<string[]>;
 }
 
@@ -876,7 +876,7 @@ export class HlsService {
       const errors: unknown[] = []; let directory: string | undefined;
       try { await job.done; } catch (error) { errors.push(error); }
       if (job.eventId && job.options.LiveStreamId && job.done) {
-        try { await this.onEventStop?.(job.options.LiveStreamId, job.options.PlaySessionId); }
+        try { await this.onEventStop?.(job.options.LiveStreamId, job.options.PlaySessionId, job.options.PlaybackUserId, job.options.DeviceId); }
         catch (error) { errors.push(error); }
       }
       try { directory = await job.directory; } catch (error) { errors.push(error); }

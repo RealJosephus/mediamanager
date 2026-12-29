@@ -15,7 +15,7 @@ import type { UserDataItem } from './user-data-contracts.js';
 import type { LiveTvMediaSources } from '../library/live-tv-media-sources.js';
 import type {
   PlayCommand, PlaybackPhase, PlaystateCommand, SessionActivities, SessionAuthentication, SessionControlOptions,
-  SessionController, SessionDatabase, SessionEvents, SessionInfo, SessionLibrary, SessionLiveStreams,
+  SessionController, SessionDatabase, SessionEvents, SessionInfo, SessionLibrary, SessionLiveAccess, SessionLiveStreams,
   SessionMessageOptions, SessionOptions, SessionPlayState, SessionPlaybackEvent, SessionPlaybackJobs,
   SessionPlaybackPosition, SessionPlaybackReport, SessionRecord, SessionStore, SessionUser, SessionUserAccess, SessionUserData
 } from './session-contracts.js';
@@ -91,6 +91,11 @@ function trimmedPlaySessionId(value: unknown): boolean {
 function streamId(value: unknown): string {
   if (typeof value !== 'string') throw new TypeError('value is not iterable');
   return value;
+}
+
+function playbackOwner(session: SessionRecord, playSessionId: unknown): SessionLiveAccess {
+  return { userId: session.UserId === emptyGuid ? null : session.UserId,
+    session: { deviceId: session.DeviceId, playSessionId: typeof playSessionId === 'string' ? playSessionId : null } };
 }
 
 type MessageData<Value> = Value | (() => Value | PromiseLike<Value>);
@@ -625,11 +630,12 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     if (failures.length) throw operationFailure(failures, 'Session cleanup failed.');
   }
   async #sessionEnded(session: SessionRecord, { releaseLiveStream = true } = {}) {
+    const owner = playbackOwner(session, this.#reports.get(session.Id)?.PlaySessionId);
     this.#stopTimer(session.Id);
     if (releaseLiveStream && session.PlayState.LiveStreamId) {
       const liveStreamId = session.PlayState.LiveStreamId;
       session.PlayState.LiveStreamId = null;
-      await this.closeLiveStreamIfNeeded(liveStreamId, session.Id);
+      await this.closeLiveStreamIfNeeded(liveStreamId, session.Id, owner);
     }
     for (const [identity, mappings] of this.#liveStreamSessions) {
       if (!mappings.has(session.Id)) continue;
@@ -731,12 +737,24 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     if (automated && (!session.NowPlayingItem || (expectedGeneration !== undefined && session.PlaybackGeneration !== expectedGeneration))) return;
     const info: SessionPlaybackReport = bindPlaybackReport(report, { stopped: phase === 'stop' });
     info.SessionId = sessionId;
+    const previousPlay = phase !== 'start' && info.LiveStreamId === session.PlayState.LiveStreamId
+      ? this.#reports.get(sessionId)?.PlaySessionId : null;
+    const owner = playbackOwner(session, info.PlaySessionId || previousPlay);
+    const channelId = guidN(info.ItemId) !== emptyGuid ? info.ItemId : undefined;
+    if (info.LiveStreamId && phase !== 'stop') {
+      const liveId = streamId(info.LiveStreamId);
+      this.liveStreams?.assertPlaybackOwner(liveId, channelId, owner);
+      const mappings = this.#liveStreamSessions.get(ordinalIgnoreCaseKey(liveId));
+      if (info.PlaySessionId && mappings?.has(info.PlaySessionId) && mappings.get(info.PlaySessionId) !== session.Id) {
+        throw failure(403, 'The live playback session is already in use.');
+      }
+    }
     if ((info.PlayMethod === 'Transcode' || info.PlayMethod === 0) && !this.playbackJobs?.hasJob(info.PlaySessionId)) info.PlayMethod = 'DirectPlay';
     if (phase === 'stop') {
       session.PlaybackGeneration++;
       this.#stopTimer(sessionId);
       if (info.PositionTicks != null && info.PositionTicks < 0n) {
-        if (info.LiveStreamId) await this.closeLiveStreamIfNeeded(info.LiveStreamId, session.Id);
+        if (info.LiveStreamId) await this.closeLiveStreamIfNeeded(info.LiveStreamId, session.Id, owner);
         throw failure(400, "The PlaybackStopInfo's PositionTicks was negative. (Parameter 'info')");
       }
     }
@@ -769,7 +787,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
       const loaded = item ? await this.library.getItemDto(item, { user: primaryUser, fields: nowPlayingFields, enableUserData: false },
         !info.LiveStreamId && typeof info.MediaSourceId === 'string' ? info.MediaSourceId : undefined) : null;
       info.Item = loaded;
-      let source = loaded && info.LiveStreamId ? this.liveStreams?.getLiveStream(info.LiveStreamId) : undefined;
+      let source = loaded && info.LiveStreamId ? this.liveStreams?.getLiveStream(streamId(info.LiveStreamId), channelId, owner) : undefined;
       if (loaded && !info.LiveStreamId && item?.SourceType === 'LiveTV' && item.Type && item.Path && isVideo(item)
         && typeof info.MediaSourceId === 'string' && (primaryUser?.Policy?.IsAdministrator || primaryUser?.Policy?.EnableLiveTvAccess !== false)) {
         source = await this.recordingSources?.getRecordingSource({
@@ -822,7 +840,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
       if (current()) completed = played;
     }
     if (info.LiveStreamId) {
-      if (phase === 'stop') await this.closeLiveStreamIfNeeded(info.LiveStreamId, session.Id);
+      if (phase === 'stop') await this.closeLiveStreamIfNeeded(info.LiveStreamId, session.Id, owner);
       else this.#updateLiveStreamSession(info.LiveStreamId, session.Id, info.PlaySessionId);
     }
     const users = viewers.filter(viewer => viewer.current()).map(viewer => viewer.user);
@@ -846,18 +864,24 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
       }
     } else if (!mappings.has(sessionId)) mappings.set(sessionId, '');
   }
-  async closeLiveStreamIfNeeded(id: unknown, sessionOrPlaySessionId: unknown) {
+  async closeLiveStreamIfNeeded(id: unknown, sessionOrPlaySessionId: unknown, owner?: SessionLiveAccess) {
     const target = streamId(id);
     const identity = ordinalIgnoreCaseKey(target), mappings = this.#liveStreamSessions.get(identity);
     let close = !mappings;
     if (mappings) {
       if (mappings.has(sessionOrPlaySessionId)) {
-        const counterpart = mappings.get(sessionOrPlaySessionId); mappings.delete(sessionOrPlaySessionId);
+        const counterpart = mappings.get(sessionOrPlaySessionId);
+        const mapped = this.#sessions.get(String(sessionOrPlaySessionId)) ?? this.#sessions.get(String(counterpart));
+        if (owner && mapped && (!sameGuid(owner.userId, mapped.UserId)
+          || owner.session.deviceId && owner.session.deviceId !== mapped.DeviceId)) return;
+        if (owner && mapped?.Id === sessionOrPlaySessionId && counterpart && owner.session.playSessionId
+          && owner.session.playSessionId !== counterpart) return;
+        mappings.delete(sessionOrPlaySessionId);
         if (counterpart) mappings.delete(counterpart); close = true;
       }
       if (!mappings.size) this.#liveStreamSessions.delete(identity);
     }
-    if (close) try { await this.liveStreams?.closeLiveStream(target); }
+    if (close) try { await this.liveStreams?.closeLiveStream(target, owner); }
     catch (error) { try { this.onError(error); } catch { /* Native session cleanup logs close failures. */ } }
   }
   clearLiveStreamMappings(id: string) { this.#liveStreamSessions.delete(ordinalIgnoreCaseKey(id)); }

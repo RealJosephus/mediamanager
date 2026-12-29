@@ -601,7 +601,8 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
   const tunerHttpOrigins = async (hostId?: string | null) => configuredTunerOrigins(await liveTv.getConfiguration(), hostId, tunerPrivateOrigins);
   const hls = probe ? new HlsService({ vfs, bridge: probe.bridge, remux, onError, ...hlsOptions,
     mediaEncoder, getEncodingOptions, getCacheDirectory: getTranscodeDirectory, tunerHttpOrigins,
-    onEventStop: (liveStreamId, playSessionId) => sessions.closeLiveStreamIfNeeded(liveStreamId, playSessionId) }) : undefined;
+    onEventStop: (liveStreamId, playSessionId, userId, deviceId) => sessions.closeLiveStreamIfNeeded(liveStreamId, playSessionId,
+      { userId: userId ?? null, session: { deviceId, playSessionId } }) }) : undefined;
   if (hls) rollback.push(() => hls.close());
   sessions.playbackJobs = remux?.jobs;
   let liveTvMediaSources: LiveTvMediaSources | undefined, liveStreams: LiveStreamsService | undefined, liveStreamProbe: LiveStreamProbe | undefined;

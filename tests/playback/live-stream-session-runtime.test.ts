@@ -115,7 +115,7 @@ test('production PG official M3U raw HTTP readers compose with Session HTTP, Web
     origin = 'http://127.0.0.1:' + runtime.networkHost.listeners.find(entry => entry.scheme === 'http')!.port;
 
     const authorization = (client: { deviceId: string; token?: string }) => 'MediaBrowser Client="OriginalRuntime", Device="HTTP and WS", DeviceId="' + client.deviceId + '", Version="1", Token="' + (client.token ?? '') + '"';
-    const request = async (client: { deviceId: string; }, route: string, { method = 'GET', body }: { method?: string; body?: { Type?: string; Url?: string; AllowStreamSharing?: boolean; TunerCount?: number;  Username?: unknown; OpenToken?: string; LiveStreamId?: unknown; Pw?: string; ItemId?: string; } } = {}) => {
+    const request = async (client: { deviceId: string; }, route: string, { method = 'GET', body }: { method?: string; body?: { Type?: string; Url?: string; AllowStreamSharing?: boolean; TunerCount?: number;  Username?: unknown; OpenToken?: string; LiveStreamId?: unknown; Pw?: string; ItemId?: string; PositionTicks?: number | bigint; } } = {}) => {
       const response = await fetch(origin + route, { method, signal: AbortSignal.timeout(30000), headers: { Authorization: authorization(client), Accept: 'application/json',
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: stringifyNativeJson(body) }) });
       const text = await response.text(); let value: ReturnType<typeof parseLosslessJson> | undefined; if (text && response.headers.get('content-type')?.startsWith('application/json')) value = parseLosslessJson(text);
@@ -173,6 +173,15 @@ test('production PG official M3U raw HTTP readers compose with Session HTTP, Web
       { method: 'POST', body: { LiveStreamId: identity } });
     assert.equal((await existing(second)).status, 403);
     assert.equal((await existing(first)).status, 200);
+    const unrelated = { ItemId: channel!.Id, MediaSourceId: fixtureValue(warmed, 'Id'), LiveStreamId: identity,
+      PlaySessionId: randomUUID().replaceAll('-', ''), PositionTicks: 0, PlayMethod: 'DirectStream' };
+    for (const route of ['/Sessions/Playing', '/Sessions/Playing/Progress']) {
+      assert.equal((await request(second, route, { method: 'POST', body: unrelated })).status, 403);
+    }
+    assert.equal(runtime.sessions.getSession(second.sessionId!).NowPlayingItem, null);
+    assert.equal((await request(second, '/Sessions/Playing/Stopped', { method: 'POST',
+      body: { ...unrelated, PositionTicks: -1 } })).status, 400);
+    assert.equal((await existing(first)).status, 200, 'A rejected Stop must leave another viewer connected.');
     assert.equal((await inspect(first, 'missing')).status, 404);
     for (const prefix of ['', '/emby']) {
       const current = await inspect(first, identity.toUpperCase(), prefix);
@@ -258,6 +267,8 @@ test('production PG official M3U raw HTTP readers compose with Session HTTP, Web
     const changeCount = firstSocket.record.messages.length;
     assert.equal((await request(first, '/Sessions/Playing/Stopped', { method: 'POST', body: playing(firstSource, firstPlay, exactPosition) })).status, 204);
     assert.equal(observe('first HTTP Stop leaves second public consumer')[0].ConsumerCount, 1);
+    assert.equal((await existing(first)).status, 403);
+    assert.equal((await existing(second)).status, 200, 'Stop must release the reporting viewer, not the most recent opener.');
     assert.equal(runtime.sessions.getSession(first.sessionId!).NowPlayingItem, null);
     assert.equal((runtime.sessions.getSession(second.sessionId!).NowPlayingItem as Record<string, unknown>).Id, channel!.Id);
     assertLiveData(await readData(first), 1);

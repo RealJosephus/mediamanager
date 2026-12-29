@@ -85,14 +85,15 @@ async function runNode(sample: typeof input['cases'][number], native: { itemId: 
       serverId: 'session-native', configuration: { InactiveSessionThreshold: 1 }, clock: () => new Date(now), automaticProgress: true,
       onError }));
     let throwClose = sample.throwCloseOnce === true;
-    sessions.liveStreams = { getLiveStream: (id: string) => {
-      mediaLookups++; const source = streams.getLiveStream(id);
+    sessions.liveStreams = { assertPlaybackOwner: (id, itemId, access) => streams.assertPlaybackOwner(id, itemId, access),
+      getLiveStream: (id, itemId, access) => {
+      mediaLookups++; const source = streams.getLiveStream(id, itemId, access);
       if (source) source.MediaStreams = source.MediaStreams!.map(stream => ({ ...stream, Codec: 'revision-' + sourceRevision }));
       return source;
-    }, async closeLiveStream(id) {
+    }, async closeLiveStream(id, access) {
       closeCalls.push(id); trace.push({ kind: 'close', id });
       if (closeEntered) { closeEntered.resolve(); await closeRelease!.promise; }
-      await streams.closeLiveStream(id);
+      await streams.closeLiveStream(id, access);
       if (throwClose) { throwClose = false; throw Object.assign(new Error('Controlled close failure.'), { code: 'controlled-close-failure' }); }
     } };
     for (const [event, kind] of [['PlaybackStart', 'PlaybackStartEventArgs'], ['PlaybackProgress', 'PlaybackProgressEventArgs'], ['PlaybackStopped', 'PlaybackStopEventArgs']] as const) {

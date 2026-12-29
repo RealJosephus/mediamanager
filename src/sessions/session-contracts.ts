@@ -203,9 +203,15 @@ export interface SessionPlaybackJobs {
   ping(playSessionId: unknown, isPaused: boolean): void;
 }
 
+export interface SessionLiveAccess {
+  userId: string | null;
+  session: { deviceId?: string | null; playSessionId?: string | null };
+}
+
 export interface SessionLiveStreams {
-  getLiveStream(id: unknown): { MediaStreams?: unknown; RunTimeTicks?: unknown } | null | undefined;
-  closeLiveStream(id: string): void | PromiseLike<void>;
+  assertPlaybackOwner(id: string, itemId: string | undefined, access: SessionLiveAccess): void;
+  getLiveStream(id: string, itemId?: string, access?: SessionLiveAccess): { MediaStreams?: unknown; RunTimeTicks?: unknown } | null | undefined;
+  closeLiveStream(id: string, access?: SessionLiveAccess): void | PromiseLike<void>;
 }
 
 export interface SessionOptions<Database> {
