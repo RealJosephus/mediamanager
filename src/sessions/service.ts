@@ -558,10 +558,13 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
       });
     });
   }
-  #dto(session: SessionRecord, { admin = true } = {}): SessionInfo {
-    const { Controllers, FullNowPlayingItem, Tokens, PlaybackGeneration, LastReportedPositionTicks, MeasuredRunTimeTicks, ...dto } = session;
-    dto.TranscodingInfo = this.playbackJobs?.getTranscodingInfo(session.DeviceId, { userId: session.UserId === emptyGuid ? null : session.UserId })
-      ?? dto.TranscodingInfo;
+  #dto(session: SessionRecord, { admin = true, stopped = false } = {}): SessionInfo {
+    const { Controllers, FullNowPlayingItem, Tokens, PlaybackGeneration, LastReportedPositionTicks, ReportedPlaySessionId, MeasuredRunTimeTicks, ...dto } = session;
+    const method = session.PlayState.PlayMethod;
+    if (!stopped && (method == null || method === 'Transcode' || method === 0)) {
+      dto.TranscodingInfo = this.playbackJobs?.getTranscodingInfo(session.DeviceId,
+        { userId: session.UserId === emptyGuid ? null : session.UserId }, ReportedPlaySessionId) ?? null;
+    } else dto.TranscodingInfo = null;
     const control = supportsRemoteControl(session);
     const projected = cloneNativeValue({ ...dto, PlayableMediaTypes: session.Capabilities.PlayableMediaTypes,
       SupportedCommands: session.Capabilities.SupportedCommands, IsActive: Controllers.length === 0 || Controllers.some(controller => controller.isActive()),
@@ -968,6 +971,9 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
         if (duration && position >= 0n && position <= duration) session.MeasuredRunTimeTicks = duration;
       }
     }
+    // Publish the binding with PlayState. The progress timer is replaced
+    // only after persistence and notifications have observed this report.
+    session.ReportedPlaySessionId = phase !== 'stop' && typeof info.PlaySessionId === 'string' ? info.PlaySessionId : null;
     if (phase === 'stop') { session.NowPlayingItem = null; session.FullNowPlayingItem = null; session.LastReportedPositionTicks = null; session.PlayState = emptyPlayerState(); }
     else {
       if (phase === 'start') session.PlaybackGeneration++;
@@ -996,7 +1002,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
       else this.#updateLiveStreamSession(info.LiveStreamId, session.Id, info.PlaySessionId);
     }
     const users = viewers.filter(viewer => viewer.current()).map(viewer => viewer.user);
-    const event: SessionPlaybackEvent = { Item: item, Users: users, PlaybackPositionTicks: info.PositionTicks, MediaSourceId: info.MediaSourceId, MediaInfo: info.Item, DeviceName: session.DeviceName, ClientName: session.Client, DeviceId: session.DeviceId, Session: this.#dto(session), PlaySessionId: info.PlaySessionId };
+    const event: SessionPlaybackEvent = { Item: item, Users: users, PlaybackPositionTicks: info.PositionTicks, MediaSourceId: info.MediaSourceId, MediaInfo: info.Item, DeviceName: session.DeviceName, ClientName: session.Client, DeviceId: session.DeviceId, Session: this.#dto(session, { stopped: phase === 'stop' }), PlaySessionId: info.PlaySessionId };
     if (phase === 'progress') Object.assign(event, { IsPaused: info.IsPaused ?? false, IsAutomated: automated });
     if (phase === 'stop') event.PlayedToCompletion = completed;
     if (phase !== 'progress') await this.activities?.playbackEvent(phase, event);

@@ -52,6 +52,30 @@ test('playback activity, diagnostics, keepalive and stop stay with the viewer on
   assert.deepEqual(calls, ['first true', 'second false', 'first stopped', 'second stopped']);
 });
 
+test('diagnostics match the reported playback and device before selecting the newest active encoder', () => {
+  const jobs = new TranscodeJobs();
+  const start = (device: string, id: string, user: string, label: string) => {
+    const job = { active: true, controller: new AbortController(),
+      options: { DeviceId: device, PlaySessionId: id, PlaybackUserId: user } };
+    jobs.register(job, { describe: () => transcodingInfo({ container: label }, {}), stop() {} });
+    jobs.activate(job);
+    return job;
+  };
+  const owner = { userId: 'viewer' };
+  const show = start('TV', 'show', 'viewer', 'original');
+  const switched = start('tv', 'SHOW', 'viewer', 'replacement');
+  start('TV', 'next', 'viewer', 'preload');
+  start('tablet', 'show', 'viewer', 'another device');
+  start('TV', 'show', 'guest', 'another viewer');
+  assert.equal(jobs.getTranscodingInfo('tv', owner)?.Container, 'preload');
+  assert.equal(jobs.getTranscodingInfo('tv', owner, 'Show')?.Container, 'replacement');
+  switched.controller.abort();
+  assert.equal(jobs.getTranscodingInfo('tv', owner, 'show')?.Container, 'original');
+  show.active = false;
+  assert.equal(jobs.getTranscodingInfo('tv', owner, 'show'), undefined);
+  assert.equal(jobs.getTranscodingInfo('tablet', owner, 'show')?.Container, 'another device');
+});
+
 test('only copied ADTS audio needs conversion for fragmented MP4 HLS', () => {
   const command = (container: string, segment = 'mp4', copy = true) => {
     const live = container === 'hls';

@@ -300,8 +300,37 @@ test('native HLS manifest semantics, reader delivery, copy packets, seek and tas
     assert.equal((await fetch(origin + '/Videos/ActiveEncodings?deviceId=wrong&playSessionId=' + sessionId, { method: 'DELETE', headers })).status, 204);
     assert.equal(runtime.hls!.hasJob(sessionId), false);
     await (await fetch(segmentUrl, { headers })).arrayBuffer();
+    // Let the same authenticated player prebuffer another negotiated rendition.
+    // Both encoders must stay visible to the player under their own session IDs.
+    const preload = await info(reference.profiles.find(entry => entry.name === 'mp4')!);
+    const preloadId = preload.body.PlaySessionId;
+    assert.ok(preloadId && preloadId !== sessionId);
+    let addressToLoad = new URL(origin + preload.body.MediaSources[0].TranscodingUrl);
+    for (const stage of ['master', 'variant']) {
+      const playlist = await fetch(addressToLoad, { headers });
+      assert.equal(playlist.status, 200, stage);
+      const next = (await playlist.text()).split(/\r?\n/u).find(line => line && !line.startsWith('#'));
+      addressToLoad = new URL(requireFixture(next, stage + ' URI'), addressToLoad);
+    }
+    const loaded = await fetch(addressToLoad, { headers });
+    assert.equal(loaded.status, 200);
+    assert.ok((await loaded.arrayBuffer()).byteLength > 0);
+    assert.ok(runtime.hls!.hasJob(sessionId) && runtime.hls!.hasJob(preloadId));
+    const device = async (prefix = '') => {
+      const response = await fetch(origin + prefix + '/Sessions?DeviceId=hls-fixture', { headers });
+      assert.equal(response.status, 200);
+      const list = await response.json();
+      assert.equal(list.length, 1);
+      assert.equal('ReportedPlaySessionId' in list[0], false);
+      return list[0];
+    };
+    assert.equal((await device()).TranscodingInfo.Container, 'mp4');
+    const starts: unknown[] = [];
+    runtime.sessions.once('PlaybackStart', event => starts.push(event.Session.TranscodingInfo?.Container));
     const report = { ItemId: id, MediaSourceId: id, PlaySessionId: sessionId, PlayMethod: 'Transcode', PositionTicks: 10000000 };
     assert.equal((await fetch(origin + '/Sessions/Playing', { method: 'POST', headers, body: JSON.stringify(report) })).status, 204);
+    assert.deepEqual(starts, ['ts']);
+    assert.equal((await device('/emby')).TranscodingInfo.Container, 'ts');
     let sessions = await (await fetch(origin + '/Sessions', { headers })).json();
     assert.equal(sessions.find((session: { DeviceId: string }) => session.DeviceId === 'hls-fixture').PlayState.PlayMethod, 'Transcode');
     const actualTranscodingInfo = sessions.find((session: { DeviceId: string }) => session.DeviceId === 'hls-fixture').TranscodingInfo;
@@ -318,8 +347,20 @@ test('native HLS manifest semantics, reader delivery, copy packets, seek and tas
     }
     assert.equal((await fetch(origin + '/Sessions/Playing/Progress', { method: 'POST', headers, body: JSON.stringify({ ...report, IsPaused: true }) })).status, 204);
     assert.equal(runtime.hls!.hasJob(sessionId), true);
+    assert.equal((await device()).TranscodingInfo.Container, 'ts');
     assert.equal((await fetch(origin + '/Videos/ActiveEncodings?deviceId=another-device&playSessionId=' + sessionId.toUpperCase(), { method: 'DELETE', headers })).status, 204);
     assert.equal(runtime.hls!.hasJob(sessionId), false, 'The native stop operation selects a play session across devices.');
+    assert.equal((await device()).TranscodingInfo, undefined);
+    assert.equal(runtime.hls!.hasJob(preloadId), true);
+    for (const method of ['Transcode', 'DirectPlay', 'DirectStream']) {
+      const next = { ...report, PlaySessionId: preloadId, PlayMethod: method, IsPaused: true };
+      assert.equal((await fetch(origin + '/Sessions/Playing/Progress', { method: 'POST', headers, body: JSON.stringify(next) })).status, 204);
+      const current = await device();
+      assert.equal(current.PlayState.PlayMethod, method);
+      assert.equal(current.TranscodingInfo?.Container, method === 'Transcode' ? 'mp4' : undefined);
+    }
+    assert.equal((await fetch(origin + '/Videos/ActiveEncodings?deviceId=hls-fixture&playSessionId=' + preloadId, { method: 'DELETE', headers })).status, 204);
+    assert.equal(runtime.hls!.hasJob(preloadId), false);
     await (await fetch(segmentUrl, { headers })).arrayBuffer();
     const embyStop = origin + '/emby/Videos/ActiveEncodings/Delete?deviceId=hls-fixture';
     assert.equal(runtime.hls!.hasJob(sessionId), true);

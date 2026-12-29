@@ -118,6 +118,7 @@ export interface SessionRecord extends SessionSnapshot {
   Tokens: Set<string>;
   PlaybackGeneration: number;
   LastReportedPositionTicks: bigint | null | undefined;
+  ReportedPlaySessionId?: string | null;
   FullNowPlayingItem?: UserDataItem | null;
   MeasuredRunTimeTicks?: bigint | null;
 }
@@ -201,7 +202,7 @@ export interface SessionActivities {
 
 export interface SessionPlaybackJobs {
   hasJob(playSessionId: unknown, owner: { userId: string | null }): boolean;
-  getTranscodingInfo(deviceId: string, owner: { userId: string | null }): Record<string, unknown> | null | undefined;
+  getTranscodingInfo(deviceId: string, owner: { userId: string | null }, playSessionId?: string | null): Record<string, unknown> | null | undefined;
   ping(playSessionId: unknown, isPaused: boolean, owner: { userId: string | null }): void;
 }
 

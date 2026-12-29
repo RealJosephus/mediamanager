@@ -84,11 +84,15 @@ export class TranscodeJobs {
     return [...this.#entries.keys()].some(job => this.#active(job) && matchesTranscodeJob(job, undefined, playSessionId, ownership));
   }
 
-  getTranscodingInfo(deviceId?: string | null, ownership?: TranscodeStopOwnership) {
+  getTranscodingInfo(deviceId?: string | null, ownership?: TranscodeStopOwnership, playSessionId?: string | null) {
     if (!deviceId?.trim()) return;
     let newest: TranscodeJob | undefined;
     for (const job of this.#entries.keys()) {
-      if (this.#active(job) && matchesTranscodeJob(job, deviceId, undefined, ownership) && (!newest || Number(job.sequence) > Number(newest.sequence))) newest = job;
+      // Unlike an explicit stop, diagnostics always belong to this device.
+      // A newer job may be preloading the next item on the same screen.
+      if (!this.#active(job) || !matchesTranscodeJob(job, deviceId, undefined, ownership)) continue;
+      if (playSessionId?.trim() && lower(job.options.PlaySessionId) !== lower(playSessionId)) continue;
+      if (!newest || Number(job.sequence) > Number(newest.sequence)) newest = job;
     }
     if (newest) return this.#entries.get(newest)?.describe();
   }
