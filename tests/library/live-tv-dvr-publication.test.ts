@@ -6,6 +6,7 @@ import { decodeLiveTvDocument } from '../../src/library/live-tv-state.js';
 import { testDouble } from '../helpers/test-double.ts';
 import type { WritableTestDouble } from '../helpers/test-double.ts';
 import { failureProperty } from '../../src/core/operation-failure.js';
+import type { BinaryResult } from '../../src/http/binary-result.js';
 import type { StorageBytes, StorageWriteData } from '../../src/storage/contracts.js';
 import { listeningPort } from '../helpers/listening-port.ts';
 import assert from 'node:assert/strict';
@@ -506,6 +507,16 @@ test('DVR writes a playable TS and a sidecar through independent configured bind
   const target = await active.promise;
   const input = dvr.recordingInput({ Path: target });
   assert.ok(input && input.current());
+  const requestStream = async (result: BinaryResult<Promise<void>>) => {
+    const server = http.createServer((request, response) => {
+      result.send(request, response).catch(error => response.writeHead(error.status ?? 500).end());
+    });
+    server.listen(0, '127.0.0.1'); await once(server, 'listening');
+    t.after(() => new Promise<Error | undefined>(resolve => server.close(resolve)));
+    return fetch(`http://127.0.0.1:${listeningPort(server)}/recording.ts`, { signal: t.signal });
+  };
+  const pending = input.stream();
+  assert.ok(pending);
   const admitted = await input.probeRead({ signal: t.signal });
   try {
     const original = storage.configuration(), next = storage.configuration();
@@ -518,6 +529,9 @@ test('DVR writes a playable TS and a sidecar through independent configured bind
     assert.equal(dvr.streamFile(fixture.timer.Id), null);
     assert.equal(input.current(), false);
     assert.equal(input.stream(), null);
+    const expired = await requestStream(pending);
+    assert.equal(expired.status, 404);
+    assert.equal((await expired.arrayBuffer()).byteLength, 0);
     await assert.rejects(async () => input.openRead({ signal: t.signal }), { status: 404 });
     await assert.rejects(async () => input.probeRead({ signal: t.signal }), { status: 404 });
     assert.ok(admitted.stream);
@@ -542,12 +556,7 @@ test('DVR writes a playable TS and a sidecar through independent configured bind
   const playback = createTestPlaybackService({ vfs: storage.vfs, identityMap: storage.identityMap,
     library: testDouble<NonNullable<NonNullable<Parameters<typeof createTestPlaybackService>[0]>['library']>>({ getItemRecord: async () => ({ Id: id, Path: identity }), getMediaSources: async () => [{ Id: id.replaceAll('-', ''), Protocol: 'File' }] }) });
   const result = await playback.file(id, { playback: true });
-  const server = http.createServer((request, response) => {
-    result.send(request, response).catch(error => response.writeHead(error.status ?? 500).end());
-  });
-  server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  t.after(() => new Promise<Error | undefined>(resolve => server.close(resolve)));
-  const response = await fetch(`http://127.0.0.1:${listeningPort(server)}/recording.ts`);
+  const response = await requestStream(result);
   assert.equal(response.status, 200);
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), footage);
   assert.deepEqual(fixture.failures, []);

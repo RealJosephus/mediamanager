@@ -37,7 +37,7 @@ export interface LiveRecordingInput {
   id: string;
   path: string;
   current(): boolean;
-  stream(): BinaryResult | null;
+  stream(): BinaryResult<Promise<void>> | null;
   openRead: OpenLiveRead;
   probeRead: OpenLiveRead;
 }
