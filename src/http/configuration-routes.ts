@@ -4,7 +4,8 @@ import { embyConfiguration, saveEmbyConfiguration } from './emby-configuration.j
 import { codecDefaults, codecEditor, embyEncodingConfiguration, embyEncodingUpdate, toneEditor, toneOptions,
   updateCodec, updateTone, videoCodecs } from './emby-encoding.js';
 import type { VideoCapabilities } from '../media-execution/video-hardware.js';
-import { bindLiveTvConfiguration } from './live-tv-configuration-binding.js';
+import { availableRecordingOptions, bindRecordingConfiguration, embyRecordingConfiguration,
+  resolveRecordingConfiguration, type RecordingLibraryServices } from './emby-recording-folders.js';
 import { bindServerConfiguration, defaultMetadataOptions, serverConfigurationDto } from './server-configuration-binding.js';
 import { namedConfigurationBody, namedConfigurationDto } from './named-configuration-binding.js';
 import { namedConfigurationRoots, type NamedConfigurationStore } from '../core/named-configuration-store.js';
@@ -14,7 +15,7 @@ import type { ServerConfigurationStore } from '../core/server-configuration-stor
 import type { OutboundProxyStore } from '../network/outbound-proxy.js';
 import type { RouteBindingContext, RouteContext, RouteRegistrar } from './route-contracts.js';
 
-interface ConfigurationRouteServices {
+interface ConfigurationRouteServices extends RecordingLibraryServices {
   configuration: Readonly<ConfigurationValues>;
   outboundProxy?: OutboundProxyStore;
   configurationStore?: Pick<ServerConfigurationStore, 'replaceConfiguration'>;
@@ -83,13 +84,21 @@ export function registerConfigurationRoutes(add: RouteRegistrar, services: Confi
   }, { policy: elevated, body: true });
   add('GET', '/System/Configuration/MetadataOptions/Default', defaultMetadataOptions, { policy: elevated });
   if (liveTv) {
-    add('GET', '/System/Configuration/LiveTv', async context => configurationSnapshot(context, 'livetv', await liveTv.getConfiguration()),
-      { policy: context => context.embyClient ? elevated : 'Default', corsExposeHeaders: ['ETag'] });
+    add('GET', '/LiveTv/AvailableRecordingOptions', context => {
+      if (!context.embyClient) throw new HttpResult(404);
+      return availableRecordingOptions(services, context.signal);
+    }, { policy: elevated });
+    add('GET', '/System/Configuration/LiveTv', async context => {
+      const current = await liveTv.getConfiguration();
+      return context.embyClient ? embyRecordingConfiguration(services, current, context.signal)
+        : configurationSnapshot(context, 'livetv', current);
+    }, { policy: context => context.embyClient ? elevated : 'Default', corsExposeHeaders: ['ETag'] });
     add('POST', '/System/Configuration/LiveTv', async context => {
-      await liveTv.saveConfiguration(context.body, 'livetv', configurationCheck(context.request, 'livetv', value => value));
+      const value = await resolveRecordingConfiguration(services, context.body, context.signal);
+      await liveTv.saveConfiguration(value, 'livetv', configurationCheck(context.request, 'livetv', current => current));
       return noContent();
     }, { policy: elevated, body: true, bodyParameter: 'configuration',
-      bodyType: 'MediaBrowser.Model.LiveTv.LiveTvOptionsDto', bindBody: bindLiveTvConfiguration });
+      bodyType: 'MediaBrowser.Model.LiveTv.LiveTvOptionsDto', bindBody: bindRecordingConfiguration });
   }
   if (namedConfiguration) {
     const encoder = services.mediaEncoder;

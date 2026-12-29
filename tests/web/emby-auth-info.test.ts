@@ -173,6 +173,65 @@ async function createViewerFromTemplate(page: Page, fixture: WebFixture, waitFor
   steps.push('viewer-picture-removal-confirmed');
 }
 
+async function verifyRecordingDestination(page: Page, fixture: WebFixture, waitForView: () => Promise<void>) {
+  const configuration = '/System/Configuration/LiveTv';
+  const read = async () => {
+    const response = await fixture.administratorRequest(configuration);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const match = (path: string, method = 'GET') => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === fixture.origin && url.pathname.toLowerCase() === '/emby' + path.toLowerCase()
+      && response.request().method() === method;
+  });
+  const url = new URL(page.url());
+  url.hash = '!/livetvsetup?tab=advanced&serverId=' + fixture.source.serverId;
+  const form = page.locator('.liveTvSettingsForm:visible');
+  const movie = form.locator('.selectMovieRecordingFolder');
+  const [settings, options] = await Promise.all([
+    match(configuration), match('/LiveTv/AvailableRecordingOptions'),
+    (async () => {
+      await page.goto(url.href);
+      await form.waitFor();
+      await waitForView();
+      await movie.click();
+    })(),
+  ]);
+  assert.equal(settings.status(), 200);
+  assert.equal(options.status(), 200);
+  const { RecordingFolders, MovieRecordingFolders, SeriesRecordingFolders } = await options.json();
+  const target = MovieRecordingFolders.find((row: { Name: string }) => row.Name.includes('Web Movies'));
+  assert.ok(target?.Id);
+  assert.ok(![...RecordingFolders, ...SeriesRecordingFolders].some(row => row.Id === target.Id));
+  const libraries = await (await fixture.administratorRequest('/Library/VirtualFolders')).json();
+  const library = libraries.find((row: { Name: string }) => row.Name === 'Web Movies');
+  assert.ok(library?.ItemId && library.ItemId !== target.Id);
+  await page.getByText(target.Name, { exact: true }).filter({ visible: true }).first().click();
+  await page.waitForFunction(id => document.querySelector<HTMLSelectElement>('.selectMovieRecordingFolder')?.value === id, target.Id);
+  const [saved] = await Promise.all([match(configuration, 'POST'), form.locator('[type="submit"]').click()]);
+  assert.equal(saved.status(), 204);
+  assert.equal(saved.request().postDataJSON().MovieRecordingFolderId, target.Id);
+  const native = await read();
+  assert.equal(native.MovieRecordingPath, library.Locations[0]);
+  assert.equal(Object.hasOwn(native, 'MovieRecordingFolderId'), false);
+  const [loaded] = await Promise.all([match(configuration), page.reload()]);
+  const restored = await loaded.json();
+  assert.equal(restored.MovieRecordingFolderId, target.Id);
+  assert.equal(restored.MovieRecordingPath, undefined);
+  await movie.waitFor();
+  await page.waitForFunction(id => document.querySelector<HTMLSelectElement>('.selectMovieRecordingFolder')?.value === id, target.Id);
+  await waitForView();
+  const change = (body: object) => fixture.administratorRequest('/emby' + configuration,
+    { client: 'Emby Web', method: 'POST', body });
+  for (const id of [target.Id, randomUUID().replaceAll('-', '')]) {
+    assert.equal((await change({ ...restored, SeriesRecordingFolderId: id, MovieRecordingFolderId: null })).status, 400);
+    assert.equal((await read()).MovieRecordingPath, native.MovieRecordingPath);
+  }
+  assert.equal((await change({ ...restored, MovieRecordingFolderId: null })).status, 204);
+  assert.equal((await read()).MovieRecordingPath ?? null, null);
+}
+
 async function verifyGuideEditor(page: Page, fixture: WebFixture, output: string) {
   const response = await fixture.administratorRequest('/emby/LiveTv/ListingProviders/Available?Country=US');
   assert.equal(response.status, 200);
@@ -1289,6 +1348,9 @@ async function runEmbyWeb(scenario: 'auth-info' | 'transcoding' | 'music' | 'spo
       await waitForView();
       await verifyGuideEditor(page, fixture, output);
       report.steps.push('xmltv-setup', 'xmltv-reopen', 'xmltv-update-and-native-readback');
+      await waitForView();
+      await verifyRecordingDestination(page, fixture, waitForView);
+      report.steps.push('dvr-folder-selected', 'dvr-folder-reopened', 'dvr-folder-validation-and-clear');
     } else {
       const home = page.url();
       const visible = (text: string) => page!.getByText(text, { exact: true }).filter({ visible: true }).first();

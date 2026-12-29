@@ -38,14 +38,19 @@ async function visitChildren(children: CachedFolderView, visit: (entries: Folder
 }
 
 export async function libraryPhysicalPaths(library: CachedFolderLibrary | undefined, host: PhysicalRootHost, signal?: AbortSignal) {
+  const rows = await libraryPhysicalLocations(library, host, signal);
+  return rows.map(row => row.path);
+}
+
+export async function libraryPhysicalLocations(library: CachedFolderLibrary | undefined, host: PhysicalRootHost, signal?: AbortSignal) {
   const item = await host.getAggregateFolder();
   if (!library) throw new TypeError('Physical paths require the library service.');
   return library.store.run(session => withPostgresCachedFolderChildren({ session, library, item }, async children => {
-    const paths: (string | null)[] = [];
+    const paths: { id: string; path: string | null }[] = [];
     await visitChildren(children, entries => {
       for (const { item: child } of entries) {
         if (!child.PhysicalLocations) throw new TypeError('child.PhysicalLocations is not iterable');
-        for (const location of child.PhysicalLocations) paths.push(location);
+        for (const location of child.PhysicalLocations) paths.push({ id: child.Id, path: location });
       }
     }, signal);
     return paths;
