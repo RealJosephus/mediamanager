@@ -151,3 +151,48 @@ export function tunerAccess(service: TunerConfigurationService): TunerConfigurat
     },
   });
 }
+
+interface TunerOwner {
+  controller: AbortController;
+  closeFailures: unknown[];
+  track<T>(value: PromiseLike<T>): Promise<Awaited<T>>;
+}
+
+/** Tuner reads reserve the configuration service until released. Reclaim
+ * abandoned readers on retirement, even before the runtime can stop plugins. */
+export function activeTunerAccess(service: TunerConfigurationService, owner: TunerOwner,
+  shutdown?: AbortSignal): TunerConfigurationService {
+  const signal = shutdown ? AbortSignal.any([owner.controller.signal, shutdown]) : owner.controller.signal;
+  return Object.freeze({
+    admitRead() {
+      signal.throwIfAborted();
+      const read = service.admitRead();
+      let active = true;
+      function release() {
+        if (!active) return;
+        active = false;
+        signal.removeEventListener('abort', revoke);
+        read.release();
+      }
+      function revoke() {
+        try { release(); } catch (error) { owner.closeFailures.push(error); }
+      }
+      signal.addEventListener('abort', revoke, { once: true });
+      if (signal.aborted) { revoke(); signal.throwIfAborted(); }
+      const available = () => {
+        signal.throwIfAborted();
+        if (!active) throw new Error('The tuner configuration reader was released.');
+      };
+      return Object.freeze({
+        release,
+        async getConfiguration() {
+          available();
+          return owner.track(read.getConfiguration().then(value => {
+            available();
+            return value;
+          }));
+        },
+      });
+    },
+  });
+}

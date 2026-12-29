@@ -369,6 +369,7 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
   const crossSourceWatch = new CrossSourceWatchStore(store);
   const liveTv = new LiveTvService({ users, configurationDirectoryPath, onError });
   rollback.push(() => liveTv.close());
+  rollback.push(() => plugins.releaseTunerReaders());
   const startup = new StartupService<NonNullable<Awaited<ReturnType<UserService['getFirstUser']>>>>({
     users, get configuration() { return currentConfiguration(); }, configurationStore, namedConfiguration
   });
@@ -1228,8 +1229,9 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
         attempt(async () => { try { await tasks.close(); } finally { guideTaskConfiguration?.release(); } }),
         attempt(() => libraryScanner?.close())
       ]);
-      // The Guide task's admitted configuration reader is released only after
-      // its final DTO/event publication, allowing named configuration to drain.
+      // Admitted requests, tuners and the Guide task have drained. A package
+      // can no longer pin named configuration until the later plugin shutdown.
+      plugins.releaseTunerReaders();
       await liveTvClosing;
       await attempt(() => libraryTaskScheduler?.close());
       await attempt(() => metadata?.saver?.stop());

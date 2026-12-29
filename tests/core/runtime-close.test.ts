@@ -16,6 +16,7 @@ import type { folderProvider } from '../../plugins/folder-images/index.js';
 import type { NativeItemEntity } from '../../src/library/native-item-entity-contracts.js';
 import { validationExecutable } from '../../tools/validation/paths.ts';
 import { PluginHost } from '../../src/plugins/host.js';
+import { fixturePackage } from '../plugins/fixture.ts';
 import { ProbeReadBridge } from '../../src/storage/probe-bridge.js';
 import { StorageRegistry, VirtualFileSystem, IdentityAccessMap } from '../../src/storage/index.js';
 import { MemoryStorageAdapter } from '../../src/storage/testing/memory-adapter.js';
@@ -67,6 +68,18 @@ test('runtime closes every resource after an actual HLS cache initialization fai
   const origin = `http://127.0.0.1:${runtime.networkHost.listeners.find(entry => entry.scheme === 'http')!.port}`;
   const lease = await runtime.probe!.bridge.lease('/fixture/probe.bin');
   assert.equal(await (await fetch(lease.url)).text(), 'isolated probe bytes');
+  // The runtime has to drain named configuration before plugin disposal.
+  // Even an installed package that forgets to release a reader must not pin it.
+  const source = await fixturePackage(directory, { id: 'tuner-reader' });
+  await writeFile(path.join(source, 'index.js'), [
+    'export function activate(context) {',
+    '  context.onReady(async ({ liveTv }) => {',
+    '    const reader = liveTv.admitRead();',
+    '    await reader.getConfiguration();',
+    '  });',
+    '}',
+  ].join('\n'));
+  assert.equal((await runtime.plugins.install(source)).status, 'active');
   let initializeError;
   await assert.rejects(runtime.hls!.initialize(), error => { initializeError = error; return ['EEXIST', 'ENOTDIR'].includes((failureProperty(error, 'code') as string)); });
 

@@ -23,7 +23,7 @@ import { buildPluginCapabilities, type PluginCapabilities, type PluginConfigurat
 import type { PluginFrameSource, PluginMediaFramesCapability } from './media-frames.js';
 import { scopedArchives } from './archives.js';
 import { scopedMemberLinks } from './member-links.js';
-import { activeSegmentServices } from './domain-capabilities.js';
+import { activeSegmentServices, activeTunerAccess } from './domain-capabilities.js';
 import { segmentProvider, SegmentProviderRegistry, type SegmentProviderActivation } from './segment-providers.js';
 import { hostedPlaybackObserver, type HostedPlaybackObserver } from './playback-observer.js';
 import { hostedLibraryObserver, type HostedLibraryObserver } from './library-observer.js';
@@ -552,7 +552,7 @@ class PluginScope {
 // New SDK capabilities must declare whether inactive package maintenance can
 // use them. Activation-only services are exposed exclusively by wrappers below.
 const capabilityLifetime = {
-  liveTv: 'service', liveTvSources: 'service', fileSystem: 'service', metadataFiles: 'service',
+  liveTv: 'activation', liveTvSources: 'service', fileSystem: 'service', metadataFiles: 'service',
   users: 'service', userData: 'service', library: 'service', mediaSegments: 'activation', mediaAnalysis: 'activation',
   mediaFrames: 'activation', channelImages: 'activation', folderArtwork: 'activation', albumArtwork: 'activation',
   memberLinks: 'activation', imageSize: 'activation', archives: 'activation',
@@ -562,7 +562,7 @@ const capabilityLifetime = {
 } as const satisfies Record<keyof PluginCapabilities, 'service' | 'activation'>;
 
 function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScope,
-  lifecycle?: ReturnType<typeof metadataLifecycleAccess>): PluginCapabilities {
+  lifecycle?: ReturnType<typeof metadataLifecycleAccess>, tunerShutdown?: AbortSignal): PluginCapabilities {
   const frames = capabilities.mediaFrames;
   const channelImages = capabilities.channelImages;
   const folders = capabilities.folderArtwork, albums = capabilities.albumArtwork;
@@ -577,6 +577,9 @@ function scopedCapabilities(capabilities: PluginCapabilities, scope?: PluginScop
     // eagerly invoking any getters or copying internal property descriptors.
     Object.defineProperty(scoped, name, { get: () => capabilities[name], enumerable: true });
   }
+  if (scope && capabilities.liveTv) Object.defineProperty(scoped, 'liveTv', {
+    value: activeTunerAccess(capabilities.liveTv, scope, tunerShutdown), enumerable: true,
+  });
   if (scope && capabilities.memberLinks) Object.defineProperty(scoped, 'memberLinks', {
     value: scopedMemberLinks(capabilities.memberLinks, scope), enumerable: true,
   });
@@ -864,6 +867,7 @@ export class PluginHost {
   #closing?: Promise<void>;
   #closed=false;
   #activations = new AbortController();
+  #tunerReaders = new AbortController();
   #services: PluginCapabilities | undefined;
   #lifecycle?: (scope: PluginScope) => ReturnType<typeof metadataLifecycleAccess>;
   #sinks=new Map<PluginExtensionKind, ExtensionSink>();
@@ -1043,7 +1047,7 @@ export class PluginHost {
     }
   }
   async #runReady(active: ActivePlugin, services: PluginCapabilities) {
-    const capabilities = scopedCapabilities(services, active.scope, this.#lifecycle?.(active.scope));
+    const capabilities = scopedCapabilities(services, active.scope, this.#lifecycle?.(active.scope), this.#tunerReaders.signal);
     const handlers = [...active.readyHandlers];
     for (const handler of handlers) {
       await active.scope.track(Promise.resolve().then(() => {
@@ -1563,6 +1567,7 @@ export class PluginHost {
       try{await fs.rm(path.join(root,entry.name),{recursive:true,force:true});}catch(cause){report(cause);}
     }
   }
+  releaseTunerReaders() { this.#tunerReaders.abort(); }
   beginClose() {
     this.#closed = true;
     this.#activations.abort(error(503, 'The plugin host is closing.'));

@@ -14,6 +14,7 @@ import { LiveTvTunerService } from '../../src/library/live-tv-tuner-service.js';
 import { liveTvSignalPositions, validateNativeLiveTvSource } from '../../src/plugins/live-tv-contract.js';
 import * as sdk from '../../packages/plugin-sdk/live-tv/contract.js';
 import { pluginFixture, readPluginEntry } from './fixture.ts';
+import type { PluginCapabilities } from '@mediamanager/plugin-sdk/plugin-context';
 
 const source = <Value extends object = {}>(changes: Value = {} as Value) => ({ mode: 'native', profile: 'native', mediaSource: {
   Id: 'native_fixture', Path: 'http://127.0.0.1:12345/auto/v1', Protocol: 'Http',
@@ -35,6 +36,56 @@ async function packageSource(fixture: { root: string; readonly host: OpenPluginH
 }
 
 const providers = await readPluginEntry(new URL('./fixtures/hosted-live-tv/plugin.mts', import.meta.url));
+
+test('a replaced tuner loses outstanding readers and drains late configuration before restart', { timeout: 30000 }, async t => {
+  const activations: PluginCapabilities[] = [], maintenance: PluginCapabilities[] = [];
+  const fixture = await pluginFixture(t, { options: { 'live-tv': {
+    ready: (api: PluginCapabilities) => activations.push(api),
+    cleanup: (api: PluginCapabilities) => maintenance.push(api),
+  } } });
+  const directory = await packageSource(fixture, [
+    'export function activate(context) { context.onReady(context.options.ready); }',
+    'export function clearCache(context, capabilities) { context.options.cleanup(capabilities); }',
+  ].join('\n'));
+  let releases = 0, admissions = 0;
+  const released = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  const tuner = { Id: 'station', Type: 'network', TunerCount: 1, Url: 'http://127.0.0.1/feed' };
+  await fixture.host.connect({ liveTv: {
+    admitRead() {
+      admissions++;
+      return {
+        async getConfiguration() {
+          await finish.promise;
+          return { TunerHosts: [tuner], ListingProviders: [{ Password: 'not exposed' }] };
+        },
+        release() { if (++releases === 2) released.resolve(); },
+      };
+    },
+  } });
+  await fixture.host.install(directory);
+  const { admitRead } = activations[0].liveTv!;
+  const idle = admitRead(), pending = admitRead();
+  const rejected = assert.rejects(pending.getConfiguration(), { name: 'AbortError' });
+  const replacing = fixture.host.clearCache('live-tv');
+  try {
+    await released.promise;
+    await turn();
+    assert.equal(activations.length, 1);
+    assert.equal(maintenance.length, 0);
+    assert.throws(admitRead, { name: 'AbortError' });
+    await assert.rejects(idle.getConfiguration(), { name: 'AbortError' });
+    idle.release(); pending.release();
+    assert.equal(releases, 2);
+  } finally { finish.resolve(); }
+  await Promise.all([replacing, rejected]);
+  assert.equal('liveTv' in maintenance[0], false);
+  const next = activations[1].liveTv!.admitRead();
+  assert.deepEqual(await next.getConfiguration(), { TunerHosts: [tuner] });
+  next.release(); next.release();
+  await assert.rejects(next.getConfiguration(), /released/);
+  assert.equal(admissions, 3);
+  assert.equal(releases, 3);
+});
 
 type LiveOperation = {
   [Kind in LiveTvExtensionKind]: [Kind, keyof typeof liveTvSignalPositions[Kind], unknown[]];
