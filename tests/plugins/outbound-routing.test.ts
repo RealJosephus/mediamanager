@@ -40,7 +40,8 @@ function makeProxy(ports: Set<number>, secure: boolean) {
   const server = secure ? createSecureServer({ cert, key }) : createServer();
   const requests: Tunnel[] = [];
   const tunnels = new Set<Duplex>();
-  const proxy = { server, requests, tunnels, reject: false, hold: false, handshake: Promise.withResolvers<Duplex>() };
+  const sourcePorts = new Set<number>();
+  const proxy = { server, requests, tunnels, sourcePorts, reject: false, hold: false, handshake: Promise.withResolvers<Duplex>() };
   server.on('connect', (request, downstream, head) => {
     requests.push({ target: request.url, auth: request.headers['proxy-authorization'] });
     const port = Number(/^(?:127\.0\.0\.1|8\.8\.8\.8):(\d+)$/u.exec(request.url ?? '')?.[1]);
@@ -69,6 +70,10 @@ function makeProxy(ports: Set<number>, secure: boolean) {
       socket.on('close', close);
     }
     upstream.on('connect', () => {
+      // The origin can identify the tunnel without trusting client headers.
+      const localPort = upstream.localPort!;
+      sourcePorts.add(localPort);
+      upstream.once('close', () => sourcePorts.delete(localPort));
       downstream.write('HTTP/1.1 200 Connection Established\r\n\r\n');
       if (head.length) upstream.write(head);
       downstream.pipe(upstream).pipe(downstream);
@@ -77,7 +82,7 @@ function makeProxy(ports: Set<number>, secure: boolean) {
   return proxy;
 }
 
-async function network(t: TestContext) {
+async function network(t: TestContext, origin?: RequestListener) {
   const root = await mkdtemp(path.join(tmpdir(), 'outbound-http-'));
   const trusted = getCACertificates('default');
   setDefaultCACertificates([...trusted, cert.toString('utf8')]);
@@ -98,7 +103,7 @@ async function network(t: TestContext) {
       response.writeHead(206, { 'Content-Range': 'bytes 1-3/5', 'Content-Length': '3' }).end('edi');
     } else response.writeHead(200, { 'Content-Length': '5' }).end('media');
   };
-  const plain = createServer(handle), secure = createSecureServer({ cert, key }, handle);
+  const plain = createServer(origin ?? handle), secure = createSecureServer({ cert, key }, handle);
   const ports = new Set<number>();
   const httpProxy = makeProxy(ports, false), httpsProxy = makeProxy(ports, true);
   const stores: OutboundProxyStore[] = [];
@@ -186,6 +191,94 @@ test('switching gateways drains an active body while new requests use the new po
   f.resume.resolve();
   assert.equal(await body.text(), 'media');
   assert.ok(f.arrivals.every(item => !item.proxy));
+});
+
+test('AList and WebDAV plugins retain their server request routes across concurrent proxy changes', async t => {
+  const issued = new Map<string, string>();
+  const arrivals: string[] = [];
+  const linked = Promise.withResolvers<void>(), probed = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const f = await network(t, (request, response) => {
+    request.resume();
+    const port = request.socket.remotePort!;
+    const route = f.httpProxy.sourcePorts.has(port) ? 'manual' : f.httpsProxy.sourcePorts.has(port) ? 'system' : 'direct';
+    const url = request.url ?? '';
+    arrivals.push([route, request.method, url, request.headers.range].filter(Boolean).join(' '));
+    // Completing a metadata response must force a fresh dial, even on a retiring pool.
+    response.setHeader('Connection', 'close');
+    const metadata = (status: number, type: string, body: string, pause?: typeof linked) => {
+      response.writeHead(status, { 'Content-Type': type, 'Content-Length': Buffer.byteLength(body) });
+      if (!pause) return response.end(body);
+      response.write(body.slice(0, -1));
+      pause.resolve();
+      void resume.promise.then(() => response.end(body.slice(-1)));
+    };
+    if (request.headers['proxy-authorization']) return response.writeHead(400).end();
+    if (request.method === 'POST' && url === '/alist/api/fs/get') {
+      const ticket = '/download/' + (issued.size + 1);
+      issued.set(ticket, route);
+      const data = { name: 'clip.mkv', is_dir: false, size: 5, raw_url: f.http + ticket };
+      return metadata(200, 'application/json', JSON.stringify({ code: 200, data }), issued.size === 1 ? linked : undefined);
+    }
+    const dav = url === '/webdav/before.mkv' || url === '/webdav/after.mkv';
+    if (request.method === 'PROPFIND' && dav) {
+      const xml = '<d:multistatus xmlns:d="DAV:"><d:response><d:href>' + url + '</d:href><d:propstat><d:prop>' +
+        '<d:resourcetype/><d:getcontentlength>5</d:getcontentlength><d:getetag>"v1"</d:getetag>' +
+        '</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>';
+      return metadata(207, 'application/xml', xml, url === '/webdav/before.mkv' ? probed : undefined);
+    }
+    if (request.method === 'GET' && request.headers.range === 'bytes=1-3' && (issued.get(url) === route || dav)) {
+      return response.writeHead(206, { 'Content-Range': 'bytes 1-3/5', 'Content-Length': '3', ETag: '"v1"' }).end('edi');
+    }
+    response.writeHead(409).end();
+  });
+  const env = { HTTP_PROXY: f.secureGateway, NO_PROXY: '' };
+  const primary = await f.open('first', env), secondary = await f.open('second', env);
+  await primary.save(f.manual);
+  const hosts: PluginHost[] = [];
+  const registry = new StorageRegistry();
+  const install = async (owner: OutboundProxyStore, kind: 'alist' | 'webdav') => {
+    const host = await owner.run(() => PluginHost.open({ directory: path.join(f.root, 'plugins-' + kind), preinstalled: false }));
+    hosts.push(host);
+    await owner.run(() => host.install(path.resolve('plugins', kind)));
+    const provider = host.entries('storage').find(entry => entry.type === kind);
+    assert.ok(provider);
+    registry.registerType(provider.type, (config, options) => provider.create(config, options));
+    return registry.createInstance('media-' + kind, kind, { baseUrl: f.http + '/' + kind + '/' }, { signal: t.signal });
+  };
+  let pending: Promise<string[]> | undefined;
+  try {
+    const alist = await install(primary, 'alist'), dav = await install(secondary, 'webdav');
+    // Re-enter each plugin from the other server's scope. Its captured owner
+    // must restore the right request snapshot for both metadata and bytes.
+    const read = (owner: OutboundProxyStore, other: OutboundProxyStore, adapter: typeof alist, file: string) =>
+      owner.runRequest(() => other.run(async () => {
+        const handle = await adapter.openRead(file, { signal: t.signal, range: { start: 1n, end: 3n } });
+        return (await readStorageHandle(handle)).toString();
+      }));
+    const pair = (file: string) => Promise.all([
+      read(primary, secondary, alist, '/clip.mkv'), read(secondary, primary, dav, file)
+    ]);
+    pending = pair('/before.mkv');
+    await Promise.race([Promise.all([linked.promise, probed.promise]), pending]);
+    await Promise.all([primary.save({ Mode: 'system', Url: '' }), secondary.save({ Mode: 'direct' })]);
+    assert.deepEqual(await pair('/after.mkv'), ['edi', 'edi']);
+    resume.resolve();
+    assert.deepEqual(await pending, ['edi', 'edi']);
+    assert.deepEqual(arrivals.sort(), [
+      'manual POST /alist/api/fs/get', 'manual GET /download/1 bytes=1-3',
+      'system POST /alist/api/fs/get', 'system GET /download/2 bytes=1-3',
+      'system PROPFIND /webdav/before.mkv', 'system GET /webdav/before.mkv bytes=1-3',
+      'direct PROPFIND /webdav/after.mkv', 'direct GET /webdav/after.mkv bytes=1-3'
+    ].sort());
+    assert.ok(f.httpProxy.requests.every(request => request.auth === authorization));
+    assert.ok(f.httpsProxy.requests.every(request => request.auth === undefined));
+  } finally {
+    resume.resolve();
+    await pending?.catch(() => {});
+    await registry.close();
+    await Promise.all(hosts.map(host => host.close()));
+  }
 });
 
 test('a proxy authentication rejection is final across all approved DNS answers', async t => {
