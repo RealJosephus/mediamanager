@@ -9,6 +9,59 @@ export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNat
 interface Stream { Type: string; Index: number; Language?: string; IsExternal: boolean; IsDefault: boolean }
 interface Source { DefaultAudioStreamIndex?: number; DefaultSubtitleStreamIndex?: number; MediaStreams: Stream[] }
 
+test('Jellyfin Web combines an undetermined audio track with both scanned subtitle languages in the movie library', {
+  timeout: 180000,
+}, async t => {
+  const { fixture, page, check } = await administrator(t, undefined, 'captions');
+  const media = fixture.media;
+  assert.ok(media?.item);
+  const movie = media.item.Id;
+  const library = page.locator('#indexPage a[aria-label="' + media.libraryName + '"]').first();
+  await library.waitFor();
+  const href = new URL(await library.getAttribute('href') ?? '', page.url());
+  const parent = new URLSearchParams(href.hash.split('?')[1]).get('topParentId');
+  assert.ok(parent);
+  const requests: string[][] = [];
+  t.after(() => t.diagnostic(JSON.stringify({ movie, parent, requests })));
+  const read = (path: string, audio: string[] = [], subtitles: string[] = []) => page.waitForResponse(response => {
+    const url = new URL(response.url());
+    if (response.request().method() !== 'GET' || url.origin !== fixture.origin || url.pathname.toLowerCase() !== path) return false;
+    const values = (name: string) => [...url.searchParams].flatMap(([key, value]) => key.toLowerCase() === name ? value.split(',') : []);
+    if (!values('parentid').includes(parent) || !values('includeitemtypes').includes('Movie')) return false;
+    const languages = [values('audiolanguages').join(','), values('subtitlelanguages').join(',')];
+    requests.push([path, ...languages]);
+    return languages[0] === audio.join(',') && languages[1] === subtitles.join(',');
+  });
+  const [choices] = await Promise.all([read('/items/filters2'), library.click()]);
+  assert.equal(choices.status(), 200);
+  const facets: { AudioLanguages: { Value: string }[]; SubtitleLanguages: { Value: string }[] } = await choices.json();
+  assert.deepEqual(facets.AudioLanguages.map(row => row.Value), ['und']);
+  assert.deepEqual(facets.SubtitleLanguages.map(row => row.Value).sort(), ['por', 'spa']);
+  const card = page.locator('#moviesPage .card[data-id="' + movie + '"]:visible').first();
+  await card.waitFor();
+  await page.locator('#moviesPage button[title="Filter"]:visible').click();
+  const filters = page.locator('#filter-popover');
+  const select = async (value: string, subtitles: string[]) => {
+    const option = filters.locator('input[type="checkbox"][value="' + value + '"]');
+    const [filtered] = await Promise.all([read('/items', ['und'], subtitles), option.click()]);
+    assert.equal(filtered.status(), 200);
+    const result = await filtered.json();
+    assert.equal(result.TotalRecordCount, 1);
+    assert.deepEqual(result.Items.map((item: { Id: string }) => item.Id), [movie]);
+    await card.waitFor();
+  };
+  await filters.locator('#filtersAudioLanguages-header').click();
+  await select('und', []);
+  await filters.locator('#filtersSubtitleLanguages-header').click();
+  await select('por', ['por']);
+  await select('spa', ['por', 'spa']);
+  await filters.getByRole('button', { name: 'Reset filters', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await filters.waitFor({ state: 'hidden' });
+  await card.waitFor();
+  check({ movie, parent, requests });
+});
+
 test('Jellyfin Web uses a viewer’s saved audio priority and regional Smart subtitle selection on the next device', {
   timeout: 240000,
 }, async t => {

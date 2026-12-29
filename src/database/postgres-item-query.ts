@@ -1205,8 +1205,10 @@ function planItems(database: ItemQueryDatabase, query: PostgresItemQuery, {
   let streamFilterIndex = 0;
   const streamExists = (streamType: number | typeof embyFormatKeys[number], languages?: readonly string[]) => {
     const suffix = streamFilterIndex++;
+    // Filters2 publishes the same value for a literal ISO 639 'und' and
+    // tracks with no language. Keep the literal in the exact-match list.
     const language = languages?.length
-      ? ` AND (stream."Language" = ANY(${bindNativeArray(languages.filter(value => value !== 'und'), 'stream languages')})${languages.includes('und') ? ' OR stream."Language" IS NULL OR stream."Language" = \'\'' : ''})`
+      ? ` AND (stream."Language" = ANY(${bindNativeArray(languages, 'stream languages')})${languages.includes('und') ? ' OR stream."Language" IS NULL OR stream."Language" = \'\'' : ''})`
       : '';
     const directName = `stream_direct_${suffix}`;
     const leavesName = `stream_leaves_${suffix}`;

@@ -130,6 +130,23 @@ test('Items routes filter streams in PostgreSQL without hydrating candidate stre
     await run(`/Users/${userId}/Items?SubtitleLanguages=eng&AudioLanguages=fre`, ['audio', 'plain', 'subtitle']);
     // HasSubtitles is public on both actions, so legacy must retain it while discarding the language.
     await run(`/Users/${userId}/Items?HasSubtitles=true&SubtitleLanguages=fre`, ['subtitle']);
+
+    // The und choice includes the explicit ISO code as well as missing
+    // language metadata. Both kinds can coexist on different streams.
+    for (const [ItemId, Language, StreamType] of [
+      [ids.audio, 'und', 0], [ids.plain, null, 0], [ids.subtitle, '', 0],
+      [ids.audio, 'UND', 2], [ids.plain, 'und', 2],
+    ] as const) {
+      await database.insert('MediaStreamInfos', {
+        ...emptyRow('MediaStreamInfos'), ItemId, StreamIndex: StreamType + 1, StreamType, Language,
+      });
+    }
+    await run('/Items?AudioLanguages=und', ['audio', 'plain', 'subtitle']);
+    await run('/Items?SubtitleLanguages=und', ['plain']);
+    await run('/Items?SubtitleLanguages=UND', ['audio']);
+    await run('/Items?SubtitleLanguages=und,eng&AudioLanguages=und', ['plain', 'subtitle']);
+    await run('/Items?HasSubtitles=true&SubtitleLanguages=und', ['plain']);
+    await run('/Items?HasSubtitles=false&SubtitleLanguages=und', []);
   } finally {
     try {
       if (runtime) await runtime.close();
