@@ -342,7 +342,11 @@ export function remuxPlan<Stream extends PlaybackStream, Source extends RemuxPla
   }
   const inputFormat = video && configuration?.HardwareAccelerationType && configuration.HardwareAccelerationType !== 'none'
     && source.VideoType === 'VideoFile' ? nativeInputFormat(source.Container) : undefined;
+  const adts = options.HlsManifest && container === 'mp4' && !externalAudio && audioOutput?.encoder === 'copy'
+    && audioOutput.codec === 'aac' && (isHlsManifest(source.Container)
+      || source.Container?.split(',').some(name => /^(?:ts|mpegts|aac|adts|m3u8)$/iu.test(name.trim())));
   return { container, ...output, inputVideo: video, inputVideoIndex: videoInputIndex, inputFormat, discInput, videoOutput, audioOutput, externalAudio, burnSubtitle,
+    ...(adts && { convertAdts: true }),
     bitmapIndex, subtitleHardware, subtitleEncoder, externalSubtitle, live, liveHttpHls, analyzeDurationMs: source.AnalyzeDurationMs,
     readAtNativeFramerate: source.ReadAtNativeFramerate, ignoreDts: source.IgnoreDts, ignoreIndex: source.IgnoreIndex,
     genPts: source.GenPtsInput, discardCorrupt: source.DiscardCorruptFrames,
@@ -480,6 +484,9 @@ export function hlsArguments(url: string, plan: HlsPlan, directory: string, star
   } else args.push('-vn');
   if (plan.normalizeAudioTimeline) args.push('-start_at_zero');
   args.push(...audioArguments(plan.audioOutput));
+  // With the HLS muxer, explicitly supply the AAC configuration before
+  // the fragmented MP4 child muxer writes its initialization segment.
+  if (plan.convertAdts) args.push('-bsf:a', 'aac_adtstoasc');
   if (['opus', 'dts', 'truehd'].includes(plan.audioOutput?.codec ?? '') || plan.audioOutput?.codec === 'flac' && !encoderVersionAtLeast(version, 6)) args.push('-strict', '-2');
   args.push('-copyts', '-avoid_negative_ts', 'disabled', '-max_muxing_queue_size', String(maxMuxingQueueSize), '-f', 'hls', '-max_delay', '5000000', '-hls_time', String(plan.segmentLength), '-hls_segment_type', plan.container === 'mp4' ? 'fmp4' : 'mpegts');
   if (plan.container === 'mp4') args.push('-hls_fmp4_init_filename', process.platform === 'win32' ? path.join(directory, `${prefix}-1.mp4`) : `${prefix}-1.mp4`);

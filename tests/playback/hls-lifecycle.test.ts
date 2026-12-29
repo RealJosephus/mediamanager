@@ -22,6 +22,27 @@ import oracle from './fixtures/hls-oracle.json' with { type: 'json' };
 
 async function eventually<Result>(condition: () => Result) { for (let index = 0; index < 300; index++) { if (await condition()) return; await delay(10); } assert.fail('The asynchronous operation did not finish.'); }
 
+test('only copied ADTS audio needs conversion for fragmented MP4 HLS', () => {
+  const command = (container: string, segment = 'mp4', copy = true) => {
+    const live = container === 'hls';
+    const plan = hlsPlan({ ...reference.source, Container: container,
+      ...(live && { Protocol: 'Http', Path: 'https://tuner.example/live.m3u8', LiveStreamId: 'live', IsInfiniteStream: true }) }, {
+      SegmentContainer: segment, AudioCodec: 'aac', AllowAudioStreamCopy: copy, LiveInput: live,
+    });
+    const args = hlsArguments('http://127.0.0.1:1/' + 'a'.repeat(64), plan, tmpdir(), 0, 0n,
+      { threads: 0, version: '8.0', maxMuxingQueueSize: 2048 }, undefined, live ? 'b'.repeat(32) : undefined);
+    assert.equal(args[args.indexOf('-codec:a:0') + 1], copy ? 'copy' : 'aac');
+    return args;
+  };
+  for (const container of ['ts', 'MPEGTS', 'aac', 'hls', 'm3u8']) {
+    const args = command(container);
+    assert.equal(args[args.indexOf('-bsf:a') + 1], 'aac_adtstoasc');
+  }
+  for (const args of [command('mkv'), command('mp4'), command('ts', 'ts'), command('ts', 'mp4', false)]) {
+    assert.ok(!args.includes('aac_adtstoasc'));
+  }
+});
+
 test('native HLS StreamBuilder URLs and per-track copy eligibility', () => {
   for (const entry of reference.profiles) {
     const source = structuredClone(entry.source);

@@ -163,17 +163,17 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
       ...Object.fromEntries(session) });
     const master = await userRequest('/Videos/' + entry.Id + '/master.m3u8?' + query);
     assert.equal(master.status, 200);
-    const firstUri = async (result: Response) => {
+    const firstUri = async (result: Response, isMaster = false) => {
       const text = await result.text();
       assert.equal(result.status, 200);
       assert.match(text, /^#EXTM3U/mu);
-      if (result === master) assert.match(text, /^live\.m3u8\?/mu);
+      if (isMaster) assert.match(text, /^live\.m3u8\?/mu);
       else assert.match(text, /^#EXT-X-PLAYLIST-TYPE:EVENT/mu);
       const uri = text.split(/\r?\n/u).find(line => line && !line.startsWith('#'));
       assert.ok(uri);
       return new URL(uri, result.url);
     };
-    const variant = await firstUri(master);
+    const variant = await firstUri(master, true);
     assert.equal(variant.searchParams.get('MediaSourceId'), live.Id);
     const watching = await userRequest('/Videos/' + entry.Id + '/stream.ts?Static=true&MediaSourceId=' + live.Id);
     assert.equal(watching.status, 200);
@@ -208,6 +208,36 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     for (const codec of ['h264', 'aac']) assert.ok(streams.some((stream: { codec_name: string; nb_read_frames: string }) =>
       stream.codec_name === codec && Number(stream.nb_read_frames) > 0));
     assert.equal((await userRequest('/Videos/ActiveEncodings?' + session, { method: 'DELETE' })).status, 204);
+    assert.equal((await read(timerPath)).Status, 'InProgress');
+    assert.equal(connections, 1);
+
+    phase = 'decode copied AAC and H.264 in fragmented MP4 while the recorder keeps writing';
+    const webSession = new URLSearchParams(session);
+    webSession.set('PlaySessionId', randomUUID().replaceAll('-', ''));
+    const webQuery = new URLSearchParams({ ...Object.fromEntries(query), ...Object.fromEntries(webSession),
+      SegmentContainer: 'mp4', SegmentLength: '3', MinSegments: '1' });
+    const webVariant = await firstUri(await userRequest('/Videos/' + entry.Id + '/master.m3u8?' + webQuery), true);
+    const webResponse = await userRequest(webVariant.href);
+    const manifest = await webResponse.text();
+    assert.equal(webResponse.status, 200, manifest);
+    assert.match(manifest, /^#EXT-X-PLAYLIST-TYPE:EVENT/mu);
+    assert.doesNotMatch(manifest, /#EXT-X-ENDLIST/u);
+    const init = manifest.match(/^#EXT-X-MAP:URI="([^"]+)"/mu)?.[1];
+    const fragment = manifest.split(/\r?\n/u).find(line => line && !line.startsWith('#'));
+    assert.ok(init && fragment);
+    const chunks: Buffer[] = [];
+    for (const part of [init, fragment]) {
+      const current = await userRequest(new URL(part, webVariant).href);
+      assert.equal(current.status, 200);
+      chunks.push(Buffer.from(await current.arrayBuffer()));
+    }
+    const mp4 = path.join(path.dirname(directory), 'recording-segment.mp4');
+    await writeFile(mp4, Buffer.concat(chunks));
+    const decoded = await runMediaTool('ffprobe', ['-v', 'error', '-count_frames',
+      '-show_entries', 'stream=codec_name,nb_read_frames', '-of', 'json', mp4], [], t.signal);
+    for (const codec of ['h264', 'aac']) assert.ok(JSON.parse(decoded.toString('utf8')).streams.some(
+      (row: { codec_name: string; nb_read_frames: string }) => row.codec_name === codec && Number(row.nb_read_frames) > 0), codec);
+    assert.equal((await userRequest('/Videos/ActiveEncodings?' + webSession, { method: 'DELETE' })).status, 204);
     assert.equal((await read(timerPath)).Status, 'InProgress');
     assert.equal(connections, 1);
 
