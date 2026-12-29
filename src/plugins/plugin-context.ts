@@ -24,6 +24,7 @@ export type { PluginSimilarItem, PluginSimilarProvider, PluginSimilarQuery, Plug
   PluginSimilarMovieRanking, PluginSimilarSelection } from './similar-provider.js';
 export type { PluginSearchProvider, PluginSearchQuery, PluginSearchResult } from './search-provider.js';
 export type { PluginRecordingMetadata, PluginRecordingNfo, PluginRecordingNfoProvider } from './recording-nfo.js';
+export type { PluginLocalImageContext, PluginLocalImageEntry, PluginLocalImageProvider, PluginLocalImageSelection } from '../metadata/local-images.js';
 export type { PluginItemResolver, PluginResolvedItem, PluginResolverEntry, PluginResolverSnapshot,
   PluginResolverBatch, PluginResolverContext } from './item-resolver.js';
 export type { PluginAuthenticationProvider, PluginAccountIdentity, PluginPasswordResetAction, PluginPasswordResetProvider } from './account-provider.js';

@@ -31,6 +31,7 @@ import { PluginPageRegistry } from './configuration-pages.js';
 import { hostedSimilarProvider } from './similar-provider.js';
 import { hostedSearchProvider, type HostedSearchProvider } from './search-provider.js';
 import { hostedRecordingNfoProvider, type HostedRecordingNfoProvider } from './recording-nfo.js';
+import { hostedLocalImageProvider, type HostedLocalImageProvider } from '../metadata/local-images.js';
 import { hostedItemResolver, type HostedItemResolver } from './item-resolver.js';
 import { hostedAuthenticationProvider, hostedPasswordResetProvider,
   type HostedAuthenticationProvider, type HostedPasswordResetProvider } from './account-provider.js';
@@ -66,7 +67,7 @@ type PluginExtensionKind = keyof PluginExtensionMap;
 type LiveSharing = NonNullable<OwnedLiveTvStream['sharing']>;
 const kinds: ReadonlySet<unknown> = new Set(Object.keys({
   authentication: true, passwordReset: true, recordingNfo: true, itemResolver: true, playbackObserver: true,
-  libraryObserver: true,
+  libraryObserver: true, localImage: true,
   metadata: true, similar: true, search: true, intro: true, mediaSegment: true, storage: true, task: true, route: true,
   configurationPage: true, context: true, tuner: true, listings: true, channel: true, lyric: true, subtitle: true,
 } satisfies Record<PluginExtensionKind, true>));
@@ -688,6 +689,7 @@ type PluginExtensions = Record<'similar', PluginFields> & {
   passwordReset: HostedPasswordResetProvider;
   search: HostedSearchProvider;
   recordingNfo: HostedRecordingNfoProvider;
+  localImage: HostedLocalImageProvider;
   itemResolver: HostedItemResolver;
   playbackObserver: HostedPlaybackObserver;
   libraryObserver: HostedLibraryObserver;
@@ -1112,6 +1114,8 @@ export class PluginHost {
           : kind==='passwordReset' ? hostedPasswordResetProvider(id,value,scope.admission.isAdmitted,
             (method,args)=>scope.call(value,method,args,accountSignals,false))
           : kind==='recordingNfo' ? hostedRecordingNfoProvider(value, scope.controller.signal, scope.admission.isAdmitted,
+            operation => scope.track(operation))
+          : kind==='localImage' ? hostedLocalImageProvider(value, scope.controller.signal, scope.admission.isAdmitted,
             operation => scope.track(operation))
           : kind==='itemResolver' ? hostedItemResolver(id, value, scope.controller.signal, scope.admission.isAdmitted,
             operation => scope.track(operation))

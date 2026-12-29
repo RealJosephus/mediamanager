@@ -148,6 +148,24 @@ return source.extract({ kind: 'video', ordinal: video.ordinal, offset: 100000000
 
 The returned image contains `bytes` and `mimeType`. An aborted open signal also revokes subsequent extractions from that source. Disabling or replacing the plugin revokes all its frame handles and waits for pending operations to release their inputs.
 
+## Local image discovery
+
+Register a `localImage` provider to recognize artwork alongside media or in the server's metadata directory. Discovery runs during local image validation, including refreshes of locked items. Providers run in ascending integer `priority` order, with a default of zero. Equal priorities preserve registration order. The server validates existing artwork and merges the discoveries in that order.
+
+```ts
+await context.register('localImage', {
+  priority: -1,
+  async discover(view) {
+    if (view.item.Type !== 'Movie' || !view.item.SupportsLocalMetadata) return [];
+    const files = await view.list('media');
+    const file = files.find(entry => entry.kind === 'file' && entry.name === view.item.stem + '.cover.jpg');
+    return file ? [{ file, type: 'Primary' }] : [];
+  },
+});
+```
+
+`view.list` accepts `media` for the containing media folder, `parent` for the file's parent, `series` for the parent series or `internal` for this item's internal metadata folder. It returns frozen directory and image entries in enumeration order. Pass an observed directory entry to list its immediate children. Return the original file objects with native image types such as `Primary`, `Thumb` or `Backdrop`. Copies, paths, directory selections and entries from prior calls are rejected. The server owns storage paths and retains file metadata for the merge. The signal and listing capability expire when discovery returns, the refresh is cancelled or the plugin is retired. See the [local image provider](../../plugins/local-images/index.ts) for season, episode, album and movie conventions.
+
 ## Domain capabilities
 
 The host provides mapped file operations through `fileSystem` and separate access to metadata and source media through `metadataFiles`. A resolved identity is an access path. Storage adapters, mount registries and service shutdown belong to the host.

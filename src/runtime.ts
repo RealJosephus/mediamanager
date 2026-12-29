@@ -673,7 +673,7 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
         return metadata.refresh(reference, options);
       }, logger, now: metadataNow });
     const refresh = new MetadataRefreshHost({ registry, loadContext, store, linkedChildren, vfs, logger, userData, probe, externalData, trickplay: trickplay || undefined,
-      images: metadataImages, updates: metadataUpdates, seriesLifecycle, now: metadataNow });
+      images: metadataImages, localImages: () => plugins.entries('localImage'), updates: metadataUpdates, seriesLifecycle, now: metadataNow });
     playback.metadata = refresh;
     cancelMetadata = () => refresh.cancel();
     rollback.push(async () => { await bookArchives.close(); await refresh.close(); });

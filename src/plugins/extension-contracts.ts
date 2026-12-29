@@ -14,6 +14,7 @@ import type { PluginConfigurationPage } from './plugin-context.js';
 import type { PluginSimilarItem, PluginSimilarProvider } from './similar-provider.js';
 import type { PluginSearchProvider } from './search-provider.js';
 import type { PluginRecordingNfoProvider } from './recording-nfo.js';
+import type { PluginLocalImageProvider } from '../metadata/local-images.js';
 import type { PluginItemResolver } from './item-resolver.js';
 import type { PluginPlaybackObserver } from './playback-observer.js';
 import type { PluginLibraryObserver } from './library-observer.js';
@@ -85,6 +86,7 @@ export interface PluginExtensionMap {
   search: PluginSearchProvider;
   metadata: MetadataExtension;
   recordingNfo: PluginRecordingNfoProvider;
+  localImage: PluginLocalImageProvider;
   itemResolver: PluginItemResolver;
   playbackObserver: PluginPlaybackObserver;
   libraryObserver: PluginLibraryObserver;

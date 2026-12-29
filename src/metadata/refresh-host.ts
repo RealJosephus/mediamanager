@@ -7,7 +7,7 @@ import { MetadataUpdateHost } from './update-host.js';
 import { isValidProviderId, trySetProviderId } from './provider-ids.js';
 import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
 import { MetadataImages } from './images.js';
-import { scanLocalImages } from './local-images.js';
+import { scanLocalImages, type HostedLocalImageProvider } from './local-images.js';
 import { ExternalDataManager } from '../library/external-data.js';
 import { createPresentationUniqueKey } from '../library/presentation-key.js';
 import { beforeSaveTvMetadata } from './tv-before-save.js';
@@ -162,6 +162,7 @@ interface MetadataRefreshHostOptions<Loader extends MetadataRefreshLoader = Meta
   vfs?: VirtualFileSystem;
   userData?: object;
   images?: MetadataImages;
+  localImages?: () => readonly HostedLocalImageProvider[];
   probe?: RefreshProbe;
   updates?: MetadataUpdateHost;
   externalData?: ExternalDataManager;
@@ -307,6 +308,7 @@ export class MetadataRefreshHost<Loader extends MetadataRefreshLoader = Metadata
   declare readonly vfs: MetadataRefreshHostOptions['vfs'];
   declare readonly userData: MetadataRefreshHostOptions['userData'];
   declare readonly images: MetadataImages;
+  declare readonly localImages: () => readonly HostedLocalImageProvider[];
   declare readonly probe: MetadataRefreshHostOptions['probe'];
   declare readonly updates: MetadataUpdateHost;
   declare readonly externalData: ExternalDataManager;
@@ -319,11 +321,11 @@ export class MetadataRefreshHost<Loader extends MetadataRefreshLoader = Metadata
   declare queuedRefresh?: (reference: RefreshReference, options: MetadataRefreshOptions) => unknown;
   declare runQueuedBatch?: (operation: () => Promise<void>, options: { signal: AbortSignal }) => unknown;
 
-  constructor({ registry, loadContext, linkedChildren, store, vfs, userData, images, probe, updates, externalData, seriesLifecycle, trickplay,
+  constructor({ registry, loadContext, linkedChildren, store, vfs, userData, images, localImages = () => [], probe, updates, externalData, seriesLifecycle, trickplay,
     supportedItemTypes = supported, logger = { error() {} }, now = () => new Date().toISOString() }: MetadataRefreshHostOptions<Loader, Registry>) {
     if (!registry || !loadContext || !store) throw new TypeError('Metadata refresh requires registry, authoritative context and persistence.');
     this.linkedChildren = linkedChildren;
-    Object.assign(this, { registry, loadContext, store, vfs, userData, probe, trickplay, logger, now, supportedItemTypes,
+    Object.assign(this, { registry, loadContext, store, vfs, userData, probe, trickplay, logger, now, supportedItemTypes, localImages,
       images: images ?? new MetadataImages({ logger }) });
     this.updates = updates ?? new MetadataUpdateHost({ registry, store, library: loadContext.library, images: this.images, logger, now });
     this.externalData = externalData ?? probe?.externalData ?? new ExternalDataManager({ store, vfs, logger });
@@ -728,7 +730,7 @@ export class MetadataRefreshHost<Loader extends MetadataRefreshLoader = Metadata
     try {
       if (options.RemoveOldMetadata && options.ReplaceAllImages) imageChanged = await this.images.removeForRefresh(loaded, metadata.Images, signal);
       if (loaded.saveLocalMetadataEnabled && options.ReplaceAllImages) imageChanged = await this.images.validate(metadata.Images, loaded.imageAssets, signal) || imageChanged;
-      else imageChanged = await this.images.merge(metadata.Images, await scanLocalImages(loaded, { signal }), loaded, signal, options) || imageChanged;
+      else imageChanged = await this.images.merge(metadata.Images, await scanLocalImages(loaded, this.localImages(), signal), loaded, signal, options) || imageChanged;
     }
     catch (error) { if (signal?.aborted) throw error; imagesFailed = true; this.logger.error(error, 'Error validating images'); }
     let beforeSaveUpdate = collectionFolderRefresh.updateType;

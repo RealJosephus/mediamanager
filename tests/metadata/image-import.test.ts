@@ -11,7 +11,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { imageSavePaths } from '../../src/metadata/image-paths.js';
 import { MetadataImages } from '../../src/metadata/images.js';
 import { MetadataImageAssets } from '../../src/metadata/image-assets.js';
-import { scanLocalImages } from '../../src/metadata/local-images.js';
+import { hostedLocalImageProvider, scanLocalImages } from '../../src/metadata/local-images.js';
+import { localImageProvider } from '../../plugins/local-images/index.js';
 import { parseNfo } from '../../plugins/nfo/parser.js';
 import { StorageRegistry, VirtualFileSystem, IdentityAccessMap } from '../../src/storage/index.js';
 import { MemoryStorageAdapter } from '../../src/storage/testing/memory-adapter.js';
@@ -60,7 +61,8 @@ test('native image merge drops missing assets, resets changed dimensions and pre
 test('local validation discovers media images and keeps native primary precedence and backdrop gap limit', async t => {
   const { adapter, assets } = await fixture(t);
   for (const name of ['movie-poster.jpg', 'movie-poster.png', 'movie-fanart.jpg', 'movie-fanart-1.jpg', 'movie-fanart-5.jpg', 'poster.jpg']) await adapter.write!('/' + name, Buffer.from(name));
-  const images = await scanLocalImages({ item: { Id: id, Type: 'Movie', Path: path.win32.join(root, 'movie.mkv'), IsFileProtocol: true, SupportsLocalMetadata: true, IsInMixedFolder: true }, imageAssets: assets, saveLocalMetadataEnabled: true });
+  const provider = hostedLocalImageProvider(localImageProvider, new AbortController().signal, () => true, work => work);
+  const images = await scanLocalImages({ item: { Id: id, Type: 'Movie', Path: path.win32.join(root, 'movie.mkv'), IsFileProtocol: true, SupportsLocalMetadata: true, IsInMixedFolder: true }, imageAssets: assets, saveLocalMetadataEnabled: true }, [provider]);
   assert.deepEqual(images.map(image => path.win32.basename(image.Path)), ['movie-poster.png', 'movie-fanart.jpg', 'movie-fanart-1.jpg']);
 });
 

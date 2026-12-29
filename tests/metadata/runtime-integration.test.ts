@@ -1,5 +1,7 @@
 import { requireFixture, requireProgramDataPath } from '../helpers/required-fixture.ts';
 import type { RefreshProvider } from '../../src/metadata/refresh-host.js';
+import { hostedLocalImageProvider } from '../../src/metadata/local-images.js';
+import { localImageProvider } from '../../plugins/local-images/index.js';
 import { fixtureValue } from '../helpers/required-fixture.ts';
 import type { MetadataItemEvent } from '../../src/metadata/update-host.js';
 
@@ -114,7 +116,8 @@ async function setup<Value extends object = {}>(t: import('node:test').TestConte
   }
   const errors: unknown[] = []; const logger = { error: (error: { message: unknown }) => errors.push(error.message) };
   const saver = new MetadataSaveHost({ registry, loadContext, logger });
-  const refresh = new MetadataRefreshHost({ registry, loadContext, store, linkedChildren, vfs, userData, logger, now: () => '2026-09-26T12:00:00Z' });
+  const local = hostedLocalImageProvider(localImageProvider, new AbortController().signal, () => true, work => work);
+  const refresh = new MetadataRefreshHost({ registry, loadContext, store, linkedChildren, vfs, userData, logger, localImages: () => [local], now: () => '2026-09-26T12:00:00Z' });
   saver.start(userData);
   t.after(() => closeMetadataFixture({ library, itemCreation, linkedChildren, contexts: contextLoaders,
     before: [() => refresh.close(), () => saver.dispose()], after: [() => storage.close(),
