@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { channelMediaSourceCachePath } from '../../src/library/channel-static-media-sources.js';
 import { validationExecutable } from '../../tools/validation/paths.ts';
 import { postgresTestRow } from '../database/postgres-fixture.ts';
@@ -98,10 +98,14 @@ test('Emby channel playback keeps opaque version IDs and signed upstream ranges 
   assert.equal(upstream.events.length, reads);
 });
 
-test('a signed-in listener can use forced remote transcoding through PlaybackInfo, Universal Audio and HLS', { timeout: 120000 }, async t => {
+async function remoteAudio(t: TestContext, codec: 'flac' | 'mp3') {
   const { runtime, database, request, reader } = await createMetadataHttpFixture(t);
+  const duration = codec === 'flac' ? 8 : 2;
+  const sampleRate = codec === 'flac' ? 48000 : 44100;
   const bytes = execFileSync(validationExecutable('ffmpeg'), ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i',
-    'sine=frequency=440:duration=2', '-c:a', 'libmp3lame', '-f', 'mp3', 'pipe:1'], { windowsHide: true });
+    `sine=frequency=440:sample_rate=${sampleRate}:duration=${duration}`, '-c:a', codec === 'mp3' ? 'libmp3lame' : codec,
+    '-f', codec, 'pipe:1'], { windowsHide: true });
+  const bitrate = Math.round(bytes.length * 8 / duration);
   const upstream = await startHttpSource({ bytes });
   t.after(() => upstream.close());
   const id = 'cb100000-0000-0000-0000-000000000001', channel = 'cb100000-0000-0000-0000-000000000002';
@@ -113,16 +117,57 @@ test('a signed-in listener can use forced remote transcoding through PlaybackInf
   }
   const cache = channelMediaSourceCachePath({ Id: id, ChannelId: channel, SourceType: 'Channel', Type: 'Audio' }, runtime.applicationPaths.metadataPath);
   await mkdir(path.dirname(cache), { recursive: true });
-  await writeFile(cache, JSON.stringify([{ Id: id.replaceAll('-', ''), Protocol: 'Http', Path: upstream.origin + '/tone.mp3',
-    Type: 'Default', Container: 'mp3', IsRemote: true, SupportsTranscoding: true, SupportsDirectPlay: true, SupportsDirectStream: true,
-    Bitrate: 96000, RunTimeTicks: 20000000, MediaStreams: [{ Type: 'Audio', Index: 0, Channels: 1, SampleRate: 44100, Codec: 'mp3', BitRate: 96000 }] }]));
+  await writeFile(cache, JSON.stringify([{ Id: id.replaceAll('-', ''), Protocol: 'Http', Path: upstream.origin + '/tone.' + codec,
+    Type: 'Default', Container: codec, IsRemote: true, SupportsTranscoding: true, SupportsDirectPlay: true, SupportsDirectStream: true,
+    Bitrate: bitrate, RunTimeTicks: duration * 10000000,
+    MediaStreams: [{ Type: 'Audio', Index: 0, Channels: 1, SampleRate: sampleRate, Codec: codec, BitRate: bitrate }] }]));
+  return { runtime, request, reader, id, upstream };
+}
+
+function assertAudioCodec(bytes: Buffer, codec: string) {
+  const info = JSON.parse(execFileSync(validationExecutable('ffprobe'), ['-v', 'error', '-show_streams', '-of', 'json', 'pipe:0'],
+    { input: bytes, encoding: 'utf8', windowsHide: true }));
+  assert.deepEqual(info.streams.map((stream: { codec_name: string }) => stream.codec_name), [codec]);
+}
+
+test('Universal Audio falls back to AAC when the first FLAC remux profile requires MPEG-TS', { timeout: 120000 }, async t => {
+  const { runtime, request, reader, id, upstream } = await remoteAudio(t, 'flac');
+  await runtime.storage.bindPath({ identityRoot: upstream.origin, instanceId: 'http:http', style: 'uri',
+    capabilities: {}, returnAccess: 'Controlled lossless audio.' });
+  const master = new URL('/Audio/' + id + '/universal', 'http://fixture.invalid');
+  master.search = new URLSearchParams({ Container: 'ts|flac,mp4|flac', TranscodingContainer: 'ts',
+    TranscodingProtocol: 'hls', AudioCodec: 'aac', DeviceId: 'lossless', PlaySessionId: 'retry' }).toString();
+  const read = (url: URL) => request(url.pathname + url.search, { token: reader, accept: '*/*' });
+  const next = async (url: URL) => {
+    const response = await read(url);
+    assert.equal(response.status, 200);
+    const uri = response.bytes.toString().split(/\r?\n/u).find(line => line && !line.startsWith('#'));
+    assert.ok(uri);
+    return new URL(uri, url);
+  };
+  const variant = await next(master);
+  assert.equal(variant.searchParams.get('AudioCodec'), 'aac');
+  assert.equal(variant.searchParams.get('SegmentContainer'), 'ts');
+  assert.equal(variant.searchParams.get('TranscodeReasons'), 'ContainerNotSupported, AudioCodecNotSupported');
+  const segment = await read(await next(variant));
+  assert.equal(segment.status, 200);
+  assertAudioCodec(segment.bytes, 'aac');
+  assert.deepEqual(runtime.hls!.getTranscodingInfo('lossless')?.TranscodeReasons, ['ContainerNotSupported', 'AudioCodecNotSupported']);
+  assert.equal((await request('/Videos/ActiveEncodings?deviceId=lossless&playSessionId=retry', { token: reader, method: 'DELETE' })).status, 204);
+  master.searchParams.set('Container', 'mp4|flac,ts|flac');
+  const copy = await next(master);
+  assert.equal(copy.searchParams.get('AudioCodec'), 'copy');
+  assert.equal(copy.searchParams.get('SegmentContainer'), 'mp4');
+  assert.equal(copy.searchParams.get('TranscodeReasons'), 'ContainerNotSupported');
+});
+
+test('a signed-in listener can use forced remote transcoding through PlaybackInfo, Universal Audio and HLS', { timeout: 120000 }, async t => {
+  const { runtime, request, reader, id, upstream } = await remoteAudio(t, 'mp3');
   const read = (route: string) => request(route, { token: reader, accept: '*/*' });
   const probe = async (route: string, codec: string) => {
     const response = await read(route);
     assert.equal(response.status, 200, response.status === 200 ? undefined : response.bytes.toString());
-    const info = JSON.parse(execFileSync(validationExecutable('ffprobe'), ['-v', 'error', '-show_streams', '-of', 'json', 'pipe:0'],
-      { input: response.bytes, encoding: 'utf8', windowsHide: true }));
-    assert.deepEqual(info.streams.map((stream: { codec_name: string }) => stream.codec_name), [codec]);
+    assertAudioCodec(response.bytes, codec);
   };
   const account = (await request('/Users/Me', { token: reader })).body;
   const update = async (allow: boolean) => {

@@ -2,7 +2,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { EOL } from 'node:os';
 import { mediaTokenParameter } from '../core/authorization.js';
-import { negotiateSource, originalContainers, universalAudioHlsCopyContainer } from './profile.js';
+import { negotiateSource, originalContainers, universalAudioHlsRemux } from './profile.js';
 import { decodeSubtitle, convertSubtitle } from './subtitles.js';
 import { embyLyricEvents } from '../lyrics/emby-events.js';
 import type { ParsedLyrics } from '../lyrics/parser.js';
@@ -382,11 +382,11 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const hls = options.TranscodingProtocol === 'hls';
     const requestedContainer = options.TranscodingContainer?.toLowerCase();
     const requestedSegmentContainer = requestedContainer === 'mp4' ? 'mp4' : 'ts';
-    const hlsCopyContainers = new Map<PlaybackSourcePayload, string | null | undefined>();
+    const hlsRemuxes = new Map<PlaybackSourcePayload, ReturnType<typeof universalAudioHlsRemux>>();
     for (const source of sources) {
       const forced = remoteTranscodingOptions(source, user.Policy);
       if (!forced && hls && item.MediaType === 'Audio') {
-        hlsCopyContainers.set(source, universalAudioHlsCopyContainer(source, profile, maxBitrate ?? 8000000, requestedSegmentContainer));
+        hlsRemuxes.set(source, universalAudioHlsRemux(source, profile, maxBitrate ?? 8000000, requestedSegmentContainer));
       }
       negotiateSource(source, item, profile, { MaxStreamingBitrate: maxBitrate, MaxAudioChannels: options.MaxAudioChannels,
         EnableTranscoding: false, ...forced });
@@ -407,20 +407,23 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     }
 
     const forced = remoteTranscodingOptions(source, user.Policy);
-    const audioCodec = forced && options.AudioCodec ? audioCodecList(options.AudioCodec).filter(codec => codec !== 'copy').join(',') : options.AudioCodec;
-    if (!user.Policy.EnableAudioPlaybackTranscoding || forced && audioCodec === '') {
+    const remux = hlsRemuxes.get(source);
+    const rejectedCopy = remux?.copy === false;
+    const audioCodec = (forced || rejectedCopy) && options.AudioCodec
+      ? audioCodecList(options.AudioCodec).filter(codec => codec !== 'copy').join(',') : options.AudioCodec;
+    if (!user.Policy.EnableAudioPlaybackTranscoding || forced && audioCodec === '' || rejectedCopy && !audioCodec) {
       throw httpError(400, 'No compatible audio stream is available.');
     }
-    const copyContainer = hlsCopyContainers.get(source);
-    const container = hls ? copyContainer ?? requestedSegmentContainer : requestedContainer ?? 'mp3';
+    const container = hls ? remux?.copy ? remux.container : requestedSegmentContainer : requestedContainer ?? 'mp3';
     const stream: PlaybackStreamingOptions = {
       ...forced, MediaType: 'Audio', MediaSourceId: source.Id, Container: container, SegmentContainer: hls ? container : undefined,
-      AudioCodec: copyContainer ? 'copy' : audioCodec ?? 'mp3', AudioSampleRate: options.MaxAudioSampleRate,
+      AudioCodec: remux?.copy ? 'copy' : audioCodec ?? 'mp3', AudioSampleRate: options.MaxAudioSampleRate,
       AudioBitRate: options.AudioBitRate ?? maxBitrate, MaxAudioChannels: options.MaxAudioChannels,
       AudioChannels: hls ? undefined : options.MaxAudioChannels,
       TranscodingMaxAudioChannels: options.TranscodingAudioChannels, MaxAudioBitDepth: options.MaxAudioBitDepth,
       StartTimeTicks: options.StartTimeTicks, CopyTimestamps: !hls, EnableAudioVbrEncoding: options.EnableAudioVbrEncoding,
-      TranscodeReasons: copyContainer ? 'ContainerNotSupported' : source.TranscodeReasons?.join(', '),
+      TranscodeReasons: rejectedCopy ? 'ContainerNotSupported, AudioCodecNotSupported'
+        : remux?.copy ? 'ContainerNotSupported' : source.TranscodeReasons?.join(', '),
       // Web reports the playback identifier from the universal URL. Preserve
       // it across HEAD, GET, variant selection and the encoder lifecycle.
       DeviceId: options.DeviceId ?? auth.DeviceId,

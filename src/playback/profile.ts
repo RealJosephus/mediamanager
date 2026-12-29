@@ -227,8 +227,12 @@ function videoTargetAudioBitrate(audio: NegotiationStream | undefined, codecs: r
   return estimate;
 }
 
-export function universalAudioHlsCopyContainer(source: NegotiationSource, profile: DeviceProfile & { DirectPlayProfiles: readonly DirectPlayProfile[] },
-  maxBitrate: number, requestedContainer?: string | null) {
+const hlsTsAudio = new Set(['aac', 'ac3', 'eac3', 'mp3']);
+const hlsMp4Audio = new Set([...hlsTsAudio, 'alac', 'flac', 'opus', 'dts', 'truehd']);
+const hlsAudioCodecs = (container?: string | null) => equal(container, 'mp4') ? hlsMp4Audio : hlsTsAudio;
+
+export function universalAudioHlsRemux(source: NegotiationSource, profile: DeviceProfile & { DirectPlayProfiles: readonly DirectPlayProfile[] },
+  maxBitrate: number, requestedContainer: string) {
   if (!source.SupportsDirectStream || !source.IsRemote && (source.Bitrate ?? 40000000) > (maxBitrate > 0 ? maxBitrate : 2147483647)) return;
   const streams = mediaStreams(source, 'filter').filter(stream => hasStreamType(stream, 'Audio'));
   const audio = streams.find(stream => stream.IsDefault) ?? streams[0];
@@ -239,7 +243,10 @@ export function universalAudioHlsCopyContainer(source: NegotiationSource, profil
   if (!remux) return;
   const container = remux.Container?.toLowerCase();
   if (container === undefined) throw new TypeError('An audio remux profile requires a container.');
-  return ['ts', 'mp4'].includes(container) ? container : requestedContainer;
+  const segmentContainer = ['ts', 'mp4'].includes(container) ? container : requestedContainer;
+  // The first remux profile wins. If that container cannot carry the codec
+  // StreamBuilder falls through to the requested transcoding profile.
+  return { container: segmentContainer, copy: hlsAudioCodecs(segmentContainer).has(remux.AudioCodec ?? remux.Container ?? '') };
 }
 
 export function conditionSatisfied(condition: ProfileCondition, value: unknown) {
@@ -612,9 +619,8 @@ function selectTranscode<Source extends NegotiationSource>(source: Source, item:
     if (isVideo && protocol === 'hls') {
       // The designated StreamBuilder uses case-sensitive HLS codec allowlists.
       videoCodecs = videoCodecs.filter(codec => ['h264', 'hevc', 'vp9', 'av1'].includes(codec));
-      const allowedAudio = ['aac', 'ac3', 'eac3', 'mp3'];
-      if (equal(container, 'mp4')) allowedAudio.push('alac', 'flac', 'opus', 'dts', 'truehd');
-      audioCodecs = audioCodecs.filter(codec => allowedAudio.includes(codec));
+      const allowedAudio = hlsAudioCodecs(container);
+      audioCodecs = audioCodecs.filter(codec => allowedAudio.has(codec));
     }
     if (isVideo && video && !videoCodecs.some(codec => equal(codec, video.Codec))) mask |= reasons.VideoCodecNotSupported;
     if (!isVideo && !audioDirect && options.CanEncodeAudio && !options.CanEncodeAudio(get(entry, 'AudioCodec', container))) continue;

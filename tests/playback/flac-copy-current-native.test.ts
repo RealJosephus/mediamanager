@@ -239,6 +239,22 @@ test('existing mono FLAC copies through current Native audio admission and forma
       assert.equal(fixtureValue(response, "status"), 400, container);
       assert.equal(report.readers.length, before);
     }
+    for (const sample of profile.cases.filter(entry => ['hls-ts', 'first-profile-keeps-ts'].includes(entry.name))) {
+      const before = report.readers.length;
+      const native = captured.native.cases.find((entry: { name: string }) => entry.name === sample.name);
+      assert.equal(native.accepted, false);
+      const query = new URLSearchParams({ UserId: userId, TranscodingProtocol: 'hls', TranscodingContainer: sample.container,
+        AudioCodec: 'aac', Container: (sample.directPlayContainers ?? [sample.container]).map(value => value + '|' + sample.codec).join(',') });
+      const response = await request(`/Audio/${id}/universal?${query}`);
+      assert.equal(response.status, 200);
+      const variant = response.raw.toString().split(/\r?\n/u).find(line => line && !line.startsWith('#'));
+      assert.ok(variant);
+      const parameters = new URL(variant, 'http://fixture.invalid').searchParams;
+      assert.equal(parameters.get('AudioCodec'), 'aac');
+      assert.equal(parameters.get('SegmentContainer'), sample.container);
+      assert.equal(parameters.get('TranscodeReasons'), 'ContainerNotSupported, AudioCodecNotSupported');
+      assert.equal(report.readers.length, before, 'Negotiating fallback must not start a media read.');
+    }
     const orderedProfile = await request(`/Items/${id}/PlaybackInfo`, { method: 'POST', body: { UserId: userId, DeviceProfile: {
       MaxStreamingBitrate: 1000000000, DirectPlayProfiles: [{ Type: 'Audio', Container: 'ts', AudioCodec: 'flac' }, { Type: 'Audio', Container: 'mp4', AudioCodec: 'flac' }], TranscodingProfiles: [] } } });
     assert.equal(fixtureField(orderedProfile, "status"), 200); assert.equal(JSON.parse(orderedProfile.raw.toString('utf8')).MediaSources[0].SupportsTranscoding, false);
