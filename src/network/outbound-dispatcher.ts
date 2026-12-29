@@ -210,6 +210,7 @@ export class OutboundRouting {
   async close() {
     if (this.#lifetime.signal.aborted) return;
     this.#lifetime.abort();
+    this.#request.disable();
     if (--this.#owner.owners === 0) {
       if (getGlobalDispatcher() === this.#owner) setGlobalDispatcher(this.#owner.previous);
       installed = undefined;
