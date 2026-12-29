@@ -421,6 +421,15 @@ export function createWebSocketServer(options: WebSocketOptions) {
   watch.unref();
 
   const isOpen = (socket: WebSocket): boolean => socket.readyState === WebSocket.OPEN;
+  const receiverFor = (controller: SocketController, embyOnly = false) => [...controller.connections]
+    .filter(connection => isOpen(connection.socket) && (!embyOnly || connection.embyClient))
+    .sort((a, b) => b.lastActivity - a.lastActivity)[0];
+  const writeToPlayer = async (target: SocketConnection, ...args: Parameters<SessionController['sendMessage']>) => {
+    const [type, id, data, { embyMessage, signal } = {}] = args;
+    const message = target.embyClient && embyMessage ? embyMessage : { type, data };
+    const payload = message.type === 'GeneralCommand' ? playerCommand(message.data, !!target.embyClient) : message.data;
+    await localization.run(target.locale, () => send(target, message.type, payload, id, { signal }));
+  };
   async function connected(connection: SocketConnection, request: IncomingMessage, authenticatedRevision: number, authenticatedUserRevision: number) {
     const { socket, auth, locale, remoteEndPoint } = connection;
     if (!isOpen(socket)) return;
@@ -479,13 +488,17 @@ export function createWebSocketServer(options: WebSocketOptions) {
           hasConnections() { return this.connections.size > 0; },
           isActive() { return [...this.connections].some(value => value.socket.readyState === WebSocket.OPEN); },
           get supportsMediaControl() { return this.isActive(); },
-          async sendMessage(type, id, data, { embyMessage, embyOnly, signal } = {}) {
-            const target = [...this.connections].filter(value => value.socket.readyState === WebSocket.OPEN && (!embyOnly || value.embyClient))
-              .sort((a, b) => b.lastActivity - a.lastActivity)[0];
-            if (!target) return;
-            const message = target.embyClient && embyMessage ? embyMessage : { type, data };
-            const payload = message.type === 'GeneralCommand' ? playerCommand(message.data, !!target.embyClient) : message.data;
-            await localization.run(target.locale, () => send(target, message.type, payload, id, { signal }));
+          captureCommandReceiver() {
+            const target = receiverFor(this);
+            if (!target) return null;
+            return {
+              isActive: () => this.connections.has(target) && isOpen(target.socket),
+              sendMessage: (...args) => writeToPlayer(target, ...args),
+            };
+          },
+          async sendMessage(...args) {
+            const target = receiverFor(this, args[3]?.embyOnly);
+            if (target) await writeToPlayer(target, ...args);
           }
         };
         controller.detach = sessions.attachController(session.Id, controller);

@@ -348,6 +348,135 @@ test('a remote viewer can review, join and leave only their own membership on an
   assert.equal((await request('GET')).status, 403);
 });
 
+test('private general commands follow the original player connection and the current device and account grants', {
+  timeout: 90000,
+}, async t => {
+  const { runtime, origin, user } = await setup();
+  const sockets: WebSocket[] = [];
+  t.after(async () => { for (const socket of sockets) socket.terminate(); await runtime.close(); });
+  type CommandFrame = { MessageType: string; MessageId: string; Data: { Name: string; ControllingUserId: string; Arguments: Record<string, string> } };
+  const listen = async (token: string) => {
+    const socket = new WebSocket(origin.replace('http', 'ws') + '/socket?ApiKey=' + token);
+    sockets.push(socket);
+    const messages: CommandFrame[] = [];
+    const observed = new Map<string, number>();
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      observed.set(frame.MessageType, (observed.get(frame.MessageType) ?? 0) + 1);
+      if (frame.MessageType === 'GeneralCommand') messages.push(frame);
+    });
+    const next = async (type: string) => {
+      const signal = AbortSignal.timeout(10000);
+      const previous = observed.get(type);
+      while (previous === observed.get(type)) await once(socket, 'message', { signal });
+    };
+    await next('ForceKeepAlive');
+    const barrier = async () => {
+      const acknowledged = next('KeepAlive');
+      socket.send('{"MessageType":"KeepAlive"}');
+      await acknowledged;
+    };
+    return { socket, messages, barrier };
+  };
+  const commands = ['MoveUp', 'Select', 'ToggleFullscreen', 'SendString'];
+  const loginScreen = async () => {
+    const login = await runtime.authentication.login({ Username: user.Name, Pw: 'isolated-core-flow-password' },
+      { Client: 'Screen', Device: 'Receiver', DeviceId: 'player', Version: '1' }, { remoteEndPoint: '127.0.0.1' });
+    const connection = await listen(login.AccessToken);
+    const reply = await fetch(origin + '/Sessions/Capabilities/Full', {
+      method: 'POST', headers: { 'X-Emby-Token': login.AccessToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ SupportsMediaControl: true, SupportsPersistentIdentifier: true,
+        SupportedCommands: commands, PlayableMediaTypes: ['Video'] }),
+    });
+    assert.equal(reply.status, 204);
+    return { ...connection, login };
+  };
+  const screen = await loginScreen();
+  const id = screen.login.SessionInfo.Id;
+  const actor = await runtime.users.createUser({ Name: 'Handset', Password: 'personal-device' });
+  const grant = { ...actor.Policy, IsAdministrator: false, EnableRemoteControlOfOtherUsers: true, EnableAllDevices: true };
+  const denied = { ...grant, EnableRemoteControlOfOtherUsers: false };
+  await runtime.users.updatePolicy(actor.Id, denied);
+  const loginRemote = () => runtime.authentication.login({ Username: actor.Name, Pw: 'personal-device' },
+    { Client: 'Jellyfin Web', Device: 'Handset', DeviceId: 'controller', Version: '1' }, { remoteEndPoint: '127.0.0.1' });
+  const remote = await loginRemote();
+  const sender = await listen(remote.AccessToken);
+  const text = '  汉字 e\u0301 🛜 "hello" & ? +\t\r\n  ';
+  const send = async (Name: string, token = remote.AccessToken) => {
+    const reply = await fetch(origin + '/Sessions/' + id + '/Command', {
+      method: 'POST', signal: t.signal, headers: { 'X-Emby-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ Name, ControllingUserId: user.Id, ...(Name === 'SendString' && { Arguments: { String: text } }) }),
+    });
+    const response = await reply.text();
+    assert.ok(!response.includes('hello'));
+    return reply.status;
+  };
+  assert.equal(await send('SendString'), 403);
+  await runtime.users.updatePolicy(actor.Id, grant);
+  for (const name of commands) assert.equal(await send(name), 204);
+  await Promise.all([screen.barrier(), sender.barrier()]);
+  assert.deepEqual(screen.messages.map(frame => frame.Data), commands.map(Name => ({
+    Name, ControllingUserId: actor.Id, Arguments: Name === 'SendString' ? { String: text } : {},
+  })));
+  assert.ok(screen.messages.every(frame => /^[a-f0-9]{32}$/u.test(frame.MessageId)));
+  assert.equal(new Set(screen.messages.map(frame => frame.MessageId)).size, commands.length);
+  assert.deepEqual(sender.messages, []);
+  await runtime.users.updatePolicy(actor.Id, { ...grant, EnableAllDevices: false, EnabledDevices: ['controller'] });
+  assert.equal(await send('SendString'), 403);
+  await runtime.users.updatePolicy(actor.Id, grant);
+  async function duringOwnerLookup(change: () => Promise<unknown>) {
+    const lookup = runtime.users.getUser.bind(runtime.users);
+    let changed = false;
+    runtime.users.getUser = async account => {
+      const selected = await lookup(account);
+      if (selected?.Username === user.Name) {
+        runtime.users.getUser = lookup;
+        await change();
+        changed = true;
+      }
+      return selected;
+    };
+    try {
+      const result = await send('SendString');
+      assert.equal(changed, true);
+      return result;
+    } finally { runtime.users.getUser = lookup; }
+  }
+  assert.equal(await duringOwnerLookup(() => runtime.users.updatePolicy(actor.Id, denied)), 403);
+  await screen.barrier();
+  assert.equal(screen.messages.length, commands.length);
+  await runtime.users.updatePolicy(actor.Id, grant);
+  let tab: Awaited<ReturnType<typeof listen>> | undefined;
+  assert.equal(await duringOwnerLookup(async () => {
+    tab = await listen(screen.login.AccessToken);
+    const closed = once(screen.socket, 'close', { signal: t.signal });
+    screen.socket.close();
+    await closed;
+    await tab.barrier();
+  }), 404);
+  assert.ok(tab);
+  await tab.barrier();
+  assert.equal(tab.messages.length, 0);
+  assert.equal(await send('MoveUp'), 204);
+  await tab.barrier();
+  assert.deepEqual(tab.messages.map(frame => frame.Data.Name), ['MoveUp']);
+  let replacement: Awaited<ReturnType<typeof loginScreen>> | undefined;
+  assert.equal(await duringOwnerLookup(async () => { replacement = await loginScreen(); }), 404);
+  assert.ok(replacement);
+  assert.equal(replacement.login.SessionInfo.Id, id);
+  let newRemote: Awaited<ReturnType<typeof loginRemote>> | undefined;
+  assert.equal(await duringOwnerLookup(async () => { newRemote = await loginRemote(); }), 404);
+  assert.ok(newRemote);
+  assert.equal(newRemote.SessionInfo.Id, remote.SessionInfo.Id);
+  await replacement.barrier();
+  assert.equal(replacement.messages.length, 0);
+  assert.equal(await send('SendString', newRemote.AccessToken), 204);
+  await replacement.barrier();
+  assert.deepEqual(replacement.messages.map(frame => frame.Data), [
+    { Name: 'SendString', ControllingUserId: actor.Id, Arguments: { String: text } },
+  ]);
+});
+
 test('remote play and browse query binding matches the recorded native required and comma-collection branches', async () => {
   const { runtime, origin } = await setup();
   try {

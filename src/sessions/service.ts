@@ -34,6 +34,11 @@ const MAX_CACHED_CAPABILITIES = 4096;
 const playbackEventNames = { start: 'PlaybackStart', progress: 'PlaybackProgress', stop: 'PlaybackStopped' } as const;
 const supportsRemoteControl = (session: SessionRecord) =>
   session.Capabilities.SupportsMediaControl && session.Controllers.some(controller => controller.supportsMediaControl);
+const activityId = ({ Client, DeviceId, User, UserId }: SessionAuthentication) =>
+  md5Guid((Client ?? '') + (DeviceId ?? '') + guidN(User?.Id ?? UserId ?? emptyGuid));
+const permittedDevice = (session: SessionRecord, user: SessionUser) =>
+  !session.DeviceId?.trim() || user.Policy?.EnableAllDevices || user.Policy?.IsAdministrator ||
+  user.Policy?.EnabledDevices?.some(id => insensitive(id, session.DeviceId)) || !session.Capabilities.SupportsPersistentIdentifier;
 interface PlaybackOptions {
   automated?: boolean;
   expectedGeneration?: number;
@@ -298,6 +303,38 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     const messageId = randomUUID().replaceAll('-', '');
     await this.#deliver([...session.Controllers], messageType, messageId, data, { signal });
   }
+  async sendGeneralCommand(sessionId: string, auth: SessionAuthentication, data: object,
+    { remoteEndPoint = null, signal, attributed = true }: {
+      remoteEndPoint?: string | null; signal?: AbortSignal; attributed?: boolean;
+    } = {}) {
+    // SendString and DisplayMessage can contain private text. Capture both
+    // logins and the receiving sockets before activity or policy reads yield.
+    const target = this.#session(sessionId);
+    const existing = this.#sessions.get(activityId(auth));
+    const receivers = target.Controllers.map(source => ({
+      source, receiver: source.captureCommandReceiver ? source.captureCommandReceiver() : source,
+    }));
+    const controller = await this.#activity(auth, remoteEndPoint, session => session, existing);
+    if (controller.UserId !== emptyGuid && !await this.#user(controller.UserId)) throw failure(403, 'Forbidden');
+    this.#checkControl(target, controller);
+    if (target.UserId !== emptyGuid && target.UserId !== controller.UserId && !await this.#user(target.UserId)) {
+      throw failure(403, 'Forbidden');
+    }
+    // The final authorization check and socket selection must share one turn.
+    this.#checkControl(target, controller);
+    const actor = this.#users.get(controller.UserId), owner = this.#users.get(target.UserId);
+    if (controller.UserId !== emptyGuid && (!actor || !permittedDevice(target, actor))
+        || target.UserId !== emptyGuid && (!owner || owner.Policy?.IsDisabled)) throw failure(403, 'Forbidden');
+    const selected: SessionController[] = [];
+    for (const { source, receiver } of receivers) {
+      if (!target.Controllers.includes(source) || source.captureCommandReceiver && !receiver?.isActive()) {
+        throw failure(404, `Session ${sessionId} not found.`);
+      }
+      if (receiver) selected.push(receiver);
+    }
+    const command = { ...data, ControllingUserId: attributed ? controller.UserId : emptyGuid };
+    await this.#deliver(selected, 'GeneralCommand', randomUUID().replaceAll('-', ''), command, { signal });
+  }
   async sendMessageToUserSessions<Value>(userIds: readonly string[], messageType: string, data: MessageData<Value>,
     options?: SessionMessageOptions) {
     const normalized = new Set(userIds.map(guidN));
@@ -439,15 +476,17 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
       isCurrentViewer: () => this.#currentAdditionalUser(session, member),
     })));
   }
-  #activity<Result>(auth: SessionAuthentication, remoteEndPoint: string | null, project: (session: SessionRecord) => Result) {
+  #activity<Result>(auth: SessionAuthentication, remoteEndPoint: string | null, project: (session: SessionRecord) => Result,
+    expected?: SessionRecord) {
     return this.#run(async () => {
       const { Client, DeviceId, Version, User } = auth;
       if (!Client || !DeviceId || !Version) throw failure(400, 'Client, device id and application version are required.');
       const userId = User?.Id ?? auth.UserId ?? emptyGuid;
       // Requests queued before a policy update may still carry the old role.
       if (User && (!this.users?.on || !this.#users.has(guidN(userId)))) this.#cacheUser(User);
-      const id = md5Guid(Client + DeviceId + guidN(userId));
+      const id = activityId(auth);
       let session = this.#sessions.get(id);
+      if (expected && session !== expected) throw failure(404, `Session ${id} not found.`);
       if (!session) {
         if (!auth.IsApiKey && User && auth.Token) {
           if (this.users?.canAccessDevice && !this.users.canAccessDevice(User, DeviceId)) {
@@ -544,8 +583,7 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     if (session.UserId === emptyGuid && !controlled.Policy?.EnableSharedDeviceControl) return false;
     if (!requester) return true;
     if (session.UserId !== emptyGuid && !requester.Policy?.EnableRemoteControlOfOtherUsers && !this.#contains(session, requester.Id)) return false;
-    return !session.DeviceId?.trim() || requester.Policy?.EnableAllDevices || requester.Policy?.IsAdministrator ||
-      requester.Policy?.EnabledDevices?.some(id => insensitive(id, session.DeviceId)) || !session.Capabilities.SupportsPersistentIdentifier;
+    return permittedDevice(session, requester);
   }
   async getSessions(auth: SessionAuthentication, { deviceId, activeWithinSeconds, controllableByUserId, sessionId, isPlaying, includeAllSessionsIfAdmin }:
     { deviceId?: string | null; activeWithinSeconds?: number | null; controllableByUserId?: string | null;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { chromium, type Page, type Response } from 'playwright';
+import { chromium, type Page, type Response, type WebSocket } from 'playwright';
 import { browserInputs } from '../../tools/validation/browser-inputs.ts';
 import { jellyfinWebInputs } from '../../tools/validation/jellyfin-web-inputs.ts';
 import { validationOutputRoot } from '../../tools/validation/paths.ts';
@@ -68,6 +68,7 @@ test('two designated Jellyfin Web sessions mirror details and control subtitles,
   let fixture: WebFixture | undefined, client: Awaited<ReturnType<typeof serveWebClient>> | undefined;
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined, failure: unknown, failed = false;
   const pages: Partial<Record<Actor, Page>> = {};
+  const sockets: Partial<Record<Actor, WebSocket>> = {};
   const sanitize = (text: string) => {
     for (const secret of fixture?.secrets ?? [process.env.MEDIAMANAGER_TEST_POSTGRES]) {
       if (secret) text = text.replaceAll(secret, '[credential redacted]');
@@ -115,6 +116,7 @@ test('two designated Jellyfin Web sessions mirror details and control subtitles,
       page.on('requestfailed', request => report.requests.push({ actor, ...location(request.url()),
         method: request.method(), failure: request.failure()?.errorText }));
       page.on('websocket', socket => {
+        sockets[actor] = socket;
         const observation: SocketObservation = { actor, ...location(socket.url()), messages: [], openedAt: new Date().toISOString() };
         report.sockets.push(observation);
         socket.on('framereceived', event => {
@@ -204,6 +206,7 @@ test('two designated Jellyfin Web sessions mirror details and control subtitles,
     assert.ok(target.SupportedCommands.includes('Mute') && target.SupportedCommands.includes('SetVolume'));
     assert.ok(target.SupportedCommands.includes('SetSubtitleStreamIndex'));
     assert.ok(target.SupportedCommands.includes('DisplayContent'));
+    assert.ok(['MoveUp', 'Select', 'SendString'].every(name => target.SupportedCommands.includes(name)));
     assert.ok(target.SupportedCommands.includes('SetRepeatMode') && target.SupportedCommands.includes('SetShuffleQueue'));
     const captions = target.NowPlayingItem.MediaStreams.filter(stream => stream.Type === 'Subtitle' && stream.IsExternal);
     assert.deepEqual(captions.map(stream => stream.Language).sort(), ['por', 'spa']);
@@ -387,11 +390,50 @@ test('two designated Jellyfin Web sessions mirror details and control subtitles,
     assert.ok(general.every(command => guid(command.ControllingUserId) === guid(fixture!.userId)));
     report.steps.push('stop-ui-http-ws-player-and-postgres', 'ordered-authorized-remote-commands');
 
+    const mirrored = receiver.locator('#itemDetailPage:visible .nameContainer').filter({ hasText: fixture.media.name });
+    await mirrored.waitFor();
+    const sendUiCommand = async (name: string, button: string) => {
+      assert.ok(sockets.receiver);
+      const [response, frame] = await Promise.all([
+        api(controller, commandRoute, 'POST', reply => reply.request().postDataJSON().Name === name),
+        sockets.receiver.waitForEvent('framereceived', event => {
+          const value = JSON.parse(event.payload.toString());
+          return value.MessageType === 'GeneralCommand' && value.Data?.Name === name;
+        }),
+        remote.locator(button).click(),
+      ]);
+      await body(response, 204);
+      const command = JSON.parse(frame.payload.toString()).Data;
+      assert.equal(guid(command.ControllingUserId), guid(fixture!.userId));
+      assert.deepEqual(command.Arguments, response.request().postDataJSON().Arguments ?? {});
+      return command;
+    };
+    await remote.locator('.navigationSection .emby-collapsible-button').click();
+    await sendUiCommand('MoveUp', '.navigationSection .btnArrowUp');
+    const search = receiver.getByRole('link', { name: 'Search', exact: true }).or(receiver.locator('.headerSearchButton:visible'));
+    await search.focus();
+    assert.ok(await search.evaluate(element => element === document.activeElement));
+    await sendUiCommand('Select', '.navigationSection .btnOk');
+    const field = receiver.locator('#searchPage:visible .searchfields-txtSearch');
+    await field.waitFor();
+    await remote.locator('.sendTextSection .emby-collapsible-button').click();
+    const entry = remote.locator('#txtTypeText');
+    const sentText = '  Remote input \u{1f37f} e\u0301 + & "film"  ';
+    await entry.fill(sentText);
+    await field.focus();
+    const typed = await sendUiCommand('SendString', '.typeTextForm button[type="submit"]');
+    assert.deepEqual(typed.Arguments, { String: sentText });
+    await receiver.waitForFunction(value => document.querySelector<HTMLInputElement>('#searchPage .searchfields-txtSearch')?.value === value, sentText);
+    assert.equal(await field.inputValue(), sentText);
+    assert.equal(await entry.inputValue(), '');
+    assert.ok(report.sockets.filter(socket => socket.actor === 'controller').every(socket => !JSON.stringify(socket.messages).includes('Remote input')));
+    await receiver.goBack();
+    await mirrored.waitFor();
+    report.steps.push('remote-navigation-select-and-exact-text-in-receiver-search');
+
     // On the designated Web build display mirroring defaults to enabled.
     // Leave the receiver on the library grid so a stale detail view cannot
     // satisfy the assertion when the controller opens the movie.
-    const mirrored = receiver.locator('#itemDetailPage:visible .nameContainer').filter({ hasText: fixture.media.name });
-    await mirrored.waitFor();
     await receiver.goBack();
     await card.waitFor();
     const starts = () => report.requests.filter(entry => entry.actor === 'receiver' && entry.method === 'POST'

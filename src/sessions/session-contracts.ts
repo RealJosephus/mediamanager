@@ -50,6 +50,8 @@ export interface SessionController {
   hasConnections?(): boolean;
   isActive(): boolean;
   supportsMediaControl?: boolean;
+  /** Bind a private command to one connection before asynchronous access checks. */
+  captureCommandReceiver?(): SessionController | null;
   sendMessage(type: string, id: string, data: unknown, options?: SessionMessageOptions): void | PromiseLike<void>;
 }
 

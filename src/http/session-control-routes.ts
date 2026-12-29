@@ -8,7 +8,7 @@ import type { SessionService } from '../sessions/service.js';
 import type { TranscodeStopOwnership } from '../playback/transcode-jobs.js';
 import type { RouteContext, RouteRegistrar } from './route-contracts.js';
 
-type SessionControlService = Pick<SessionService, 'logActivity' | 'sendPlaystate' | 'sendPlay' | 'sendCommand' | 'reportViewing'
+type SessionControlService = Pick<SessionService, 'logActivity' | 'sendPlaystate' | 'sendPlay' | 'sendGeneralCommand' | 'reportViewing'
   | 'playbackStart' | 'playbackProgress' | 'playbackStopped'>;
 interface SessionControlRouteServices {
   sessions: SessionControlService;
@@ -63,7 +63,8 @@ export function registerSessionControlRoutes(add: RouteRegistrar, { sessions, hl
   // disconnect does not cancel accepted remote-control delivery; the WS
   // transport still owns every real write through its completion callback.
   const current = (context: Pick<RouteContext, 'auth' | 'remoteEndPoint'>) => sessions.logActivity(context.auth, { remoteEndPoint: context.remoteEndPoint });
-  const nativeController = <Command extends object>(command: Command, id = emptyGuid) => ({ ...command, ControllingUserId: id });
+  const general = (context: RouteContext & { params: { sessionId: string } }, command: object, attributed = true) => sessions.sendGeneralCommand(
+    context.params.sessionId, context.auth, command, { remoteEndPoint: context.remoteEndPoint, signal: context.signal, attributed });
   add('POST', '/Sessions/{sessionId}/Playing/{command}', async context => {
     const command = context.embyClient && context.params.command.toLowerCase() === 'seekrelative'
       ? 'SeekRelative' : enumeration(context.params.command, 'command', playstateCommands);
@@ -75,21 +76,19 @@ export function registerSessionControlRoutes(add: RouteRegistrar, { sessions, hl
   add('POST', '/Sessions/{sessionId}/Playing', async context => {
     const command = requiredEnumeration(context, 'playCommand', playCommands);
     const ids = commaDelimitedGuids(context, 'itemIds');
-    const request = nativeController({ ItemIds: ids, PlayCommand: command, StartPositionTicks: ticks(context, 'startPositionTicks'),
+    const request = { ControllingUserId: emptyGuid, ItemIds: ids, PlayCommand: command, StartPositionTicks: ticks(context, 'startPositionTicks'),
       MediaSourceId: query(context, 'mediaSourceId'), AudioStreamIndex: integerValue(query(context, 'audioStreamIndex'), 'audioStreamIndex'),
-      SubtitleStreamIndex: integerValue(query(context, 'subtitleStreamIndex'), 'subtitleStreamIndex'), StartIndex: integerValue(query(context, 'startIndex'), 'startIndex') });
+      SubtitleStreamIndex: integerValue(query(context, 'subtitleStreamIndex'), 'subtitleStreamIndex'), StartIndex: integerValue(query(context, 'startIndex'), 'startIndex') };
     await sessions.sendPlay(context.params.sessionId, request, { controllingSessionId: (await current(context)).Id, signal: context.signal });
     return noContent();
   });
   for (const path of ['/Sessions/{sessionId}/Command/{command}', '/Sessions/{sessionId}/System/{command}'] as const) add('POST', path, async context => {
     const name = context.embyClient ? context.params.command : enumeration(context.params.command, 'command', generalCommands);
-    const controller = await current(context);
-    await sessions.sendCommand(context.params.sessionId, 'GeneralCommand', nativeController({ Name: name, Arguments: new Map() }, controller.UserId), { controllingSessionId: controller.Id, signal: context.signal });
+    await general(context, { Name: name, Arguments: new Map() });
     return noContent();
   });
   add('POST', '/Sessions/{sessionId}/Command', async context => {
-    const controller = await current(context);
-    await sessions.sendCommand(context.params.sessionId, 'GeneralCommand', nativeController(context.body, controller.UserId), { controllingSessionId: controller.Id, signal: context.signal });
+    await general(context, context.body);
     return noContent();
   }, { body: true, bindBody: validateGeneralCommandBody });
   add('POST', '/Sessions/{sessionId}/Viewing', async context => {
@@ -107,14 +106,14 @@ export function registerSessionControlRoutes(add: RouteRegistrar, { sessions, hl
       throw error;
     }
     const args = new Map([['ItemId', values.itemId], ['ItemName', values.itemName], ['ItemType', type]]);
-    await sessions.sendCommand(context.params.sessionId, 'GeneralCommand', nativeController({ Name: 'DisplayContent', Arguments: args }), { controllingSessionId: (await current(context)).Id, signal: context.signal });
+    await general(context, { Name: 'DisplayContent', Arguments: args }, false);
     return noContent();
   });
   add('POST', '/Sessions/{sessionId}/Message', async context => {
     const header = typeof context.body.Header !== 'string' || !context.body.Header.trim() ? 'Message from Server' : context.body.Header;
     const argumentsMap = new Map([['Header', header], ['Text', context.body.Text]]);
     if (context.body.TimeoutMs != null) argumentsMap.set('TimeoutMs', context.body.TimeoutMs.toString());
-    await sessions.sendCommand(context.params.sessionId, 'GeneralCommand', nativeController({ Name: 'DisplayMessage', Arguments: argumentsMap }), { controllingSessionId: (await current(context)).Id, signal: context.signal });
+    await general(context, { Name: 'DisplayMessage', Arguments: argumentsMap }, false);
     return noContent();
   }, { body: true, bindBody: validateMessageCommandBody });
   add('POST', '/Sessions/Viewing', async context => {
