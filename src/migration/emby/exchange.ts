@@ -11,6 +11,7 @@ import { equalsIgnoreCase, nativeGuid } from '../../users/native.js';
 import { parsePasswordHash, pendingPasswordUpgrade, transferablePassword, verifyPasswordHash } from '../../core/password.js';
 import { failureProperty } from '../../core/operation-failure.js';
 import { handoffDirectory } from '../offline-handoff.js';
+import { rebaseSystemConfiguration } from '../instance-system-configuration.js';
 import { embyCatalog, jellyfinCatalog } from './catalog.js';
 import { CatalogStore, CatalogOverlay, catalogList, catalogMap, catalogSet, concatenate, select } from './catalog-store.js';
 import { changedRows } from './reconcile.js';
@@ -330,7 +331,7 @@ function assertExchangeResult(value: unknown, output: string): asserts value is 
 }
 
 export async function exchange({
-  initialHttpPort = 8096,
+  initialHttpPort,
   direction,
   source,
   output,
@@ -387,6 +388,7 @@ export async function exchange({
     templateMetadataRoot,
     artwork,
     sharedRevision,
+    initialHttpPort,
     native,
     retained,
     adminUser,
@@ -719,10 +721,15 @@ export async function exchange({
           // An empty directory created by the seed would look like an
           // independent edit to the target root's mode and timestamps.
           // Let mergeAssets create it from the stopped source when present.
-          await writeInitialSettings(target, initialHttpPort, !!createdAdminId, {
+          await writeInitialSettings(target, initialHttpPort ?? 8096, !!createdAdminId, {
             createMetadata: !await exists(inputAssets.directory),
             preferences: await startupPreferences(captured),
           });
+        } else if (targetType === 'jellyfin' && prior && initialHttpPort !== undefined) {
+          // A reinstall may be listening on a different port. Keep the
+          // browser on the approved address without editing the saved copy.
+          const network = path.join(target, 'config/network.xml');
+          await writeFile(network, rebaseSystemConfiguration(await readFile(network), { InternalHttpPort: String(initialHttpPort) }));
         }
         phase.publish('target-committed');
         stats.sourceRecords = sourceView.rows.size;

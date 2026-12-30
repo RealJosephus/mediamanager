@@ -11,6 +11,7 @@ import type { ProductionEnvironment } from '../../src/production-target.js';
 import { directory, exists, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
 import { ChangedExchangeInput } from '../../src/migration/metadata-inventory.js';
 import { beginHandoff } from '../../src/migration/offline-handoff.js';
+import { rememberHandoff } from './handoff-schema.ts';
 import { describePlan, executeMigration, installationChoices, planMigration, ReviewError, reviewAccounts, reviewEmptyFolders, reviewFolders, storageRecovery } from './migration-plan.ts';
 import type { Input, Job } from './migration-plan.ts';
 import { executeRecovery, reviewRecovery, reviewRecoveryFolders, recoveryLocation, recoverySummary, type RecoveryPlan } from './recover-backup.ts';
@@ -413,8 +414,10 @@ export function createMigrationService(environment: ProductionEnvironment, selec
                 if (handoff) fence = await beginHandoff(instance);
                 const receipt = await executeMigration(args, original, plan, input, env, verifier, setup);
                 if (fence && session) {
+                  const reconnect = plan.direction === 'to-emby' && !await rememberHandoff(env.MEDIAMANAGER_POSTGRES!,
+                    plan.schema, receipt.output).then(() => true, () => false);
                   const status = { id, direction: plan.direction, state: 'done' as const,
-                    receipt: { ...receipt, handedOff: true, metadata: plan.metadata } };
+                    receipt: { ...receipt, handedOff: true, metadata: plan.metadata, reconnect } };
                   await fence.seal({ session, expires: Date.now() + 2 * life, status });
                   active.result = status;
                   return;

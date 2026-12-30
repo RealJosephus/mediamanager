@@ -723,6 +723,13 @@ test('a stopped Emby installation hands its one artwork tree to PostgreSQL and b
     db.exec("UPDATE MediaItems SET Name='Returning' WHERE Id=1");
   });
   const inbound = [...flags, '--source', returned, '--output', next, '--schema', other];
+  const { previousHandoff, handoffDigest, rememberHandoff } = await import('../../tools/database/handoff-schema.ts');
+  const connection = process.env.MEDIAMANAGER_TEST_POSTGRES!;
+  const digest = await handoffDigest(returned);
+  assert.equal(await previousHandoff(connection, digest), undefined);
+  await rememberHandoff(connection, schema, returned);
+  assert.equal(await previousHandoff(connection, digest), schema);
+  assert.equal(await previousHandoff(connection, '0'.repeat(64)), undefined);
   await assert.rejects(runEmby('import', inbound), /retained PostgreSQL catalog/);
   await runEmby('import', [...inbound, '--previous-schema', schema]);
   assert.equal((await client.query(`SELECT "Name" FROM ${q(other)}."BaseItems" WHERE "Name"='Returning'`)).rowCount, 1);

@@ -13,6 +13,7 @@ import { directory, exists, fileHash, inside, readEmbyExportManifest, readEmbyIm
 import { artworkIdentity, nativeFingerprint } from '../../src/migration/emby/handoff.js';
 import { readExplicitPostgresSchema, readExplicitPostgresUrl } from './cli-common.ts';
 import { runEmby } from './emby.ts';
+import { handoffDigest, previousHandoff } from './handoff-schema.ts';
 import { checkUnusedMetadata, jellyfinInstallations } from './jellyfin-layout.ts';
 import { migrateInstance } from './migrate-instance.ts';
 import { planStorage } from './plan-storage.ts';
@@ -191,7 +192,9 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
   const reuse = input.reuse === true;
   const returning = !inbound && lineage?.handoff?.kind === 'emby';
   if (lineage && !!lineage.handoff !== reuse || reuse && (!inbound && !returning || args['--asset-roots'])) reject('handoff');
-  const previous = inbound && lineage?.handoff?.kind === 'postgres' ? env.MEDIAMANAGER_MIGRATION_PREVIOUS_SCHEMA : undefined;
+  const digest = inbound && lineage?.handoff?.kind === 'postgres' ? await handoffDigest(source) : undefined;
+  const previous = digest ? env.MEDIAMANAGER_MIGRATION_PREVIOUS_SCHEMA ??
+    await previousHandoff(readExplicitPostgresUrl({ '--postgres-url-env': pgVariable }, env), digest) : undefined;
   if (inbound && lineage?.handoff && (!previous || previous === schema ||
       previous === env.MEDIAMANAGER_POSTGRES_SCHEMA || readExplicitPostgresSchema({ '--schema': previous }) !== previous)) reject('previous-schema');
   const needsTemplate = !inbound && (!lineage || returning);
@@ -261,7 +264,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
     ...inbound ? flags(['--mount-contract']) : [], ...template ? ['--template', template,
       ...templateMetadata ? ['--template-metadata-root', templateMetadata] : []] : []];
   return { ...base, ...manifest, source, serverId, restoredServerId, template, files, storage, metadata, metadataMode: reuse ? 'reuse' : 'convert',
-    ...size, metadataOutput: reuse ? metadata : metadataDirectory(output, inbound ? 'jellyfin' : 'emby'),
+    ...size, ...digest && { handoffDigest: digest }, metadataOutput: reuse ? metadata : metadataDirectory(output, inbound ? 'jellyfin' : 'emby'),
     databaseMode: reuse ? inbound ? 'retained-source' : 'build-at-destination' : 'exchange', counts: details?.counts, command };
 }
 
@@ -300,6 +303,7 @@ export function reviewAccounts(plan: Plan, input: Input, keepOwner: boolean) {
 }
 
 export function describePlan({ command: _command, files: _files, ...publicPlan }: Plan) {
+  if ('handoffDigest' in publicPlan) delete publicPlan.handoffDigest;
   const storage = publicPlan.storage;
   // Only count additional full copies of the reviewed catalogs and artwork.
   // Reflinks may save space, while conversion, private files and PostgreSQL
@@ -441,6 +445,7 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
       const mounts = plan.storage?.folders.filter(folder => folder.status === 'readable' && folder.directoryId)
         .map(({ identityRoot, root }) => ({ identityRoot, root }))
         .sort((a, b) => b.identityRoot.length - a.identityRoot.length);
+      if ('handoffDigest' in plan && plan.handoffDigest && plan.handoffDigest !== await handoffDigest(plan.source)) reject('changed');
       const result = await runEmby(direction === 'from-emby' ? 'import' : 'export', command, variables,
         { adminVerifier, reviewedAdministrators, initialHttpPort, reviewedInputs: plan.files,
           reviewedLibraries: mounts?.length ? mounts : undefined });

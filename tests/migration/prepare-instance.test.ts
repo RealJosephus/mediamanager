@@ -63,6 +63,11 @@ test('a cold handoff survives restart and only the exporting administrator can r
       headers: { Authorization: 'MediaBrowser Token="' + key + '"', 'Content-Type': 'application/json' },
       body: JSON.stringify({ action, direction: status.direction }) });
     assert.equal((await fetch(base + '/System/Info/Public')).status, 503);
+    const preflight = await fetch(base + '/System/Migrations', { method: 'OPTIONS',
+      headers: { Origin: 'http://127.0.0.1:3100', 'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'authorization, content-type' } });
+    assert.equal(preflight.status, 204);
+    assert.match(preflight.headers.get('access-control-allow-headers')!, /authorization/);
     assert.equal((await read('execute')).status, 403);
     assert.equal((await read('status', randomUUID())).status, 403);
     assert.deepEqual(await (await read('status')).json(), status);

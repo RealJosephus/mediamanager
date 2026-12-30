@@ -5,6 +5,7 @@ import { readAuthorization } from '../core/authorization.js';
 import { networkConfigurationBaseUrl } from '../core/network-configuration.js';
 import { NetworkService } from '../network/network-service.js';
 import { NetworkHost } from '../network/host.js';
+import { applyCors } from './cors.js';
 import type { offlineHandoff } from '../migration/offline-handoff.js';
 
 // No PostgreSQL pool, runtime, plugins or scheduled tasks. Only the exact
@@ -24,10 +25,12 @@ export async function serveHandoff(instance: string, saved: NonNullable<Awaited<
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('Connection', 'close');
     const reject = (status: number) => { response.writeHead(status); response.end(); };
-    if (request.method !== 'POST' || request.url !== configuration.BaseUrl + '/System/Migrations') return reject(503);
+    if (request.url !== configuration.BaseUrl + '/System/Migrations') return reject(503);
     const info = network.getRequestInfo(request);
     if (!network.shouldAllowServerAccess(info.remoteEndPoint) || configuration.RequireHttps && networkHost.listenWithHttps &&
       info.scheme !== 'https' && !network.isInLocalNetwork(info.remoteEndPoint)) return reject(403);
+    if (applyCors(request, response, { CorsHosts: settings.configuration.CorsHosts })) return;
+    if (request.method !== 'POST') return reject(503);
     const { Token } = readAuthorization(request, { enableLegacyAuthorization: true });
     if (Date.now() >= saved.expires || !Token ||
       !timingSafeEqual(createHash('sha256').update(Token).digest(), Buffer.from(saved.session, 'hex'))) return reject(403);
