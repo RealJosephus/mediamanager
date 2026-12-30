@@ -23,6 +23,7 @@ import { startNative, type ReferenceLaunch } from './helpers/running-jellyfin.ts
 type Volumes = { movies: string; artwork: string };
 export type HandoffDeployment = {
   reference?: (volumes: Volumes) => ReferenceLaunch;
+  afterReferenceStop?: () => Promise<void>;
   manager?: (volumes: Volumes, environment: NodeJS.ProcessEnv, port: number) => Promise<{ close(): Promise<void> }>;
   delivery?: (source: Volumes & { instance: string; schema: string; serverId: string; work: string }) => Promise<string>;
 };
@@ -113,6 +114,7 @@ export async function nativeHandoff(t: TestContext, deployment: HandoffDeploymen
     await check(id, 120, false, true);
   } finally { await native.stop(); }
   await native.assertStopped();
+  await deployment.afterReferenceStop?.();
   assert.ok(Object.keys((await inventory(artwork)).members).some(file => /\.(png|jpe?g|webp)$/iu.test(file)));
   const originalDigest = await fileHash(db(original));
   const schemas = new Set<string>();
@@ -172,6 +174,7 @@ export async function nativeHandoff(t: TestContext, deployment: HandoffDeploymen
     await check(id, 180, false, true);
   } finally { await restarted.stop(); }
   await restarted.assertStopped();
+  await deployment.afterReferenceStop?.();
   const digest = await fileHash(db(returned.instancePath));
   const latest = await visit(returned.instancePath, true);
   if (deployment.delivery) {
@@ -192,6 +195,7 @@ export async function nativeHandoff(t: TestContext, deployment: HandoffDeploymen
         await check(id, 210, true, false);
       } finally { await remote.stop(); }
       await remote.assertStopped();
+      await deployment.afterReferenceStop?.();
     }
     assert.deepEqual(await inventory(artwork, { attributes: true }), local);
   }

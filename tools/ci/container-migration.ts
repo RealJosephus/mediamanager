@@ -21,13 +21,23 @@ const read = (file: string, target = file) => ['--mount', 'type=bind,source=' + 
 const write = (file: string) => ['--mount', 'type=bind,source=' + file + ',target=' + file];
 const docker = (...args: string[]) => execFileSync('docker', args, { timeout: 60000, encoding: 'utf8' }).trim();
 const present = (name: string) => docker('ps', '-aq', '--filter', 'name=^/' + name + '$');
+async function removed(name: string) {
+  const deadline = Date.now() + 15000;
+  while (present(name)) {
+    if (Date.now() >= deadline) assert.fail('Previous writer has not been removed: ' + name);
+    await delay(200);
+  }
+}
 
 for (const [jellyfin, manager] of [['native', 'native'], ['docker', 'native'], ['native', 'docker'], ['docker', 'docker']]) {
   test('Jellyfin ' + jellyfin + ' and MediaManager ' + manager + ' exchange the latest catalog and one artwork volume',
     { timeout: 300000 }, async t => {
       const containers: string[] = [];
-      t.after(() => {
-        for (const name of containers) if (present(name)) docker('stop', '--time', '30', name);
+      t.after(async () => {
+        for (const name of containers) {
+          if (docker('ps', '-q', '--filter', 'name=^/' + name + '$')) docker('stop', '--time', '30', name);
+          await removed(name);
+        }
       });
       function start(root: string, mounts: string[], variables: NodeJS.ProcessEnv, command: string[]) {
         for (const prior of containers) assert.equal(present(prior), '', 'Previous writer has not been removed');
@@ -42,6 +52,7 @@ for (const [jellyfin, manager] of [['native', 'native'], ['docker', 'native'], [
       }
       const deployment: HandoffDeployment = {
         delivery: source => deliverInstallation(t, runtime, manager === 'docker', jellyfin === 'docker', source),
+        afterReferenceStop: jellyfin === 'docker' ? () => removed(containers.at(-1)!) : undefined,
       };
       if (jellyfin === 'docker') deployment.reference = ({ movies, artwork }) => input => {
         assert.equal(input.dotnet, dotnet);
@@ -59,7 +70,7 @@ for (const [jellyfin, manager] of [['native', 'native'], ['docker', 'native'], [
           ...files.flatMap(file => read(path.resolve(file), '/server/' + file)), ...read(process.execPath, '/usr/local/bin/node'),
           ...write(MEDIAMANAGER_INSTANCE), ...write(artwork), ...read(movies), ...read(MEDIAMANAGER_STORAGE),
         ], { MEDIAMANAGER_INSTANCE, MEDIAMANAGER_STORAGE, MEDIAMANAGER_POSTGRES, MEDIAMANAGER_POSTGRES_SCHEMA,
-          MEDIAMANAGER_FFMPEG: ffmpeg, MEDIAMANAGER_FFPROBE: process.env.MEDIAMANAGER_FFPROBE },
+          JELLYFIN_FFMPEG: ffmpeg, MEDIAMANAGER_FFMPEG: ffmpeg, MEDIAMANAGER_FFPROBE: process.env.MEDIAMANAGER_FFPROBE },
         ['/usr/local/bin/node', 'src/main.js']);
         const finished = once(child, 'close');
         child.stdout.resume();
@@ -77,6 +88,7 @@ for (const [jellyfin, manager] of [['native', 'native'], ['docker', 'native'], [
             return { async close() {
               docker('stop', '--time', '30', name);
               assert.deepEqual(await finished, [0, null], 'MediaManager must stop cleanly before conversion');
+              await removed(name);
             } };
           }
           await delay(250);
