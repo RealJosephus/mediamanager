@@ -37,6 +37,12 @@ export async function browseRecommendations(page: Page, fixture: Fixture, movies
   client: 'Jellyfin' | 'Emby') {
   const emby = client === 'Emby';
   const legacy = !emby && await page.locator('#moviesPage:visible #suggestionsTab').count() === 1;
+  const modern = !emby && !legacy;
+  if (modern) await page.locator('button[aria-controls="library-view-menu"]:visible').click();
+  const suggestions = modern ? page.locator('#library-view-menu').getByRole('menuitem', { name: 'Suggestions', exact: true })
+    : legacy ? page.locator('.emby-tab-button[data-index="1"]:visible').filter({ hasText: 'Suggestions' })
+    : page.getByText('Suggestions', { exact: true }).filter({ visible: true }).first();
+  await suggestions.waitFor();
   const library = (emby ? '/emby' : '') + '/users/' + fixture.userId.toLowerCase() + '/items';
   const read = (path: string) => page.waitForResponse(row => {
     const url = new URL(row.url());
@@ -46,9 +52,9 @@ export async function browseRecommendations(page: Page, fixture: Fixture, movies
     read((emby ? '/emby' : '') + '/movies/recommendations'),
     read(emby ? library + '/resume' : legacy ? library : '/useritems/resume'),
     read(emby || legacy ? library + '/latest' : '/items/latest'),
-    (legacy ? page.locator('.emby-tab-button[data-index="1"]:visible').filter({ hasText: 'Suggestions' })
-      : page.getByText('Suggestions', { exact: true }).filter({ visible: true }).first()).click(),
+    suggestions.click(),
   ]);
+  if (modern) assert.equal(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('tab'), '1');
   for (const result of [response, resume, latest]) assert.equal(result.status(), 200, new URL(result.url()).pathname);
   const parameters = (url: string) => Object.fromEntries([...new URL(url).searchParams].map(([key, value]) => [key.toLowerCase(), value]));
   const params = new URL(response.url()).searchParams;
