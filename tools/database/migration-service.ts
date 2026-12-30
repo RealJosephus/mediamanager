@@ -10,6 +10,7 @@ import { SchemaCompatibilityError } from '../../src/database/sqlite-schema.js';
 import type { ProductionEnvironment } from '../../src/production-target.js';
 import { directory, exists, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
 import { ChangedExchangeInput } from '../../src/migration/metadata-inventory.js';
+import { beginHandoff } from '../../src/migration/offline-handoff.js';
 import { describePlan, executeMigration, installationChoices, planMigration, ReviewError, reviewAccounts, reviewEmptyFolders, reviewFolders, storageRecovery } from './migration-plan.ts';
 import type { Input, Job } from './migration-plan.ts';
 import { executeRecovery, reviewRecovery, reviewRecoveryFolders, recoveryLocation, recoverySummary, type RecoveryPlan } from './recover-backup.ts';
@@ -144,7 +145,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
       queued = undefined;
       if (run) return run();
     },
-    async request(owner, input, localOwner, openSetup) {
+    async request(owner, input, localOwner, openSetup, session) {
       const problem = (problem: string) => ({ body: { problem } });
       if (busy) return problem('active');
       if (task && task.expires <= Date.now()) task = undefined;
@@ -208,17 +209,23 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           activation: task.activation?.summary, ...task.resumable && { resumable: true }, ...task.result } } : problem('active');
         if (restore) return selector ? { body: { state: 'idle', ...recoveryLocation(env, args['--workspace']) } } : problem('backup-managed');
         try {
-          const template = input.direction === 'to-emby' && !await readEmbyImportManifest(instance);
-          const installations = input.direction === 'to-emby' && !template ? []
+          const lineage = input.direction === 'to-emby' ? await readEmbyImportManifest(instance) : undefined;
+          const original = lineage?.handoff?.kind === 'emby';
+          const template = input.direction === 'to-emby' && (!lineage || original);
+          const templatePath = args['--template'] ?? (original && args['--emby'] !== 'auto' ? args['--emby'] : undefined);
+          const installations = input.direction === 'to-emby' && (!template || templatePath) ? []
             : await installationChoices(args, input.direction, env).catch(() => []);
           const suggestedName = await suggestFolder(args['--workspace'], input.direction);
           return { body: { state: 'idle', workspace: args['--workspace'],
+            ...(['from-jellyfin', 'to-jellyfin'].includes(String(input.direction)) ||
+              (input.direction === 'from-emby' || original) && !args['--asset-roots']) && { canHandoff: true },
+            ...original && { originalCatalog: true },
             ...!setup && { schema, instance, receiver: args['--ssh-receiver'] },
             ...['from-jellyfin', 'from-emby'].includes(String(input.direction)) && {
               canMapMetadata: !args['--metadata-root'], metadataPath: args['--metadata-root'],
             },
             ...suggestedName && { suggestedName }, ...installations.length && { installations },
-            ...template && { template: true, templatePath: args['--template'] } } };
+            ...template && { template: true, templatePath } } };
         } catch { return problem('source'); }
       }
       if (input.action === 'recheck') {
@@ -349,9 +356,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           const { direction, name, source, compact, reuse, stopped, port } = input;
           const outbound = direction === 'to-jellyfin' || direction === 'to-emby';
           const target = input.schema === undefined ? (outbound ? schema : 'media_' + randomUUID().replaceAll('-', '')) : input.schema;
-          // A restart always returns to the current source. Never share
-          // its live writable metadata with a second instance.
-          if (outbound && (source || reuse || schema !== target)) return problem('source');
+          if (outbound && (source || schema !== target || reuse && !session)) return problem('source');
           if (!outbound && target === schema) return problem('schema');
           const root = await directory(args['--workspace']);
           if (root === path.parse(root).root || root.startsWith('\\\\')) return problem('source');
@@ -371,7 +376,8 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           const next = await reviewFolders(args, original, plan, input.paths, env);
           return reviewed(owner, next.input, next.plan, localOwner);
         }
-        if (input.action !== 'execute' || input.confirm !== true ||
+        const handoff = plan.direction.startsWith('to-') && plan.metadataMode === 'reuse';
+        if (input.action !== 'execute' || input.confirm !== true || handoff && !session ||
           input.maintenance !== true || plan.metadataMode === 'reuse' && input.exclusive !== true ||
           original.receiver === true && input.transfer !== true) return problem('confirm');
         if (setup && plan.direction === 'from-emby' && plan.embyAccounts.length) {
@@ -402,11 +408,21 @@ export function createMigrationService(environment: ProductionEnvironment, selec
             if (decided || task !== active) return;
             decided = true;
             queued = async () => {
+              let fence: Awaited<ReturnType<typeof beginHandoff>> | undefined;
               try {
+                if (handoff) fence = await beginHandoff(instance);
                 const receipt = await executeMigration(args, original, plan, input, env, verifier, setup);
+                if (fence && session) {
+                  const status = { id, direction: plan.direction, state: 'done' as const,
+                    receipt: { ...receipt, handedOff: true, metadata: plan.metadata } };
+                  await fence.seal({ session, expires: Date.now() + 2 * life, status });
+                  active.result = status;
+                  return;
+                }
                 const ownerId = plan.direction === 'from-emby' && typeof input.owner === 'string' ? input.owner : undefined;
                 await complete(active, original, plan, receipt, ownerId);
               } catch (error) {
+                if (fence && !await exists(plan.output)) await fence.cancel();
                 active.result = { state: 'failed', problem: issue(error) };
               } finally {
                 delete input.password;

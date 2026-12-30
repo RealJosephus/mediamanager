@@ -10,6 +10,8 @@ import test from 'node:test';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { createPasswordHash } from '../../src/core/password.js';
 import { startProductionInstance } from '../../src/main.js';
+import { beginHandoff, offlineHandoff } from '../../src/migration/offline-handoff.js';
+import { serveHandoff } from '../../src/http/handoff-receipt.js';
 import { SystemLifecycle } from '../../src/system/lifecycle.js';
 import { createMigrationService } from '../../tools/database/migration-service.ts';
 import { executeRecovery, reviewRecovery, reviewRecoveryFolders, recoverySummary } from '../../tools/database/recover-backup.ts';
@@ -33,6 +35,41 @@ import { dropPostgresTestDatabase, postgresTestConnectionString } from '../datab
 import { exchangeFixture, exchangeId, stoppedEmby } from './emby-exchange-fixture.ts';
 
 export const requiredValidationServices = ['postgres'];
+
+test('a cold handoff survives restart and only the exporting administrator can retrieve its receipt', async t => {
+  const instance = await realpath(await mkdtemp(path.join(tmpdir(), 'mm-handoff-')));
+  t.after(() => rm(instance, { recursive: true, force: true }));
+  await createInstanceSeed(instance, randomUUID().replaceAll('-', ''));
+  await writeInitialSettings(instance, 0, true);
+  const cut = await beginHandoff(instance);
+  await assert.rejects(offlineHandoff(instance), /interrupted/);
+  await assert.rejects(beginHandoff(instance), { code: 'EEXIST' });
+  await cut.cancel();
+  assert.equal(await offlineHandoff(instance), undefined);
+  const token = randomUUID();
+  const status = { id: randomUUID(), direction: 'to-emby', state: 'done' as const, receipt: { handedOff: true } };
+  await (await beginHandoff(instance)).seal({ status, session: createHash('sha256').update(token).digest('hex'),
+    expires: Date.now() + 60000 });
+  await assert.rejects(startProductionInstance({ environment: { MEDIAMANAGER_INSTANCE: instance,
+    MEDIAMANAGER_POSTGRES: 'postgresql://unused.invalid/unused', MEDIAMANAGER_POSTGRES_SCHEMA: 'unused' } }), /handed off/);
+  const saved = await offlineHandoff(instance);
+  assert.ok(saved);
+  const listener = await serveHandoff(instance, saved);
+  try {
+    const address = listener.networkHost.listeners.find(entry => entry.address === '127.0.0.1' || entry.address === '0.0.0.0')!.server.address();
+    assert.ok(address && typeof address !== 'string');
+    const base = 'http://127.0.0.1:' + address.port;
+    const read = (action: string, key = token) => fetch(base + '/System/Migrations', { method: 'POST',
+      headers: { Authorization: 'MediaBrowser Token="' + key + '"', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, direction: status.direction }) });
+    assert.equal((await fetch(base + '/System/Info/Public')).status, 503);
+    assert.equal((await read('execute')).status, 403);
+    assert.equal((await read('status', randomUUID())).status, 403);
+    assert.deepEqual(await (await read('status')).json(), status);
+    saved.expires = Date.now() - 1;
+    assert.equal((await read('status')).status, 403);
+  } finally { await listener.close(); }
+});
 
 test('first start gives a recovery path before creating an instance on a busy port', async t => {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'mm-busy-')));
@@ -1069,6 +1106,25 @@ test('a new production instance completes startup and keeps its identity and acc
       if (restored.reviewOnly) throw new Error('No returned server');
       assert.equal(await readFile(path.join(restored.instancePath, 'data/metadata/poster.jpg'), 'utf8'), 'original artwork');
       assert.equal(await exists(path.join(result.instancePath, 'data/metadata/poster.jpg')), false);
+      const service = createMigrationService({ MEDIAMANAGER_MIGRATION_WORKSPACE: work,
+        MEDIAMANAGER_POSTGRES: postgresTestConnectionString, MEDIAMANAGER_POSTGRES_SCHEMA: next,
+        MEDIAMANAGER_INSTANCE: result.instancePath });
+      const request = (input: Record<string, unknown>) => service.request('owner', input, undefined, false, 'a'.repeat(64));
+      const review = (await request({ action: 'review', direction: 'to-jellyfin', name: 'ReturnInPlace', reuse: true })).body as
+        { id: string; plan: { metadataOutput: string } };
+      const shared = path.join(run.instancePath, 'data/metadata');
+      assert.equal(review.plan.metadataOutput, shared);
+      const execute = { action: 'execute', id: review.id, confirm: true, maintenance: true };
+      assert.deepEqual((await request(execute)).body, { problem: 'confirm' });
+      const queued = await request({ ...execute, exclusive: true });
+      assert.ok(queued.restart);
+      queued.restart.commit();
+      await service.beforeStart();
+      assert.equal((await offlineHandoff(result.instancePath))?.status.direction, 'to-jellyfin');
+      const target = path.join(work, 'ReturnInPlace/instance');
+      assert.equal(await exists(path.join(target, 'data/metadata/poster.jpg')), false);
+      assert.equal(await readFile(path.join(shared, 'poster.jpg'), 'utf8'), 'original artwork');
+      assert.ok((await readFile(path.join(target, 'config/system.xml'), 'utf8')).includes(shared));
     }
   }
   // Recover a disconnected volume without touching the imported database

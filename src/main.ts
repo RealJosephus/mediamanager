@@ -14,6 +14,8 @@ import type { MigrationControl } from './http/migration-routes.js';
 import type { LifecycleControl, RuntimeOwner } from './system/lifecycle.js';
 import { BackupRestored } from './system/backups.js';
 import { readEmbyImportManifest } from './migration/emby/files.js';
+import { offlineHandoff } from './migration/offline-handoff.js';
+import { serveHandoff } from './http/handoff-receipt.js';
 
 type RuntimeApplication = Awaited<ReturnType<typeof createRuntime>>;
 export type RunningProductionInstance = Omit<RuntimeApplication, 'close'> & { close(): Promise<void> };
@@ -73,6 +75,7 @@ export async function startProductionInstance({ environment = process.env, args 
   const poolOptions = readPostgresPoolOptions(environment);
   const instance = environment.MEDIAMANAGER_INSTANCE;
   if (!instance) throw new Error('Set MEDIAMANAGER_INSTANCE to the instance configuration directory.');
+  if (await offlineHandoff(instance)) throw new Error('This instance handed off its metadata. Keep it stopped and import the active server into a new instance.');
   const mediaEncoderOptions = readMediaEncoderStartupOptions({ args, environment });
   const networkStartup = readPublishedServerStartupOptions({ args, environment });
   const settings = await readInstanceConfiguration(instance, { onError, requireExistingIdentity: true });
@@ -162,13 +165,20 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     await import(new URL('../tools/database/migration-service.ts', import.meta.url).href);
   let environment = startup.serverSelection(process.env);
   let migration: MigrationControl | undefined;
-  const lifecycle = new SystemLifecycle<RunningProductionInstance>({
+  const lifecycle = new SystemLifecycle<Pick<RunningProductionInstance, 'networkHost' | 'close'>>({
     async start(ownership) {
       const selected = await environment;
       if (!migration && selected.MEDIAMANAGER_INSTANCE && selected.MEDIAMANAGER_POSTGRES_SCHEMA && selected.MEDIAMANAGER_POSTGRES) {
         migration = tools.createMigrationService(selected, selector);
       }
       const activation = await migration?.beforeStart();
+      if (selected.MEDIAMANAGER_INSTANCE) {
+        const receipt = await offlineHandoff(selected.MEDIAMANAGER_INSTANCE);
+        if (receipt) {
+          console.log('Offline handoff complete. Only the receipt is available. Stop MediaManager before starting the destination.');
+          return serveHandoff(selected.MEDIAMANAGER_INSTANCE, receipt);
+        }
+      }
       if (activation) {
         let next: RunningProductionInstance | undefined;
         try {

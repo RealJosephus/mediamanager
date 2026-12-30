@@ -245,7 +245,7 @@ export async function writeRowChunks(state: string, endpoint: BaselineEndpoint, 
 
 const optionalRows = (value: unknown, matches: (entry: unknown) => boolean) =>
   value == null || Array.isArray(value) && value.every(matches);
-function validateEntries(value: unknown): asserts value is ExchangeEntry[] {
+export function validateEntries(value: unknown): asserts value is ExchangeEntry[] {
   if (!Array.isArray(value)) throw new Error('Invalid migration field baseline');
   const entries: readonly unknown[] = value;
   for (const entry of entries) {

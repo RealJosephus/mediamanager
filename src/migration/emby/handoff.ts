@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { access, lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { rebaseSystemConfiguration } from '../instance-system-configuration.js';
-import { directory, exists, inside, inventory } from './files.js';
+import { directory, exists, inside, inventory, validateEntries } from './files.js';
 import type { ExchangeEndpoint, ExchangeEntry, ExchangeRow, ExchangeRows } from './exchange-contracts.js';
 import type { IdentityMap } from './identity-map.js';
 import { translatedKey } from './identities.js';
@@ -85,6 +85,7 @@ export function restoreDifference(source: ExchangeRows, mapping?: IdentityMap) {
     if (!base && !diff.set) throw new Error('Missing original handoff row');
     const value: ExchangeRow = { ...base, ...diff.set as ExchangeRow };
     if (Array.isArray(diff.unset)) for (const field of diff.unset) delete value[field];
+    validateEntries([[key, value]]);
     return [key, value];
   };
 }

@@ -9,7 +9,8 @@ import { equalsIgnoreCase } from '../../src/users/native.js';
 import { localFolders, mediaFoldersUnchanged } from '../../src/migration/library-storage-plan.js';
 import { exchangeMetadataRoot, metadataDirectory } from '../../src/migration/emby/assets.js';
 import { inspectExchangeInput, inspectMetadata } from '../../src/migration/metadata-inventory.js';
-import { directory, exists, fileHash, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
+import { directory, exists, fileHash, inside, readEmbyExportManifest, readEmbyImportManifest } from '../../src/migration/emby/files.js';
+import { artworkIdentity, nativeFingerprint } from '../../src/migration/emby/handoff.js';
 import { readExplicitPostgresSchema, readExplicitPostgresUrl } from './cli-common.ts';
 import { runEmby } from './emby.ts';
 import { checkUnusedMetadata, jellyfinInstallations } from './jellyfin-layout.ts';
@@ -186,8 +187,15 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       metadataOutput, ...size,
       metadata: review.paths.metadata, command: [...command, '--expect-server-id', review.serverId, '--stopped', 'confirmed'] };
   }
-  const needsTemplate = !inbound && !await readEmbyImportManifest(source);
-  let template = needsTemplate ? args['--template'] : undefined;
+  const lineage = inbound ? await readEmbyExportManifest(source) : await readEmbyImportManifest(source);
+  const reuse = input.reuse === true;
+  const returning = !inbound && lineage?.handoff?.kind === 'emby';
+  if (lineage && !!lineage.handoff !== reuse || reuse && (!inbound && !returning || args['--asset-roots'])) reject('handoff');
+  const previous = inbound && lineage?.handoff?.kind === 'postgres' ? env.MEDIAMANAGER_MIGRATION_PREVIOUS_SCHEMA : undefined;
+  if (inbound && lineage?.handoff && (!previous || previous === schema ||
+      previous === env.MEDIAMANAGER_POSTGRES_SCHEMA || readExplicitPostgresSchema({ '--schema': previous }) !== previous)) reject('previous-schema');
+  const needsTemplate = !inbound && (!lineage || returning);
+  let template = needsTemplate ? args['--template'] ?? (returning && args['--emby'] !== 'auto' ? args['--emby'] : undefined) : undefined;
   if (!inbound && (input.installation !== undefined || input.templateFolder !== undefined) && (!needsTemplate || template))
     reject('template');
   if (needsTemplate) {
@@ -208,7 +216,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
     if (inside(template, source) || inside(source, template) || inside(template, output) || inside(output, template))
       reject('overlap');
   }
-  const embyRoot = inbound ? source : template;
+  const embyRoot = inbound ? source : returning ? undefined : template;
   const details = embyRoot ? await runEmby('inspect', ['--source', embyRoot, '--accounts', 'list',
     ...template ? ['--compare-instance', source, ...pg] : []], env) : undefined;
   const restoredServerId = inbound ? details?.restoredServerId : undefined;
@@ -220,7 +228,13 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
   }
   const { metadata, revision, ...size } = await inspectExchangeInput(source, inbound ? 'emby' : 'jellyfin', artwork, !inbound)
     .catch(() => reject('artwork'));
-  if (input.metadataFolder !== undefined) {
+  if (reuse) {
+    const identity = await artworkIdentity(metadata).catch(() => reject('handoff-artwork'));
+    if (lineage?.handoff && lineage.handoff.artwork !== identity) reject('changed');
+    const live = args['--instance'];
+    if (inbound && live && (inside(metadata, live) || inside(live, metadata))) reject('overlap');
+  }
+  if (input.metadataFolder !== undefined || reuse && inbound) {
     const original = await exchangeMetadataRoot(source, 'emby');
     if (inside(source, original) && original !== metadata && await exists(original)) await checkUnusedMetadata(original);
   }
@@ -233,18 +247,22 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       reject('overlap');
   }
   const files = [revision];
+  const templateMetadata = returning ? metadata : args['--template-metadata-root'];
   if (template) {
-    const capture = await inspectExchangeInput(template, 'emby', args['--template-metadata-root'])
+    if (returning && await nativeFingerprint(template, metadata) !== lineage?.handoff?.catalog) reject('original-catalog');
+    const capture = await inspectExchangeInput(template, 'emby', templateMetadata)
       .catch(() => reject('artwork'));
     if (inside(capture.metadata, output) || inside(output, capture.metadata)) reject('overlap');
     files.push(capture.revision);
   }
   const serverId = inbound ? String(details!.identity) : await readServerIdentity(path.join(source, 'data/data'));
   const command = ['--source', source, '--output', output, ...pg, ...artworkFlags, ...flags(['--asset-roots']),
-    ...inbound ? flags(['--mount-contract']) : [], ...template ? ['--template', template, ...flags(['--template-metadata-root'])] : []];
-  return { ...base, ...manifest, source, serverId, restoredServerId, template, files, storage, metadata, metadataMode: 'convert',
-    ...size, metadataOutput: metadataDirectory(output, inbound ? 'jellyfin' : 'emby'),
-    databaseMode: 'exchange', counts: details?.counts, command };
+    ...reuse ? ['--metadata', 'reuse'] : [], ...previous ? ['--previous-schema', previous] : [],
+    ...inbound ? flags(['--mount-contract']) : [], ...template ? ['--template', template,
+      ...templateMetadata ? ['--template-metadata-root', templateMetadata] : []] : []];
+  return { ...base, ...manifest, source, serverId, restoredServerId, template, files, storage, metadata, metadataMode: reuse ? 'reuse' : 'convert',
+    ...size, metadataOutput: reuse ? metadata : metadataDirectory(output, inbound ? 'jellyfin' : 'emby'),
+    databaseMode: reuse ? inbound ? 'retained-source' : 'build-at-destination' : 'exchange', counts: details?.counts, command };
 }
 
 type Plan = Awaited<ReturnType<typeof planMigration>>;
@@ -268,7 +286,7 @@ export function reviewAccounts(plan: Plan, input: Input, keepOwner: boolean) {
     if (!secret.isWellFormed() || !clrTrim(secret) || secret !== input.repeat) reject('password');
     return { owner: owner.name, secret };
   }
-  if (plan.template) {
+  if (plan.template && plan.metadataMode !== 'reuse') {
     const users: Record<string, string> = {};
     const remaining = new Set(embyAccounts.map(a => a.id));
     for (const account of managerAccounts) {
@@ -283,14 +301,13 @@ export function reviewAccounts(plan: Plan, input: Input, keepOwner: boolean) {
 
 export function describePlan({ command: _command, files: _files, ...publicPlan }: Plan) {
   const storage = publicPlan.storage;
-  // Only count the reviewed source catalogs and artwork. An Emby import
-  // keeps the original pair for return in addition to the live artwork.
+  // Only count additional full copies of the reviewed catalogs and artwork.
   // Reflinks may save space, while conversion, private files and PostgreSQL
   // may need much more. This is advisory and never a peak-space guarantee.
   let copies: { estimatedCopyBytes: string; copySpaceWarning: boolean } | undefined;
   if ('metadataBytes' in publicPlan && typeof publicPlan.metadataBytes === 'string' &&
     typeof publicPlan.databaseBytes === 'string' && publicPlan.direction.startsWith('from-')) {
-    const database = publicPlan.databaseMode === 'reserved-source' ? 0n : BigInt(publicPlan.databaseBytes);
+    const database = ['reserved-source', 'retained-source'].includes(publicPlan.databaseMode) ? 0n : BigInt(publicPlan.databaseBytes);
     const artwork = BigInt(publicPlan.metadataBytes);
     const total = database + artwork * (publicPlan.metadataMode === 'reuse' ? 0n : publicPlan.metadataMode === 'convert' ? 2n : 1n);
     copies = { estimatedCopyBytes: total.toString(), copySpaceWarning: total > 0n && total >= BigInt(publicPlan.availableBytes) };

@@ -16,7 +16,7 @@ export interface MigrationActivation {
 
 export type LocalMigrationOwner = { name: string; verifier: string };
 export interface MigrationControl {
-  request(owner: string, input: Record<string, unknown>, localOwner?: LocalMigrationOwner, openSetup?: boolean): Promise<{
+  request(owner: string, input: Record<string, unknown>, localOwner?: LocalMigrationOwner, openSetup?: boolean, session?: string): Promise<{
     body: object; restart?: { commit(): void; cancel(): void };
   }>;
   beforeStart(): Promise<MigrationActivation | void>;
@@ -94,6 +94,7 @@ export function registerMigrationRoutes(add: RouteRegistrar, services: {
       auth.User.Policy.IsAdministrator && !auth.User.Policy.IsDisabled && !auth.User.MustUpdatePassword &&
       typeof auth.User.Password === 'string' && transferablePassword(auth.User.Password)
       ? { name: auth.User.Username, verifier: auth.User.Password } : undefined;
-    return respond(await migration.request(owner, body as Record<string, unknown>, localOwner));
+    const session = createHash('sha256').update(auth.Token).digest('hex');
+    return respond(await migration.request(owner, body as Record<string, unknown>, localOwner, false, session));
   }, { ...options, policy: 'RequiresElevation' });
 }

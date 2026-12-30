@@ -10,6 +10,7 @@ import { readXml } from '../../core/xml.js';
 import { equalsIgnoreCase, nativeGuid } from '../../users/native.js';
 import { parsePasswordHash, pendingPasswordUpgrade, transferablePassword, verifyPasswordHash } from '../../core/password.js';
 import { failureProperty } from '../../core/operation-failure.js';
+import { handoffDirectory } from '../offline-handoff.js';
 import { embyCatalog, jellyfinCatalog } from './catalog.js';
 import { CatalogStore, CatalogOverlay, catalogList, catalogMap, catalogSet, concatenate, select } from './catalog-store.js';
 import { changedRows } from './reconcile.js';
@@ -437,7 +438,7 @@ export async function exchange({
     };
     const approvedInputs = reviewedInputs ?? await readInputs();
     if (!direct) await cloneInstance(source, captured, sourceType, metadataRoot,
-      shared ? omitArtwork(source, shared, rebuild) : rebuild);
+      shared ? omitArtwork(source, shared, new Set([...(rebuild ?? []), handoffDirectory])) : rebuild);
     const preparationIssues = prepareSource ? await prepareSource(captured, jellyDb(captured), work) : [];
     await assertInput(captured, sourceType);
     const sourceDb = connect(captured, sourceType, sourceType !== 'jellyfin');
