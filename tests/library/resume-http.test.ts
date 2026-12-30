@@ -164,7 +164,7 @@ function resumeTest(name: string, run: (context: test.TestContext, dialect: stri
     { skip: dialect === 'postgres' && !process.env.MEDIAMANAGER_TEST_POSTGRES }, (t) => run(t, dialect));
 }
 
-resumeTest('Disconnecting resume and series readers cancels blocked catalog queries before the lock is released', async (t, dialect) => {
+resumeTest('Disconnecting library readers cancels blocked catalog queries before the lock is released', async (t, dialect) => {
   const { database, request, token, viewer } = await setup(t, dialect);
   const series = fixtureId('D', 1);
   await addFixtureItem(database, { id: series, type: 'Series', name: 'Cliffs', parentId: ids.movieFolder });
@@ -186,7 +186,14 @@ resumeTest('Disconnecting resume and series readers cancels blocked catalog quer
     await lock.query('LOCK TABLE ' + relation + ' IN ACCESS EXCLUSIVE MODE');
     for (const route of ['/UserItems/Resume?MediaTypes=Video', `/Users/${viewer.Id}/Items/Resume?MediaTypes=Video`,
       `/emby/Users/${viewer.Id}/Items/Resume?MediaTypes=Video`, '/Shows/NextUp', '/Shows/Upcoming',
-      `/Shows/${series}/Seasons`, `/Shows/${series}/Episodes`, `/emby/Shows/Missing?ParentId=${series}`]) {
+      `/Shows/${series}/Seasons`, `/Shows/${series}/Episodes`, `/emby/Shows/Missing?ParentId=${series}`,
+      `/emby/Shows/NextUp?SeriesId=${series}`, `/emby/AudioBooks/NextUp?AlbumId=${series}`,
+      `/Movies/Recommendations?UserId=${viewer.Id}`, '/UserViews', `/emby/Users/${viewer.Id}/Views`,
+      `/Items/Counts?UserId=${viewer.Id}`, '/emby/Items/Counts',
+      `/Users/${viewer.Id}/Items?IncludeItemTypes=Book&Recursive=true`,
+      `/Users/${viewer.Id}/Items?IncludeItemTypes=Photo,PhotoAlbum&Recursive=true`,
+      `/emby/Users/${viewer.Id}/Items?IncludeItemTypes=Audio&ParentId=${series}`,
+      `/Artists?UserId=${viewer.Id}`, `/MusicGenres?UserId=${viewer.Id}&IncludeItemTypes=Audio`]) {
       const controller = new AbortController();
       const pending = request(route, { token, signal: controller.signal })
         .then(response => response.status, (error: Error) => error.name);

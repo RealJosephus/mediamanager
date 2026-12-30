@@ -281,7 +281,7 @@ async function loadPostgresDiscoveryRowsByIds(database: RepositoryQuery, ids: re
 }
 
 /** Return only link-type presence for bounded parents, never their child rows. */
-export async function queryPostgresLinkTypes(database: RepositoryQuery, parentIds: readonly unknown[]) {
+export async function queryPostgresLinkTypes(database: RepositoryQuery, parentIds: readonly unknown[], { signal }: SignalOptions = {}) {
   const ids = [...new Set(parentIds.filter(nonemptyId).map(idKey))];
   if (!ids.length) return new Map<string, Set<number>>();
   const keyExpr = `replace(${nativeTextSql(database.schemaName).guidLower('"ParentId"')}, '-', '')`;
@@ -290,7 +290,7 @@ export async function queryPostgresLinkTypes(database: RepositoryQuery, parentId
       FROM ${qualified(database, 'LinkedChildren')}
       WHERE ${keyExpr} = ANY($1::text[])
       GROUP BY ${keyExpr}`,
-    values: [ids],
+    values: [ids], ...(signal && { signal }),
   });
   return new Map(result.rows.map(row => [row.Key, new Set(row.ChildTypes.map(Number))]));
 }

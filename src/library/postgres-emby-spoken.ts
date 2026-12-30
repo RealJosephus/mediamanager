@@ -9,7 +9,7 @@ import { dateText, guid, idKey, nonemptyId } from './records.js';
 import { spokenClient } from '../sessions/spoken-preferences.js';
 import { preferredAudioData } from './postgres-emby-continuation.js';
 
-type Access = { userId?: string; visibility?: ItemVisibility };
+type Access = { userId?: string; visibility?: ItemVisibility; signal?: AbortSignal };
 export type SpokenProjection = { dto: ItemDto; parentId: string; roots?: readonly string[] };
 
 // A virtual album and its directory must remain separately addressable.
@@ -20,14 +20,15 @@ export function spokenAlbumKey(folder: string) {
   return (BigInt('0x' + idKey(folder)) ^ albumMask).toString(16).padStart(32, '0');
 }
 
-export async function spokenFolderCandidates(db: PostgresDatabase, ids: readonly (string | undefined)[]) {
+export async function spokenFolderCandidates(db: PostgresDatabase, ids: readonly (string | undefined)[], signal?: AbortSignal) {
   const keys = [...new Set(ids.filter(nonemptyId).map(idKey))];
   if (!keys.length) return [];
   const sql = nativeTextSql(db.schemaName);
-  const { rows } = await db.client.query<{ key: string; folder: boolean }>(
-    `SELECT ${sql.guidKey('"Id"')} AS key, substring(${sql.projection('"Type"')} from '[^.]+$') = 'Folder' AS folder
+  const { rows } = await db.client.query<{ key: string; folder: boolean }>({
+    text: `SELECT ${sql.guidKey('"Id"')} AS key, substring(${sql.projection('"Type"')} from '[^.]+$') = 'Folder' AS folder
        FROM ${q(db.schemaName)}."BaseItems" WHERE ${sql.guidKey('"Id"')} = ANY($1::text[])`,
-    [[...keys, ...keys.map(spokenAlbumKey)]]);
+    values: [[...keys, ...keys.map(spokenAlbumKey)]], ...(signal && { signal }),
+  });
   const records = new Map(rows.map(row => [row.key, row.folder]));
   return keys.filter(key => !records.has(key)).map(spokenAlbumKey).filter(key => records.get(key)).map(guid);
 }
@@ -36,7 +37,8 @@ export async function authorizedSpokenFolders(db: PostgresDatabase, access: Acce
   const folders = new Map<string, string>();
   if (!ids.length) return folders;
   const plan = embySpokenAlbumPlan(db, access, ids);
-  const { rows } = await db.client.query<{ Id: Buffer }>(plan.text, [...plan.values]);
+  const { rows } = await db.client.query<{ Id: Buffer }>({ text: plan.text, values: [...plan.values],
+    ...(access.signal && { signal: access.signal }) });
   for (const row of rows) {
     const folder = guid(decodeNativeTextBytes(row.Id));
     folders.set(spokenAlbumKey(folder), folder);
@@ -97,10 +99,11 @@ async function projectBookViews(db: PostgresDatabase, access: Access, views: rea
   const sql = nativeTextSql(db.schemaName);
   const books = buildPostgresItemPageQuery(db, { includeitemtypes: ['AudioBook', 'Book'] },
     { ...access, scope: { topParentIds } });
-  const { rows } = await db.client.query<{ root: string; spoken: boolean }>(`WITH books AS (${books.text})
+  const { rows } = await db.client.query<{ root: string; spoken: boolean }>({ text: `WITH books AS (${books.text})
     SELECT ${sql.guidKey('i."TopParentId"')} AS root,
       bool_and(substring(${sql.projection('i."Type"')} from '[^.]+$') = 'AudioBook') AS spoken
-    FROM books b JOIN ${q(db.schemaName)}."BaseItems" i ON i."Id" = b."Id" GROUP BY 1`, [...books.values]);
+    FROM books b JOIN ${q(db.schemaName)}."BaseItems" i ON i."Id" = b."Id" GROUP BY 1`,
+    values: [...books.values], ...(access.signal && { signal: access.signal }) });
   const roots = new Map(rows.map(row => [row.root, row.spoken]));
   for (const { dto, roots: physical } of views) {
     const kinds = physical?.map(id => roots.get(idKey(id))) ?? [];
@@ -120,8 +123,9 @@ export async function attachEmbySpoken(db: PostgresDatabase, access: Access, pag
     sources.some(({ dto }) => dto.Type === 'Folder' && dto.UserData));
   const { rows } = await db.client.query<{ Id: Buffer; title: Buffer | null; ticks: string | null; parts: number;
     favorite: boolean | null; likes: boolean | null; finished: number; play_count: number; last_played: string | null;
-    artists: Buffer[] | null; authors: Buffer[] | null }>(
-    plan.text, [...plan.values]);
+    artists: Buffer[] | null; authors: Buffer[] | null }>({
+    text: plan.text, values: [...plan.values], ...(access.signal && { signal: access.signal }) });
+  access.signal?.throwIfAborted();
   const names = (values: Buffer[] | null) => [...new Set((values ?? []).flatMap(value =>
     decodeNativeTextBytes(value).split('|').filter(name => name.trim())))];
   const albums = new Map(rows.map(row => [idKey(decodeNativeTextBytes(row.Id)),

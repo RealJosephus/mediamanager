@@ -38,11 +38,11 @@ const nativeCountFields = new Map<string, CountField>(nativeItemTypes.flatMap(ty
 }));
 
 export async function queryPostgresLibraryCounts(database: PostgresDatabase,
-  { isFavorite, userId, visibility }: Omit<CountOptions, 'scope'> & { isFavorite?: boolean }) {
+  { isFavorite, userId, visibility, signal }: Omit<CountOptions, 'scope'> & { isFavorite?: boolean; signal?: AbortSignal }) {
   const plan = buildPostgresItemPageQuery(database, { excludelocationtypes: ['Virtual'], isfavorite: isFavorite }, {
     userId, visibility, countByType: true, includePlaceholderRows: true,
   });
-  const result = await database.client.query<CountByKindRow>({ text: plan.text, values: [...plan.values] });
+  const result = await database.client.query<CountByKindRow>({ text: plan.text, values: [...plan.values], ...(signal && { signal }) });
   const counts: CountValue = Object.fromEntries(Object.values(countedTypes).map(field => [field, 0]));
   counts.ItemCount = 0;
   for (const row of result.rows) {

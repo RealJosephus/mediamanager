@@ -67,7 +67,7 @@ export async function sectionItems({ library, liveTvRecordings }: SectionService
   const empty = { Items: [], TotalRecordCount: 0 };
   signal.throwIfAborted();
   if (type === 'userviews') {
-    const views = await library.getViews({}, { user, embyClient: true, projection: dto });
+    const views = await library.getViews({}, { user, embyClient: true, projection: dto, signal });
     const hidden = new Set(homeSection.excludedFolders.map(idKey));
     const visible = views.Items.filter(item => !hidden.has(idKey(item.Id)));
     const Items = visible.slice(startIndex, limit == null ? undefined : startIndex + limit).map(item => {

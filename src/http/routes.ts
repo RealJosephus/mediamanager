@@ -90,11 +90,11 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   queryLatestItems(input: DomainQuery, options: UserOptions): unknown;
   queryResumeItems(input: URLSearchParams, options: UserOptions & { activeItemIds: unknown[]; signal?: AbortSignal;
     emby?: { includeNextUp: boolean; signal: AbortSignal } }): PromiseLike<ItemQueryResult>;
-  getViews(input: DomainQuery, options: { user: UserSnapshot; embyClient?: boolean }): unknown;
+  getViews(input: DomainQuery, options: { user: UserSnapshot; embyClient?: boolean; signal: AbortSignal }): unknown;
   getViewGroupingOptions(user: UserSnapshot): unknown;
   getRoot(options: UserOptions): unknown;
   getAncestors(id: string | undefined, options: UserOptions & { embyClient?: boolean }): unknown;
-  queryItemCounts(input: DomainQuery, options: UserOptions & { embyClient?: boolean }): unknown;
+  queryItemCounts(input: DomainQuery, options: UserOptions & { embyClient?: boolean; signal: AbortSignal }): unknown;
   querySearchHints(input: DomainQuery, options: UserOptions & { signal: AbortSignal }): unknown;
   queryMovieRecommendations(input: DomainQuery, options: UserOptions & { signal: AbortSignal }): unknown;
   getItemRecord(id: string | undefined, options: UserOptions & { embyClient?: boolean }): PromiseLike<Parameters<typeof refreshItemDetail>[0]>;
@@ -1065,9 +1065,9 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     // Shutdown may have started during authentication or the user lookup.
     // Only views already admitted by the library can still use its providers.
     if (context.signal.aborted) return new HttpResult(503);
-    const page = await library.getViews(query, { user, ...(context.embyClient && { embyClient: true }) });
+    const page = await library.getViews(query, { user, signal: context.signal, ...(context.embyClient && { embyClient: true }) });
     return context.embyClient ? embyLibraryPage(page) : page;
-  });
+  }, { abortOnDisconnect: true });
   add('GET', ['/UserViews/GroupingOptions', '/Users/{userId}/GroupingOptions'], async context => {
     const userId = optionalRequestUserId(context);
     if (!userId || /^0{32}$/.test(userId)) throw httpError(400, 'Error processing request.');
@@ -1082,11 +1082,11 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
   });
   add('GET', '/Items/Counts', async context => {
     if (context.embyClient) return library.queryItemCounts({}, {
-      user: await requestUser(context, { required: false, currentEmbyUser: true }), embyClient: true,
+      user: await requestUser(context, { required: false, currentEmbyUser: true }), embyClient: true, signal: context.signal,
     });
     const isFavorite = boolean(context, 'isFavorite');
-    return library.queryItemCounts({ isFavorite }, { user: await optionalRequestUser(context) });
-  });
+    return library.queryItemCounts({ isFavorite }, { user: await optionalRequestUser(context), signal: context.signal });
+  }, { abortOnDisconnect: true });
   add('GET', '/Search/Hints', async context => {
     const searchTerm = query(context, 'searchTerm');
     if (!searchTerm || !clrTrim(searchTerm)) throw new BindingError('searchTerm', 'The searchTerm field is required.');
@@ -1107,7 +1107,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     };
     requireSupportedDtoFields(input, 'Movie recommendations');
     return library.queryMovieRecommendations(input, { user: await optionalRequestUser(context), signal: context.signal });
-  });
+  }, { abortOnDisconnect: true });
   add('GET', ['/Items/{itemId}', '/Users/{userId}/Items/{itemId}'], async context => {
     try {
       if (context.embyClient && !context.params.userId && context.params.itemId?.toLowerCase() === 'prefixes') {
