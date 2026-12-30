@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { PostgresDatabase } from './database/postgres.js';
 import { quoteIdentifier } from './database/model.js';
 import { createRuntime } from './runtime.js';
+import { failureProperty } from './core/operation-failure.js';
 import { readInstanceConfiguration } from './configuration.js';
 import { resolveProductionEnvironment, verifyProductionDatabaseContract } from './production-target.js';
 import type { ProductionEnvironment } from './production-target.js';
@@ -199,6 +200,15 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const stopSignals = ['SIGINT', 'SIGTERM'] as const;
   for (const signal of stopSignals) process.once(signal, stop);
   try { await lifecycle.run(); }
-  catch (error) { console.error(error); process.exitCode = 1; }
+  catch (error) {
+    const port = failureProperty(error, 'port');
+    const code = failureProperty(error, 'code');
+    if (code === 'EADDRINUSE' && typeof port === 'number')
+      console.error('Port ' + port + ' is already in use. Check for an existing server. Free the port or update the selected instance in config/network.xml while stopped, then restart.');
+    else if (['28P01', '28000', '3D000', '42501'].includes(String(code)))
+      console.error('PostgreSQL rejected access. Check the database name, role, password and schema permissions for the configured connection, then restart.');
+    else console.error(error);
+    process.exitCode = 1;
+  }
   finally { for (const signal of stopSignals) process.removeListener(signal, stop); }
 }

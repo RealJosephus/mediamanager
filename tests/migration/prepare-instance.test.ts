@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { createServer } from 'node:net';
 import path from 'node:path';
 import test from 'node:test';
 import { PostgresDatabase } from '../../src/database/postgres.js';
@@ -31,6 +32,22 @@ import { dropPostgresTestDatabase, postgresTestConnectionString } from '../datab
 import { exchangeFixture, exchangeId, stoppedEmby } from './emby-exchange-fixture.ts';
 
 export const requiredValidationServices = ['postgres'];
+
+test('first start gives a recovery path before creating an instance on a busy port', async t => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'mm-busy-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const env = { MEDIAMANAGER_DATA_DIR: root };
+  await assert.rejects(serverSelection(env), /MEDIAMANAGER_POSTGRES.*create a schema/);
+  const listener = createServer();
+  await new Promise<void>((resolve, reject) => listener.once('error', reject).listen(0, '127.0.0.1', resolve));
+  t.after(() => { listener.close(); });
+  const address = listener.address();
+  assert.ok(address && typeof address !== 'string');
+  await assert.rejects(serverSelection({ ...env, MEDIAMANAGER_POSTGRES: 'unused', MEDIAMANAGER_HTTP_PORT: String(address.port) }),
+    /MEDIAMANAGER_HTTP_PORT.*No instance was created/);
+  assert.equal(await exists(path.join(root, 'server')), false);
+  assert.equal(await exists(path.join(root, 'current.json')), false);
+});
 
 test('first start prepares one server, keeps credentials out of its selector and rejects ambiguous restarts', {
   skip: !postgresTestConnectionString, timeout: 90000,
