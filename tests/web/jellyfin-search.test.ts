@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { administrator } from './fixtures/dashboard/administrator.mts';
+import { installTitleIndex } from './fixtures/dashboard/title-index.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
 
@@ -13,6 +14,8 @@ test('Jellyfin Web searches a scanned film and its credits without widening a vi
   const { fixture, client, page: admin, signIn, check, verifyParentalMusic } = await administrator(t, undefined, 'search');
   const film = fixture.media?.item;
   assert.ok(film?.Id);
+  const indexed = await installTitleIndex(fixture);
+  const alias = await indexed(film.Name, film.Id);
   const folders = await (await fixture.administratorRequest('/Library/VirtualFolders')).json();
   const folder = folders.find((row: { Name: string }) => row.Name === fixture.media!.libraryName);
   assert.ok(folder?.ItemId);
@@ -81,7 +84,7 @@ test('Jellyfin Web searches a scanned film and its credits without widening a vi
     phase = 'search ' + term;
     const entries = ['/Items', '/Persons', '/Studios', '/Artists'].map(route => match(term, route));
     await input.fill(term);
-    const expected = [[film!.Name], ['Web feature lead'], ['Web feature studio'], []];
+    const expected = term === alias ? [[film!.Name], [], [], []] : [[film!.Name], ['Web feature lead'], ['Web feature studio'], []];
     for (const [index, entry] of (await Promise.all(entries)).entries()) {
       const url = new URL(entry.url());
       assert.equal(entry.status(), 200, url.pathname);
@@ -92,19 +95,33 @@ test('Jellyfin Web searches a scanned film and its credits without widening a vi
     }
     if (visible) {
       await results.locator('.card[data-id="' + film!.Id + '"]').first().waitFor();
-      for (const label of ['Web feature lead', 'Web feature studio']) {
+      for (const label of expected.slice(1).flat()) {
         await results.locator('.card').filter({ hasText: label }).first().waitFor();
       }
     } else {
-      await empty.waitFor();
+      await empty.filter({ hasText: term }).waitFor();
       assert.ok((await empty.innerText()).includes(term));
       assert.equal(await results.locator('.card').count(), 0);
     }
   }
+  async function searchIndex(visible: boolean) {
+    await query(alias, visible);
+    phase = 'check viewer hints against the independently indexed movie';
+    const response = await userRequest('/Search/Hints?' + new URLSearchParams({
+      UserId: user.Id, SearchTerm: alias, IncludeItemTypes: 'Movie', Limit: '1',
+    }));
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.TotalRecordCount, Number(visible));
+    assert.deepEqual(body.SearchHints.map(({ ItemId, Name }: { ItemId: string; Name: string }) => [ItemId, Name]),
+      visible ? [[film!.Id, film!.Name]] : []);
+  }
   await query('Web fe', true);
+  await searchIndex(true);
   phase = 'exclude the library';
   await setExcluded(true);
   await query('Web feat', false);
+  await searchIndex(false);
   phase = 'open the excluded film by identity';
   const direct = await userRequest('/Users/' + user.Id + '/Items/' + film.Id);
   assert.equal(direct.status, 200);
@@ -116,12 +133,15 @@ test('Jellyfin Web searches a scanned film and its credits without widening a vi
   phase = 'restore the library';
   await setExcluded(false);
   await query('Web featu', true);
+  await searchIndex(true);
   // Both choices have the same age score. Only the subscore changes. The
   // signed-in viewer must observe each policy without replacing the session.
   await admin.goto(parental);
   await verifyParentalMusic(user.Id, false);
   await setRating('TV-Y7', 0);
   await query('Web featur', false);
+  await searchIndex(false);
+  await indexed(film.Name, film.Id);
   const item = '/Items/' + film.Id;
   for (const [path, method] of [[account + item, 'GET'], [item + '/PlaybackInfo', 'GET'], [item + '/PlaybackInfo', 'POST'],
     [item + '/File', 'GET'], [item + '/File', 'HEAD']] as const) {
@@ -143,6 +163,7 @@ test('Jellyfin Web searches a scanned film and its credits without widening a vi
   assert.ok((await playback.json()).MediaSources.some((source: { Id: string }) => source.Id === film.Id));
   assert.equal((await userRequest(item + '/File', { method: 'HEAD' })).status, 200);
   await query('Web feature', true);
+  await searchIndex(true);
   phase = 'open search result';
   await results.locator('.card[data-id="' + film.Id + '"] .cardText a').first().click();
   await page.locator('#itemDetailPage:visible .nameContainer').filter({ hasText: film.Name }).waitFor();
