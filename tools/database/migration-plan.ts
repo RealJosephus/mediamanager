@@ -13,7 +13,7 @@ import { directory, exists, fileHash, inside, readEmbyExportManifest, readEmbyIm
 import { artworkIdentity, assertStoppedEmby, nativeFingerprint } from '../../src/migration/emby/handoff.js';
 import { readExplicitPostgresSchema, readExplicitPostgresUrl } from './cli-common.ts';
 import { runEmby } from './emby.ts';
-import { handoffDigest, previousHandoff } from './handoff-schema.ts';
+import { handoffDigest, previousHandoff, retainedPostgresBytes } from './handoff-schema.ts';
 import { checkUnusedMetadata, jellyfinInstallations } from './jellyfin-layout.ts';
 import { migrateInstance } from './migrate-instance.ts';
 import { planStorage } from './plan-storage.ts';
@@ -57,7 +57,9 @@ export async function installationChoices(args: MigrationOptions, direction: unk
 }
 
 function generation(plan: object) {
-  return JSON.stringify(plan, (name, value) => name === 'availableBytes' ? undefined : value);
+  // Both readings can fluctuate while the operator reviews the plan. Neither
+  // replaces the independent catalog, mount or source generation checks.
+  return JSON.stringify(plan, (name, value) => name === 'availableBytes' || name === 'retainedPostgresBytes' ? undefined : value);
 }
 async function identity(filename: string) {
   const state = await lstat(filename, { bigint: true });
@@ -129,7 +131,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
     if (inbound && folders.length && await exists(output + '.storage.json')) reject('exists');
   }
   const schema = readExplicitPostgresSchema({ '--schema': field(input.schema) });
-  readExplicitPostgresUrl({ '--postgres-url-env': pgVariable }, env);
+  const connection = readExplicitPostgresUrl({ '--postgres-url-env': pgVariable }, env);
   if (!inbound && !fresh && env.MEDIAMANAGER_POSTGRES_SCHEMA && schema !== env.MEDIAMANAGER_POSTGRES_SCHEMA)
     reject('schema');
   const pg = ['--schema', schema, '--postgres-url-env', pgVariable];
@@ -199,7 +201,8 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       !review.paths.metadata).catch(() => reject('artwork'));
     files.push(revision);
     return { ...review, ...base, ...manifest, source: inbound ? review.paths.data : source, template: undefined, files,
-      metadataOutput, ...size,
+      metadataOutput, ...size, ...!inbound && metadata === 'reuse' &&
+        { retainedPostgresBytes: await retainedPostgresBytes(connection, schema) },
       metadata: review.paths.metadata, command: [...command, '--expect-server-id', review.serverId, '--stopped', 'confirmed'] };
   }
   const lineage = inbound ? await readEmbyExportManifest(source) : await readEmbyImportManifest(source);
@@ -266,12 +269,14 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       reject('overlap');
   }
   const files = [revision];
+  let retainedEmbyBytes: string | undefined;
   const templateMetadata = returning ? metadata : args['--template-metadata-root'];
   if (template) {
     if (returning && await nativeFingerprint(template, metadata) !== lineage?.handoff?.catalog) reject('original-catalog');
     const capture = await inspectExchangeInput(template, 'emby', templateMetadata)
       .catch(() => reject('artwork'));
     if (inside(capture.metadata, output) || inside(output, capture.metadata)) reject('overlap');
+    if (returning) retainedEmbyBytes = capture.databaseBytes;
     files.push(capture.revision);
   }
   const serverId = inbound ? String(details!.identity) : await readServerIdentity(path.join(source, 'data/data'));
@@ -280,6 +285,8 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
     ...inbound ? flags(['--mount-contract']) : [], ...template ? ['--template', template,
       ...templateMetadata ? ['--template-metadata-root', templateMetadata] : []] : []];
   return { ...base, ...manifest, source, serverId, restoredServerId, template, files, storage, metadata, metadataMode: reuse ? 'reuse' : 'convert',
+    ...retainedEmbyBytes && { retainedEmbyBytes },
+    ...reuse && (!inbound || previous) && { retainedPostgresBytes: await retainedPostgresBytes(connection, previous ?? schema) },
     ...size, ...digest && { handoffDigest: digest }, metadataOutput: reuse ? metadata : metadataDirectory(output, inbound ? 'jellyfin' : 'emby'),
     databaseMode: reuse ? inbound ? 'retained-source' : 'build-at-destination' : 'exchange', counts: details?.counts, command };
 }

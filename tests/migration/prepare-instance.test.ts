@@ -1188,7 +1188,8 @@ test('a new production instance completes startup and keeps its identity and acc
       assert.equal(await offlineHandoff(result.instancePath), undefined);
       await mkdir(empty);
       const review = (await request({ action: 'review', direction: 'to-jellyfin', name: 'ReturnInPlace', reuse: true })).body as
-        { id: string; plan: { metadataOutput: string } };
+        { id: string; plan: { metadataOutput: string; retainedPostgresBytes: string } };
+      assert.ok(BigInt(review.plan.retainedPostgresBytes) > 0n);
       const shared = path.join(run.instancePath, 'data/metadata');
       assert.equal(review.plan.metadataOutput, shared);
       await rename(shared, shared + '-offline');

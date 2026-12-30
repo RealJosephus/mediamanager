@@ -5,6 +5,20 @@ import { PostgresDatabase } from '../../src/database/postgres.js';
 import { directory, fileHash, stateDirectory } from '../../src/migration/emby/files.js';
 import { readExplicitPostgresSchema } from './cli-common.ts';
 
+// Count each table, its indexes and its TOAST relation once. This measures
+// the existing installation, not an estimate for SQLite or the cluster WAL.
+export async function retainedPostgresBytes(connectionString: string, schema: string) {
+  const client = new pg.Client({ connectionString });
+  await client.connect();
+  try {
+    const { rows } = await client.query<{ bytes: string | null }>(
+      'SELECT sum(pg_catalog.pg_total_relation_size(c.oid))::text AS bytes ' +
+      'FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace ' +
+      "WHERE n.nspname IN ($1, $2) AND c.relkind IN ('r', 'm', 'S')", [schema, schema + '__mm']);
+    return rows[0]?.bytes ?? undefined;
+  } finally { await client.end(); }
+}
+
 // Keep the binding in the stopped schema's private control namespace.
 // Neither the browser nor an imported file can select a PostgreSQL schema.
 // The manifest seals the original server ID, field differences, private
