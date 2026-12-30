@@ -654,10 +654,19 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
     catch (error) { await close(); throw error; }
   }
   const change = async (definition: unknown, save = true, strictType?: string, recover = true,
-    { propagateRetireError = false, admissions }: { propagateRetireError?: boolean; admissions?: Admissions } = {}): Promise<StorageConfiguration> => {
+    { propagateRetireError = false, admissions, verifyFolder }: {
+      propagateRetireError?: boolean; admissions?: Admissions; verifyFolder?: string;
+    } = {}): Promise<StorageConfiguration> => {
     const candidate = await buildStorage(definition, { extensions, extensionAdmissions, configurationFile, portableMountContract,
       tolerateUnavailable: initializing || !save || !recover, strictType, spoolRoot: current?.fileSystem.spoolRoot, openPinnedRead, retainLazyStream });
     try {
+      if (verifyFolder !== undefined) {
+        const signal = AbortSignal.timeout(15_000);
+        const directory = candidate.mediaFileSystem.resolve(verifyFolder);
+        if ((await directory.adapter.stat(directory.path, { signal })).kind !== 'directory')
+          throw new TypeError('Expected a readable folder.');
+        await candidate.mediaFileSystem.readdir(verifyFolder, { signal });
+      }
       if (save && !initializing) await prepareConfiguration?.(candidate.fileSystem);
       if (save) await writePrivateJson(configurationFile, candidate.definition);
     } catch (error) { await retire(candidate); throw error; }
@@ -824,7 +833,9 @@ export async function createConfiguredStorage<Admission extends StorageChangeAdm
         if (!object(input) || typeof input.revision !== 'string') throw new TypeError('Expected a storage revision.');
         const owner = requireRevision(input.revision);
         const next = await managedConfiguration(configurationFile, owner, admitted(), input);
-        await change(next, true, undefined, true, { admissions });
+        const verifyFolder = input.action === 'create-library-source' && typeof input.identityRoot === 'string'
+          ? input.identityRoot : undefined;
+        await change(next, true, undefined, true, { admissions, verifyFolder });
         return managementView(currentOwner(), admitted());
       }, { admit: true }),
       updateDelivery: (input: unknown) => enqueue(async admissions => {

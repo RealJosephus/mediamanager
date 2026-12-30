@@ -102,6 +102,19 @@ export async function managedConfiguration(filename: string, owner: StorageInspe
   const next = structuredClone(owner.definition);
   const review = managementView(owner, extensions);
   switch (input.action) {
+    case 'create-library-source': {
+      // One reviewed change. Do not leave an orphaned connection if the
+      // mount conflicts or the adapter cannot read the selected folder.
+      const { identityRoot, style, caseSensitive, returnAccess, ...connection } = input;
+      if (typeof connection.id !== 'string' || !Array.isArray(connection.permissions) || connection.permissions.length)
+        throw new TypeError('Expected a read-only connection.');
+      await editInstance(filename, next, review, { ...connection, action: 'create-instance' });
+      editMount(owner, next, [{ id: connection.id, editable: true, available: true, writes: [] }], {
+        action: 'create-mount', instanceId: connection.id, identityRoot, style, caseSensitive, returnAccess,
+        purpose: 'library', root: '/', writes: [],
+      });
+      break;
+    }
     case 'create-instance': case 'update-instance': case 'remove-instance':
       await editInstance(filename, next, review, input);
       break;

@@ -6,6 +6,7 @@ import { failureProperty, withCleanup } from '../core/operation-failure.js';
 import { nativeDirectoryName } from '../library/native-path.js';
 import { clrTrim } from '../metadata/whitespace.js';
 import { ordinalIgnoreCaseEquals } from '../storage/ordinal-comparer.js';
+import { isWithin } from '../storage/paths.js';
 import type { Localization } from '../core/i18n.js';
 import type { StorageFileSystem } from '../storage/files.js';
 import type { IdentityAccessMap, IdentityPrefix } from '../storage/identity-mapping.js';
@@ -179,7 +180,19 @@ export function registerEnvironmentRoutes(add: RouteRegistrar, services: Environ
     const compare = new Intl.Collator(localization?.context?.culture || 'en-US').compare;
     return result.sort((left, right) => compare(left.Path, right.Path));
   }
-  add('GET', '/Environment/DirectoryContents', context => contents(context.queryInput, context.signal),
+  add('GET', '/Environment/DirectoryContents', async context => {
+    const allowed = queryValue(context.query, 'purpose') === 'library' ? services.libraryBrowseRoots?.() : undefined;
+    if (allowed) {
+      const { path } = context.queryInput;
+      const owner = storage();
+      if (!(await existingPath(owner, path, context.signal))?.isDirectory()) return notFound();
+      const resolved = owner.identityMap.resolve({ identityPath: path });
+      const root = browseRoots(owner).filter(prefix => isWithin(resolved, prefix.accessRoot))
+        .sort((a, b) => b.accessRoot.length - a.accessRoot.length)[0];
+      if (!root || !allowed.has(root.identityRoot)) return notFound();
+    }
+    return contents(context.queryInput, context.signal);
+  },
     { policy, bindQuery: bindDirectory });
   add('POST', '/Environment/DirectoryContents', context => context.embyClient
     ? contents(bindDirectory(directoryFields(context.body)), context.signal) : notFound(),

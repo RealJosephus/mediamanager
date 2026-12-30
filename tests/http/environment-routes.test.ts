@@ -54,7 +54,8 @@ async function fixture(t: import('node:test').TestContext) {
     return fixtureAuthentication(authentication, request, { IsAuthenticated: identity !== 'anonymous', IsApiKey: identity === 'apiKey', IsAdministrator: administrator || identity === 'apiKey',
       User: testDouble<NonNullable<import('../../src/users/authentication-service.js').AuthenticatedUser>>({ Policy: { IsAdministrator: administrator, EnableRemoteAccess: true }, AccessSchedules: [] }) });
   };
-  application = await createTestApplication({ configuration, authentication, fileSystem: new StorageFileSystem({ vfs, identityMap }) });
+  application = await createTestApplication({ configuration, authentication, fileSystem: new StorageFileSystem({ vfs, identityMap }),
+    libraryBrowseRoots: () => new Set(identities.map(row => row.root)) });
   await new Promise<void>((resolve, reject) => {
     application.server.once('error', reject);
     application.server.listen(0, '127.0.0.1', () => { application.server.off('error', reject); resolve(); });
@@ -73,6 +74,19 @@ async function fixture(t: import('node:test').TestContext) {
   return { request: <Value extends undefined | string | Record<string, string> | URLSearchParams | string[][]>(parameters: Value, identity?: string) => send('DirectoryContents', { parameters, identity }),
     send, configuration, identities, fileNames, unmapped, writableRoot, adapter, disk, vfs };
 }
+
+test('a library path must be a readable media directory, including during setup', async t => {
+  const value = await fixture(t);
+  value.configuration.IsStartupWizardCompleted = false;
+  const check = (path: string) => value.request({ path, purpose: 'library' }, 'anonymous');
+  for (const { root, api } of value.identities) {
+    assert.equal((await check(root)).status, 200);
+    assert.equal((await check(api.join(root, 'missing'))).status, 404);
+    assert.equal((await check(api.join(root, '10-file'))).status, 404);
+  }
+  assert.equal((await check(value.writableRoot)).status, 404);
+  assert.equal((await value.request({ path: value.writableRoot })).status, 200);
+});
 
 test('a nested mount exposes the same virtual parent to directory browsing and validation', async t => {
   const value = await fixture(t);

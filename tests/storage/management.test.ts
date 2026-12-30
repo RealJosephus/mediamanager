@@ -37,6 +37,30 @@ test('storage list editors accept hosts or origins according to the provider dec
   for (const editor of ['media-folders', 'unknown']) assert.throws(() => instanceSettings(declared(editor, [])), TypeError);
 });
 
+test('adding a library source publishes the connection and its readable mount together', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'library-source-'));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const filename = path.join(root, 'storage.json'), media = path.join(root, 'media');
+  const options = { portableMountContract: { mounts: [] } };
+  const storage = await openStorageFixture(t, filename, options);
+  const previous = storage.management();
+  const add = { action: 'create-library-source', revision: previous.revision, id: 'media', type: 'local',
+    values: { root: media, writable: false, createRoot: false }, permissions: [], secrets: {},
+    identityRoot: '/archive', style: 'posix', caseSensitive: true, returnAccess: 'Keep the folder mounted.' };
+  await assert.rejects(storage.manage(add));
+  assert.deepEqual(storage.management(), previous);
+  await mkdir(media);
+  await assert.rejects(storage.manage({ ...add, permissions: ['create'] }));
+  await assert.rejects(storage.manage({ ...add, identityRoot: '' }));
+  assert.deepEqual(storage.management(), previous);
+  const saved = await storage.manage(add);
+  assert.deepEqual(saved.mounts.find(row => row.instanceId === add.id)?.writes, []);
+  await assert.rejects(storage.manage(add));
+  await storage.close();
+  const reopened = await openStorageFixture(t, filename, options);
+  assert.deepEqual(await reopened.mediaFileSystem.readdir('/archive'), []);
+});
+
 test('a fresh production contract accepts a first read-only media root and reopens it without locking it', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'first-root-'));
   t.after(() => rm(root, { force: true, recursive: true }));
