@@ -18,6 +18,11 @@ const reviewedPluginImports = new Set([
   'import(pathToFileURL(path.join(directory,record.package.manifest.mediamanager.entry)).href)',
 ]);
 const reviewedResourceImports = new Map([
+  // Only the production entry point loads the two packaged database tools.
+  ['main.js', new Set([
+    "import(new URL('../tools/database/first-start.ts', import.meta.url).href)",
+    "import(new URL('../tools/database/migration-service.ts', import.meta.url).href)",
+  ])],
   // Kernel lease operations load the locked FFI only when acquiring on Darwin.
   ['migration/operation-lease.js', new Set(["import('koffi')"])],
   // The Windows host time-zone reader uses fixed system API bindings.
@@ -147,9 +152,11 @@ export function auditMediaExecutionSource(relative: string, source: string) {
     && key.callee.object.name === 'Symbol' && propertyName(key.callee) === 'for'
     && key.arguments.length === 1 && typeof staticText(key.arguments[0]) === 'string';
   walkSyntax(syntax, (node) => {
-    if (node.type === 'ImportExpression') assert.equal(relative === 'plugins/host.js'
-      && reviewedPluginImports.has(expression(node)) || reviewedResourceImports.get(relative)?.has(expression(node)) === true, true,
-    `${relative} must not use dynamic import outside the reviewed plugin entry loaders`);
+    if (node.type !== 'ImportExpression') return;
+    const specifier = relative === 'main.js' ? source.slice(node.start, node.end) : expression(node);
+    assert.equal(relative === 'plugins/host.js' && reviewedPluginImports.has(specifier)
+      || reviewedResourceImports.get(relative)?.has(specifier) === true, true,
+    `${relative} must not use dynamic import outside the reviewed entry points`);
   });
   const childProcessImports: Array<Extract<SyntaxNode, { type: 'ImportDeclaration' | 'ExportAllDeclaration' | 'ExportNamedDeclaration' }>> = [];
   let spawnCalls = 0;
@@ -324,6 +331,14 @@ test('plugin entry and resource exceptions remain limited to their reviewed expr
   for (const relative of reviewedResourceImports.keys()) {
     assert.throws(() => auditMediaExecutionSource(relative, "await import('node:child_process');"), /dynamic import/u);
     assert.throws(() => auditMediaExecutionSource(relative, 'await import(entry);'), /dynamic import/u);
+  }
+  for (const file of ['first-start', 'migration-service']) {
+    const startup = `await import(new URL('../tools/database/${file}.ts', import.meta.url).href);`;
+    assert.equal(auditMediaExecutionSource('main.js', startup), false);
+    assert.throws(() => auditMediaExecutionSource('library/query.js', startup), /dynamic import/u);
+    assert.throws(() => auditMediaExecutionSource('main.js', startup.replace(file, 'other')), /dynamic import/u);
+    assert.throws(() => auditMediaExecutionSource('main.js', startup.replace('import.meta.url', 'base')), /dynamic import/u);
+    assert.throws(() => auditMediaExecutionSource('main.js', startup.replace('new URL', 'newURL')), /dynamic import/u);
   }
   assert.equal(auditMediaExecutionSource('migration/operation-lease.js', "await import('koffi');"), false);
   assert.equal(auditMediaExecutionSource('http/local-time-zone.js', "const api = process.platform === 'win32' ? (await import('koffi')).default : undefined;"), false);
