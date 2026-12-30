@@ -263,7 +263,8 @@ export function createMigrationService(environment: ProductionEnvironment, selec
       }
       if (input.action === 'activate') {
         const active = task;
-        if (!active?.activation || active.owner !== owner || input.id !== active.id || active.result.state !== 'done')
+        if (!active?.activation || active.owner !== owner || input.id !== active.id ||
+            active.result.state !== 'done' && !(active.result.state === 'failed' && active.result.problem === 'startup'))
           return problem('changed');
         const activation = active.activation;
         if (input.confirm !== true || input.serverId !== activation.summary.serverId ||
@@ -284,10 +285,11 @@ export function createMigrationService(environment: ProductionEnvironment, selec
             active.activation = undefined;
             const receipt = active.result.receipt;
             active.result = { state: 'running' };
-            const failed = () => {
+            const failed = async () => {
+              active.activation = activation;
               active.result = { state: 'failed', problem: 'startup', receipt };
-              active.expires = Date.now() + 2 * life;
-              busy = false;
+              try { await remember(active); }
+              finally { busy = false; }
             };
             queued = async () => {
               try {
@@ -297,7 +299,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
                   if (active.resumable) await resume.clear(active.id).catch(() => undefined);
                 } };
               }
-              catch { failed(); }
+              catch { await failed(); }
             };
           },
         } };

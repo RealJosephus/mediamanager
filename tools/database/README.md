@@ -42,6 +42,8 @@ If the database import finishes while a media volume is offline, restore the mou
 
 During first setup, a resumable result survives closing the page or restarting the service. Reopen the original setup address, select the same import and continue to **Resume setup**. Read the `code` field of `setup-resume.json` in the original setup instance. Enter it only on that server. A successful reconnect replaces the code. Keep the file private and use the expiration recorded in it. The server verifies the selected installation, imported files, artwork and account set before offering the result. If the check fails, keep both installations and inspect the changes before proceeding.
 
+If the replacement cannot start, MediaManager keeps the original selection and attempts to reopen that server. Confirm its identity at the original address. Check the target port, media mounts and permissions in the server logs. After fixing the problem, reopen the saved result and approve the switch again. Use the latest resume code after a failed switch. This retries startup with the same imported database. If any reviewed settings, accounts or assets have changed, keep both instances and review them before making a new selection.
+
 Signed-in administrators can recheck mounts in their original session while the result is available. If the result has expired, a different mapping is needed, or the server has an older result without the mount review, use `instance:storage` on the imported instance. You do not need to import the database again.
 
 ## Keeping artwork with the catalog

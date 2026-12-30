@@ -115,6 +115,9 @@ export async function planActivation(selector: string, env: ProductionEnvironmen
   const network = settings.networkConfiguration;
   if (!network || !Number.isInteger(network.InternalHttpPort) || !network.InternalHttpPort) return;
   const previous = path.join(path.dirname(selector), 'previous-' + randomUUID() + '.json');
+  const previousContents = JSON.stringify(old, null, 2) + '\n';
+  const previousHash = createHash('sha256').update(previousContents).digest('hex');
+  let retained = false;
   const summary = { previous, serverId: settings.serverId, serverName: settings.serverName, disabledAccounts,
     ...!startup && accounts?.loginNames.length && { loginNames: accounts.loginNames },
     httpPort: network.InternalHttpPort, httpsPort: network.EnableHttps ? network.InternalHttpsPort : undefined,
@@ -125,6 +128,7 @@ export async function planActivation(selector: string, env: ProductionEnvironmen
     if (await privateFile(selector) !== selected || (await generation()).some((hash, i) => hash !== captured[i])
       || await artwork() !== captured[files.length])
       throw new ReviewError('changed');
+    if (retained && await privateFile(previous).catch(() => undefined) !== previousHash) throw new ReviewError('changed');
     if (JSON.stringify(await verifyAccounts()) !== JSON.stringify(accounts)) throw new ReviewError('changed');
     if (!await mediaFoldersUnchanged(media)) throw new ReviewError('mounts');
   };
@@ -134,7 +138,7 @@ export async function planActivation(selector: string, env: ProductionEnvironmen
   const resume = { generationId, media, loginAccountIds: result.loginAccountIds, owner, administratorIds: result.administratorIds };
   return {
     summary, verify, resume,
-    async prepare(failed: () => void): Promise<MigrationActivation> {
+    async prepare(failed: () => void | Promise<void>): Promise<MigrationActivation> {
       await verify();
       const staged = path.join(path.dirname(selector), '.' + randomUUID() + '.json');
       const provision = { ...env };
@@ -143,21 +147,27 @@ export async function planActivation(selector: string, env: ProductionEnvironmen
       try {
         const digest = await privateFile(staged);
         const environment = await resolveProductionEnvironment({ ...provision, MEDIAMANAGER_TARGET: staged });
-        const backup = await open(previous, 'wx', 0o600);
-        try {
-          await backup.writeFile(JSON.stringify(old, null, 2) + '\n');
-          await backup.sync();
-        } finally { await backup.close(); }
+        // A failed launch can be retried after the listener or mount is
+        // repaired. Keep the original rollback selection for this review.
+        if (!retained) {
+          const backup = await open(previous, 'wx', 0o600);
+          try {
+            await backup.writeFile(previousContents);
+            await backup.sync();
+          } finally { await backup.close(); }
+          retained = true;
+        }
         return {
           environment,
           async commit() {
-            if (await privateFile(selector) !== selected || await privateFile(staged) !== digest)
+            if (await privateFile(selector) !== selected || await privateFile(staged) !== digest ||
+                await privateFile(previous) !== previousHash)
               throw new ReviewError('changed');
             await rename(staged, selector);
           },
           async cancel() {
-            failed();
-            await rm(staged, { force: true });
+            try { await failed(); }
+            finally { await rm(staged, { force: true }); }
           },
         };
       } catch (error) {

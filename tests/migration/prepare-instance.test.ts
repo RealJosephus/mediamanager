@@ -1358,9 +1358,15 @@ test('a new production instance completes startup and keeps its identity and acc
   const missing = path.join(work, 'late-volume'), late = path.join(run.instancePath, 'data/root/default/Late');
   await mkdir(late, { recursive: true });
   await writeFile(path.join(late, 'folder.mblink'), missing);
-  // The earlier test used an ephemeral listener. Managed cutovers require
-  // a fixed port in the imported instance, even when testing without a listener.
-  await writeFile(path.join(run.instancePath, 'config/network.xml'), settings);
+  // Hold the imported listener through the first real cutover attempt.
+  const blocker = createServer(socket => socket.destroy());
+  await new Promise<void>((resolve, reject) => blocker.once('error', reject).listen(0, '127.0.0.1', resolve));
+  t.after(() => { if (blocker.listening) blocker.close(); });
+  const occupied = blocker.address();
+  assert.ok(occupied && typeof occupied !== 'string');
+  await writeFile(path.join(run.instancePath, 'config/network.xml'), settings.replaceAll('8176', String(occupied.port))
+    .replace('</NetworkConfiguration>', '<LocalNetworkAddresses><string>127.0.0.1</string></LocalNetworkAddresses>' +
+      '<AutoDiscovery>false</AutoDiscovery></NetworkConfiguration>'));
   const selector = path.join(work, 'current.json');
   const originalSelection = JSON.stringify({ instancePath: instance, postgresSchema: first,
     postgresUrlEnvironment: 'MEDIAMANAGER_POSTGRES', storageConfigurationPath: null });
@@ -1450,7 +1456,7 @@ test('a new production instance completes startup and keeps its identity and acc
   await initial.beforeStart();
   type Pending = { id: string; receipt: { output: string; schema: string; mediaReview?: string[]; storage?: string;
       mediaIssues?: { index: number; status: string }[] };
-    resumable: boolean; activation?: { serverId: string } };
+    resumable: boolean; state: string; problem?: string; activation?: { serverId: string; httpPort: number; previous: string } };
   const result = (await initial.request(owner, setupStatus)).body as Pending;
   assert.equal(result.resumable, true, JSON.stringify(result));
   await release(result.receipt.schema);
@@ -1512,9 +1518,61 @@ test('a new production instance completes startup and keeps its identity and acc
   const last = open();
   const final = (await last.request(owner, { ...setupStatus, resume: finalCode }, undefined, true)).body as Pending;
   assert.equal(final.activation?.serverId, prepared.serverId);
+  assert.equal(final.activation.httpPort, occupied.port);
   assert.deepEqual((await last.request(owner, retryFolder)).body, { problem: 'changed' });
-  await last.request(owner, { action: 'acknowledge', id: job, direction });
+  const switchRequest = { ...activate, id: job, direction };
+  const switchOnce = await last.request(owner, switchRequest);
+  assert.ok(switchOnce.restart);
+  switchOnce.restart.commit();
+  const attempt = await last.beforeStart();
+  assert.ok(attempt);
+  assert.equal(attempt.environment.MEDIAMANAGER_POSTGRES_SCHEMA, result.receipt.schema);
+  await assert.rejects(startProductionInstance({ environment: attempt.environment }), { code: 'EADDRINUSE', port: occupied.port });
+  await attempt.cancel();
+  const stopped = (await last.request(owner, setupStatus)).body as Pending;
+  assert.equal(stopped.state, 'failed');
+  assert.equal(stopped.problem, 'startup');
+  assert.deepEqual(stopped.activation, final.activation);
+  assert.deepEqual(stopped.receipt, final.receipt);
+  assert.equal(stopped.resumable, true);
+  assert.equal(await readFile(selector, 'utf8'), originalSelection);
+  await check(instance, first, false);
+  const backup = await readFile(final.activation.previous, 'utf8');
+  assert.deepEqual(JSON.parse(backup), JSON.parse(originalSelection));
+  await writeFile(final.activation.previous, '{}');
+  assert.deepEqual((await last.request(owner, switchRequest)).body, { problem: 'changed' });
+  await writeFile(final.activation.previous, backup);
+  const beforeRetry = await last.request(owner, switchRequest);
+  assert.ok(beforeRetry.restart);
+  beforeRetry.restart.commit();
+  const stagedAgain = await last.beforeStart();
+  assert.ok(stagedAgain);
+  await stagedAgain.cancel();
+  assert.equal(await readFile(final.activation.previous, 'utf8'), backup);
+  await new Promise<void>((resolve, reject) => blocker.close(error => error ? reject(error) : resolve()));
+  const retryCode = (await resume.load())!.code;
+  assert.notEqual(retryCode, finalCode);
+  const cold = open();
+  const retried = (await cold.request(fresh, { ...setupStatus, resume: retryCode }, undefined, true)).body as Pending;
+  assert.equal(retried.problem, 'startup');
+  assert.equal(retried.id, job);
+  assert.equal(retried.receipt.schema, result.receipt.schema);
+  assert.deepEqual((await cold.request(fresh, { ...switchRequest, confirm: false })).body, { problem: 'confirm' });
+  assert.deepEqual((await cold.request(owner, switchRequest)).body, { problem: 'changed' });
+  assert.equal(await readFile(selector, 'utf8'), originalSelection);
+  const approvedRetry = await cold.request(fresh, switchRequest);
+  assert.ok(approvedRetry.restart);
+  approvedRetry.restart.commit();
+  const activated = await cold.beforeStart();
+  assert.ok(activated);
+  const running = await startProductionInstance({ environment: activated.environment });
+  try {
+    await activated.commit();
+    const info = await fetch('http://127.0.0.1:' + occupied.port + '/System/Info/Public', { signal: t.signal });
+    assert.equal((await info.json()).Id, prepared.serverId);
+    assert.equal(JSON.parse(await readFile(selector, 'utf8')).postgresSchema, result.receipt.schema);
+  } finally { await running.close(); }
+  await check(result.receipt.output, result.receipt.schema, false, ready.receipt.storage);
   assert.equal(await resume.load(), undefined);
   assert.equal(await fileHash(file + '.detached'), original);
-  assert.equal(await readFile(selector, 'utf8'), originalSelection);
 });

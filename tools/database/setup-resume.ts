@@ -8,7 +8,7 @@ import { reopenStorage, ReviewError, type Job, type MigrationOptions, type Stora
 
 type Switch = NonNullable<Awaited<ReturnType<typeof planActivation>>>;
 type MountCheck = Pick<Switch['resume'], 'loginAccountIds' | 'administratorIds' | 'owner'> & { storage: StorageCheck };
-type RecordOnDisk = { code: string; id: string; direction: string; expires: number; source: string;
+type RecordOnDisk = { code: string; id: string; direction: string; expires: number; source: string; startupFailed?: true;
   receipt: NonNullable<Job['receipt']>; switchCheck?: Switch['resume']; mountCheck?: MountCheck };
 export type MigrationResult = { id: string; direction: string; expires: number; result: Job; activation?: Switch;
   recheck?: { (): Promise<boolean>; check: MountCheck; verify(): Promise<void> } };
@@ -33,9 +33,11 @@ export function setupResume(env: ProductionEnvironment, selector: string | undef
     await rm(file);
   }
   async function save(task: MigrationResult) {
-    if (task.result.state !== 'done' || !task.result.receipt || !task.activation && !task.recheck) return;
+    const retry = task.result.state === 'failed' && task.result.problem === 'startup' && task.activation;
+    if (task.result.state !== 'done' && !retry || !task.result.receipt || !task.activation && !task.recheck) return;
     const record: RecordOnDisk = { code: randomUUID(), id: task.id, direction: task.direction, expires: task.expires,
-      source, receipt: task.result.receipt, switchCheck: task.activation?.resume, mountCheck: task.recheck?.check };
+      source, receipt: task.result.receipt, switchCheck: task.activation?.resume, mountCheck: task.recheck?.check,
+      ...retry && { startupFailed: true } };
     const temp = path.join(instance, '.' + randomUUID() + '.tmp');
     const handle = await open(temp, 'wx', 0o600);
     try {
@@ -83,6 +85,7 @@ export function setupResume(env: ProductionEnvironment, selector: string | undef
     const result = { ...record.receipt as Destination, loginAccountIds, administratorIds };
     const activation = await planActivation(selector, env, result, workspace, owner, media, true);
     if (!activation || activation.resume.generationId !== generationId) throw new ReviewError('changed');
+    if (record.startupFailed) task.result = { state: 'failed', problem: 'startup', receipt: record.receipt };
     task.activation = activation;
   }
   async function clear(id: string) {
