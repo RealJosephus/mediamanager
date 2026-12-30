@@ -25,7 +25,11 @@ Before returning, compare each current folder with the original library path. Th
 
 An empty media directory may be a disconnected mount. Restore it and review again, or confirm that it should be empty. A changed directory identity or a newly empty folder during transfer prevents switching to the new server. Recheck the mount as the service account before starting a scan.
 
-If the database import finishes while a media volume is offline, restore the original mount at the reviewed path. Select **Recheck media folders** on the result page. This only checks the approved paths and creates missing read-only storage settings. The imported database stays in place. Switching still requires your approval. The operation is available in the same setup flow or to the same signed-in administrator while the result is open, for 30 minutes after the last check. For a different mapping or a closed result, use `instance:storage` on the imported instance.
+If the database import finishes while a media volume is offline, restore the mount at the reviewed path. Select **Recheck media folders**. This checks the approved paths and creates the missing read-only storage settings. The imported database stays in place. An intentionally empty folder must have been confirmed before import and must still be the same directory. Check each mount before retrying. Switching still requires your approval.
+
+During first setup, a resumable result survives closing the page or restarting the service. Reopen the original setup address, select the same import and continue to **Resume setup**. Read the `code` field of `setup-resume.json` in the original setup instance. Enter it only on that server. A successful reconnect replaces the code. Keep the file private and use the expiration recorded in it. The server verifies the selected installation, imported files, artwork and account set before offering the result. If the check fails, keep both installations and inspect the changes before proceeding.
+
+Signed-in administrators can recheck mounts in their original session while the result is available. If the result has expired, a different mapping is needed, or the server has an older result without the mount review, use `instance:storage` on the imported instance. You do not need to import the database again.
 
 ## Keeping artwork with the catalog
 
