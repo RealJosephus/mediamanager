@@ -150,8 +150,13 @@ test('migration review is bound to the operator and refuses replay, disconnectio
   const review = { action: 'review', direction: 'from-jellyfin', schema: 'setup', name: 'reviewed', compact: true };
   await mkdir(path.join(workspace, 'separate'));
   await writeFile(path.join(workspace, 'separate/poster.jpg'), 'selected artwork');
+  await writeFile(path.join(workspace, 'separate/film.NfO'), 'source sidecar');
+  await writeFile(path.join(workspace, 'separate/key.private'), 'opaque');
   const mappedArt = await request({ ...review, stopped: true, metadataFolder: 'separate' });
   assert.ok('metadata' in mappedArt.plan && mappedArt.plan.metadata === path.join(workspace, 'separate'));
+  assert.ok('metadataFormats' in mappedArt.plan);
+  assert.deepEqual(mappedArt.plan.metadataFormats, { JPG: 1, NFO: 1, other: 1 });
+  assert.ok(!JSON.stringify(mappedArt).includes('key.private'));
   await request({ action: 'cancel', id: mappedArt.id });
   const art = path.join(root, 'data/metadata/library/movie');
   await mkdir(art, { recursive: true });
@@ -350,6 +355,8 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
     plan: { originalLogins: boolean; embyAccounts: unknown[]; managerAccounts: unknown[]; output: string;
       metadataOutput: string; metadataFiles: number; metadataBytes: string; databaseBytes: string } };
   assert.equal(start.plan.metadataFiles, 1);
+  assert.ok('metadataFormats' in start.plan);
+  assert.deepEqual(start.plan.metadataFormats, { JPG: 1 });
   assert.equal(start.plan.metadataBytes, '11');
   assert.equal(start.plan.metadataOutput, path.join(start.plan.output, 'data/metadata'));
   assert.equal(Number(start.plan.databaseBytes), (await readFile(path.join(source, 'data/library.db'))).length +

@@ -4,6 +4,11 @@ import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { directory, exists } from '../../src/migration/emby/files.js';
 
+// Only known extensions may enter an unclaimed server's review. Arbitrary
+// suffixes, file names and paths stay private, including on an empty library.
+const formats = new Set(['JPG', 'JPEG', 'PNG', 'WEBP', 'GIF', 'BMP', 'TIF', 'TIFF', 'AVIF', 'HEIC', 'NFO', 'XML',
+  'BIF', 'TRICKPLAY', 'LRC', 'SRT', 'VTT', 'SSA', 'ASS', 'SUB', 'IDX', 'SUP']);
+
 function stamp(state: BigIntStats) {
   return [state.dev, state.ino, state.size, state.mtimeNs, state.ctimeNs].join('/');
 }
@@ -13,7 +18,8 @@ function stamp(state: BigIntStats) {
 // without making a second copy or reading every byte of a large artwork tree.
 export async function inspectMetadata(root: string, optional = false) {
   if (!path.isAbsolute(root)) throw new Error('An absolute metadata directory is required.');
-  if (optional && !await exists(root)) return { revision: 'absent', metadataFiles: 0, metadataBytes: '0' };
+  const metadataFormats: Record<string, number> = {};
+  if (optional && !await exists(root)) return { revision: 'absent', metadataFiles: 0, metadataBytes: '0', metadataFormats };
   const resolved = await directory(root);
   const digest = createHash('sha256');
   let bytes = 0n, metadataFiles = 0;
@@ -31,6 +37,9 @@ export async function inspectMetadata(root: string, optional = false) {
         else if (state.isFile()) {
           bytes += state.size;
           metadataFiles++;
+          const suffix = path.extname(file).slice(1).toUpperCase();
+          const format = formats.has(suffix) ? suffix : 'other';
+          metadataFormats[format] = (metadataFormats[format] ?? 0) + 1;
           digest.update(JSON.stringify(['file', path.relative(resolved, file), stamp(state)]));
         } else throw new Error('Metadata contains a symbolic link or special file.');
       }
@@ -39,5 +48,5 @@ export async function inspectMetadata(root: string, optional = false) {
     digest.update(JSON.stringify(['directory', path.relative(resolved, folder), stamp(expected)]));
   }
   await visit(resolved, await stat(resolved));
-  return { revision: digest.digest('hex'), metadataFiles, metadataBytes: bytes.toString() };
+  return { revision: digest.digest('hex'), metadataFiles, metadataBytes: bytes.toString(), metadataFormats };
 }
