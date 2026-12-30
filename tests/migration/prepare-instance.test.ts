@@ -1144,7 +1144,9 @@ test('a new production instance completes startup and keeps its identity and acc
         MEDIAMANAGER_POSTGRES: postgresTestConnectionString!, MEDIAMANAGER_POSTGRES_SCHEMA: next } }), /original writable metadata volume/);
       await rm(shared, { recursive: true });
       await rename(shared + '-offline', shared);
-      const execute = { action: 'execute', id: review.id, confirm: true, maintenance: true };
+      // The remount can change ctime even when the same volume comes back.
+      const fresh = (await request({ action: 'review', direction: 'to-jellyfin', name: 'ReturnInPlace', reuse: true })).body as { id: string };
+      const execute = { action: 'execute', id: fresh.id, confirm: true, maintenance: true };
       assert.deepEqual((await request(execute)).body, { problem: 'confirm' });
       const queued = await request({ ...execute, exclusive: true });
       assert.ok(queued.restart);

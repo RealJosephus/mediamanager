@@ -10,6 +10,7 @@ import { SchemaCompatibilityError } from '../../src/database/sqlite-schema.js';
 import type { ProductionEnvironment } from '../../src/production-target.js';
 import { directory, exists, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
 import { ChangedExchangeInput } from '../../src/migration/metadata-inventory.js';
+import { BlockedHandoff } from '../../src/migration/emby/exchange.js';
 import { beginHandoff } from '../../src/migration/offline-handoff.js';
 import { rememberHandoff } from './handoff-schema.ts';
 import { describePlan, executeMigration, installationChoices, planMigration, ReviewError, reviewAccounts, reviewEmptyFolders, reviewFolders, storageRecovery } from './migration-plan.ts';
@@ -417,7 +418,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
                   const reconnect = plan.direction === 'to-emby' && !await rememberHandoff(env.MEDIAMANAGER_POSTGRES!,
                     plan.schema, receipt.output).then(() => true, () => false);
                   const status = { id, direction: plan.direction, state: 'done' as const,
-                    receipt: { ...receipt, handedOff: true, metadata: plan.metadata, reconnect } };
+                    receipt: { ...receipt, handedOff: true, metadata: plan.metadata, reconnect, managedSetup: !!selector } };
                   await fence.seal({ session, expires: Date.now() + 2 * life, status });
                   active.result = status;
                   return;
@@ -429,7 +430,9 @@ export function createMigrationService(environment: ProductionEnvironment, selec
                 // and publish the instance. A staging folder is not live.
                 const published = plan.direction === 'to-jellyfin' ? path.join(plan.output, 'instance') : plan.output;
                 if (fence && !await exists(published)) await fence.cancel();
-                active.result = { state: 'failed', problem: issue(error) };
+                active.result = error instanceof BlockedHandoff
+                  ? { state: 'failed', problem: 'handoff-review', receipt: { report: error.report } }
+                  : { state: 'failed', problem: issue(error) };
               } finally {
                 delete input.password;
                 delete input.repeat;

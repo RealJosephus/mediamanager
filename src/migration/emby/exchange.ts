@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { channel } from 'node:diagnostics_channel';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { createInstanceSeed, writeInitialSettings, type StartupPreferences } from '../instance-seed.js';
@@ -58,6 +58,13 @@ export type ExchangeResult = ExchangeStats & {
   output: string; issues: number; conflicts: number; report: string;
   issueCounts: Record<ExchangeStatus, number>; loginReviews: number; loginAccountIds: string[]; loginNames?: string[]; playbackNotes: number;
 };
+export class BlockedHandoff extends Error {
+  readonly report: string;
+  constructor(report: string) {
+    super('Missing files or conflicting edits prevent a lossless handoff. No destination was published. Review ' + report);
+    this.report = report;
+  }
+}
 type ProviderIndex<Entry> = Map<string, Map<string, Entry>>;
 type InputAssets = CollectedAssets & { targetLibrary: string; libraryRoots: string[]; reviewedLibraries?: readonly ReviewedLibrary[] };
 type AssetPaths = Record<string, string>;
@@ -445,7 +452,7 @@ export async function exchange({
     await assertInput(captured, sourceType);
     const sourceDb = connect(captured, sourceType, sourceType !== 'jellyfin');
     let sourceId: string, targetId: string, baseline: Baseline | null, aliases: IdentityMap;
-    let inputAssets: InputAssets, pathMaps: EndpointPair<AssetPaths>;
+    let inputAssets: InputAssets, seedAssets: InputAssets, pathMaps: EndpointPair<AssetPaths>;
     let originalRows: ExchangeRows | undefined, handoff: Handoff | undefined;
     let retainedSourceColumns: ReturnType<typeof originCoverage> | undefined, importedMarkerReader: boolean;
     let excludedLibraryDirectories: ReadonlySet<string> | undefined;
@@ -523,7 +530,7 @@ export async function exchange({
         baseline = prior && prior.originIdentity === targetId ? prior.base : null;
         if (shared && prior && !baseline) throw new ChangedExchangeInput('The original server identity changed.');
         const targetLibrary = targetType === 'emby' ? '%RootFolderPath%' : libraryRoot(output, targetType);
-        const seedAssets: InputAssets = {
+        seedAssets = {
           ...collectedSeedAssets,
           reviewedLibraries,
           directory: shared ?? metadataDirectory(target, targetType),
@@ -772,6 +779,14 @@ export async function exchange({
       importedMarkerReader = targetType === 'jellyfin' && Boolean(committedDb.prepare(
         'SELECT 1 FROM MediaSegments WHERE SegmentProviderId=? LIMIT 1').get(markerProviderId));
       if (targetType === 'jellyfin') await readJellyfinLibraryOptions(committed, target);
+      if (shared && !issueCounts.missing) {
+        // A prior native row may refer to a file deliberately replaced by
+        // the live server. Check what survived reconciliation, never the
+        // obsolete pre-merge references from the stopped template.
+        await projectAssetRows(committed.rows, seedAssets, (status, ...details) => {
+          if (status === 'missing') report(status, ...details);
+        }, pathMaps.target, store);
+      }
       stats.targetRecords = committed.rows.size;
       const targetReceipt = receiptRows(committed.rows, previousTargetRows, retainedFields, retainedRows, store);
       rowChunks.target = await writeRowChunks(state, 'target', originalRows ? differenceRows(targetReceipt, originalRows, aliases) : targetReceipt);
@@ -801,6 +816,15 @@ export async function exchange({
     );
     const assets = { ...metadata, libraries: libraryAssets, paths: pathMaps,
       libraryRoots: { source: inputAssets.libraryRoots, target: [libraryRoot(output, targetType)] } };
+    const loginReviews = loginAccountIds.length;
+    const header = { direction, sourceId, targetId, retainedSourceColumns, ...stats, issueCounts, loginReviews, playbackNotes };
+    if (shared && (issueCounts.missing || issueCounts.conflict)) {
+      // Leave only a private diagnostic. In particular do not commit an
+      // inbound PG schema or fence the current writer behind a broken return.
+      const review = path.join(path.dirname(output), 'handoff-review-' + randomUUID() + '.json');
+      await writeFile(review, reportJson(), { flag: 'wx', mode: 0o600 });
+      throw new BlockedHandoff(review);
+    }
     // This is the last consumer of the private input path. No PostgreSQL
     // commit is allowed until the entire return generation has been sealed.
     const inputHash = prepareTarget
@@ -822,8 +846,6 @@ export async function exchange({
     );
     // Copying and hashing the origin precedes the PG commit. A rename failure
     // after that point leaves a complete, identifiable directory for recovery.
-    const loginReviews = loginAccountIds.length;
-    const header = { direction, sourceId, targetId, retainedSourceColumns, ...stats, issueCounts, loginReviews, playbackNotes };
     function* reportJson() {
       yield JSON.stringify(header).slice(0, -1) + ',"issues":[';
       let buffer = '', separator = '';

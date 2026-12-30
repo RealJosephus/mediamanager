@@ -709,6 +709,13 @@ test('a stopped Emby installation hands its one artwork tree to PostgreSQL and b
   await writeFile(path.join(source, 'data/device.txt'), 'unrelated server');
   await assert.rejects(handBack(), /unchanged, stopped original/);
   await writeFile(path.join(source, 'data/device.txt'), 'catalog-test');
+  await rename(poster, poster + '-missing');
+  await assert.rejects(handBack(), /prevent a lossless handoff/);
+  await absent(returned);
+  const reviews = (await readdir(dir)).filter(name => /^handoff-review-.*\.json$/u.test(name));
+  assert.equal(reviews.length, 1);
+  assert.ok(JSON.parse(await readFile(path.join(dir, reviews[0]), 'utf8')).issueCounts.missing > 0);
+  await rename(poster + '-missing', poster);
   await writeFile(poster, 'new image');
   await client.query(`UPDATE ${q(schema)}."BaseItems" SET "Name"='New title' WHERE "Name"='Mountain'`);
   await handBack();
