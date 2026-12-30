@@ -681,7 +681,7 @@ export function videoStreamPlan(video: Omit<VideoStream, 'Index' | 'Type'>, sour
 ): VideoPlan | undefined {
   const inputCodec = normalizeCodec(video.Codec);
   const codecs = list(request.VideoCodec).map(normalizeCodec);
-  const copyBitrate = outputVideoBitrate(video, request, codecs[0]);
+  const copyBitrate = outputVideoBitrate(video, request, inputCodec);
   const [colorRange, range] = videoColorRange(video);
   const rangeType = lower(video.VideoRangeType ?? range);
   const ranges = lower(request.VideoRangeType || option(request, inputCodec, 'rangetype')).split(/[|,]/u).filter(Boolean);
@@ -690,19 +690,35 @@ export function videoStreamPlan(video: Omit<VideoStream, 'Index' | 'Type'>, sour
     return { codec: inputCodec, encoder: 'copy', width: video.Width, height: video.Height, frameRate: frameRate(video), bitrate: copyBitrate,
       profile: video.Profile, level: video.Level, hdr };
   }
-  const codec = codecs.find(name => allowed.includes(name) && ['h264', 'hevc', 'av1', 'vp8', 'vp9', 'mpeg4', 'mpeg2video'].includes(name));
-  if (!codec || request.PermitVideoEncoding === false || video.IsExternal || video.Path) return;
-  const bitrate = outputVideoBitrate(video, request, codec);
+  if (request.PermitVideoEncoding === false || video.IsExternal || video.Path) return;
   if ([request.Width, request.Height, request.MaxWidth, request.MaxHeight].some(value => value != null
     && (!Number.isInteger(value) || value < 2))) return;
   const rate = frameRate(video);
   const validRate = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
   const explicitRate = validRate(request.Framerate), maxRate = validRate(request.MaxFramerate);
   const requestedRate = explicitRate ?? (maxRate != null && Number(rate) > maxRate ? maxRate : undefined);
-  const resized = videoResolution(video, request, requestedRate ?? rate, codec, bitrate);
-  const selected = videoHardware(video, source.VideoType ?? 'VideoFile', codec, resized, configuration, capabilities, { version });
-  const encoder = softwareEncoderAliases[selected.encoder] ?? selected.encoder;
-  if (capabilities.encoders && !capabilities.encoders.includes(encoder)) return;
+  // Jellyfin's ShiftVideoCodecsIfNeeded rotates a disfavored prefix. A
+  // single requested codec remains usable, as do HEVC and AV1 stream copies.
+  const candidates = codecs.filter(name => allowed.includes(name) && ['h264', 'hevc', 'av1', 'vp8', 'vp9', 'mpeg4', 'mpeg2video'].includes(name));
+  const first = candidates.findIndex(name => (name !== 'av1' || configuration.AllowAv1Encoding)
+    && (name !== 'hevc' || configuration.AllowHevcEncoding));
+  if (first > 0) candidates.push(...candidates.splice(0, first));
+  const selectEncoder = () => {
+    for (const codec of candidates) {
+      const target = outputVideoBitrate(video, request, codec);
+      const resized = videoResolution(video, request, requestedRate ?? rate, codec, target);
+      const selected = videoHardware(video, source.VideoType ?? 'VideoFile', codec, resized, configuration, capabilities, { version });
+      const encoder = softwareEncoderAliases[selected.encoder] ?? selected.encoder;
+      if (capabilities.encoders && !capabilities.encoders.includes(encoder)) continue;
+      // An unknown input rate can expose the client's entire network budget.
+      // SVT-AV1 rejects targets above 100,000 kb/s during initialization.
+      const bitrate = encoder === 'libsvtav1' ? Math.min(target, 100_000_000) : target;
+      return { codec, encoder, selected, resized, bitrate };
+    }
+  };
+  const output = selectEncoder();
+  if (!output) return;
+  const { codec, encoder, selected, resized, bitrate } = output;
   const rawProfile = formatProfile(list(request.Profile ?? option(request, codec, 'profile'))[0]);
   let profile = codecProfiles[codec]?.includes(rawProfile) ? rawProfile : undefined;
   if (profile === 'extended' || profile === 'main10') profile = 'main';

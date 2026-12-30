@@ -19,7 +19,7 @@ import { leaseDiscInput, resolveDiscInput } from '../media-execution/disc-input.
 import { getEncodingThreadCount } from './media-encoder.js';
 import { hlsArguments } from '../media-execution/streaming.js';
 import { stageSubtitleBurn } from '../media-execution/subtitle-burn.js';
-import { normalizeTranscodingLevel, outputVideoBitrate } from '../media-execution/video.js';
+import { normalizeTranscodingLevel } from '../media-execution/video.js';
 import { hasStreamType, mediaStreams, requireVirtualMediaPath } from '../media-execution/input.js';
 import { matchesTranscodeJob as matchesJob, transcodingInfo } from './transcode-jobs.js';
 import { TranscodeCache } from './transcode-cache.js';
@@ -516,7 +516,7 @@ export function masterPlaylist(source: HlsSource, options: HlsOptions = {}, quer
   const level = (videoCopied ? videoOutput.level : undefined) ?? transcodedPlaylistLevel(videoOutput?.codec, options);
   const videoCodec = playlistVideoCodec(videoOutput?.codec, profile, level, videoCopied ? video : undefined);
   const audioCodec = playlistAudioCodec(audioOutput, audio, options);
-  const bitrate = outputVideoBitrate(video, options, videoOutput?.codec) + (audioOutput?.encoder === 'copy'
+  const bitrate = (videoOutput?.bitrate ?? 0) + (audioOutput?.encoder === 'copy'
     ? audioBitrate(audio, video ? options : { ...options, AudioCodec: 'copy' }) : audioOutput?.bitrate ?? 0);
   const ranges: readonly string[] = video ? videoCopied ? videoColorRange(video) : ['SDR', 'SDR'] : ['Unknown', 'Unknown'];
   const [range, rangeType] = ranges;
@@ -833,8 +833,8 @@ export class HlsService {
   hasJob(playSessionId?: string | null) { return this.jobs.hasJob(playSessionId); }
   getTranscodingInfo(deviceId?: string | null) { return this.jobs.getTranscodingInfo(deviceId); }
   #describe(job: HlsJob | HlsActivity) {
-    const { video, audio, audioOutput } = job.plan;
-    const bitrate = outputVideoBitrate(video, job.options, job.plan.videoOutput?.codec)
+    const { videoOutput, audio, audioOutput } = job.plan;
+    const bitrate = (videoOutput?.bitrate ?? 0)
       + (audioOutput?.encoder === 'copy' ? audioBitrate(audio, job.options) : audioOutput?.bitrate ?? 0);
     return transcodingInfo(job.plan, job.options, job.progress, this.getEncodingOptions().HardwareAccelerationType, bitrate);
   }

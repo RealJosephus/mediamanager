@@ -17,7 +17,7 @@ import { defaultConfiguration } from '../../src/core/configuration-xml.js';
 import { audioArguments, audioStreamPlan } from '../../src/media-execution/audio.js';
 import { remuxArguments, remuxPlan } from '../../src/media-execution/streaming.js';
 import { captureMediaProcess } from '../../src/media-execution/process.js';
-import { finalVideoSurface, outputVideoBitrate, videoStreamPlan } from '../../src/media-execution/video.js';
+import { finalVideoSurface, outputVideoBitrate, videoArguments, videoStreamPlan } from '../../src/media-execution/video.js';
 import { HlsService } from '../../src/playback/hls.js';
 import { hasLegacyHlsPlaylist, isLegacyHlsSegmentForPlaylist } from '../../src/playback/legacy-hls-cache.js';
 import { registerLegacyHlsCacheRoutes } from '../../src/http/legacy-hls-cache-routes.js';
@@ -420,6 +420,32 @@ test('D11-10: trickplayPlaylist enforces user visibility via library.getItemReco
   }, itemId, 320, { user: testDouble<NonNullable<import('../../src/users/user-contracts.js').UserSnapshot>>({ Id: 'u1' }), token: 'tok' }));
   assert.equal(response.status, 404);
   assert.equal(dbQueried, false);
+});
+
+test('live Web video respects encoder preferences, available encoders and the SVT-AV1 rate ceiling', () => {
+  const video = { Codec: 'h264', Width: 320, Height: 180, AverageFrameRate: 24 };
+  const request = { VideoCodec: 'av1,h264,vp9', VideoBitRate: 1_608_769_573, AllowVideoStreamCopy: false };
+  const allowed = ['av1', 'h264', 'vp9', 'hevc'];
+  const plan = (options = request, configuration = defaultConfiguration('encoding'), encoders = ['libsvtav1', 'libx264', 'libx265']) =>
+    videoStreamPlan(video, { VideoType: 'VideoFile' }, options, allowed, { configuration, capabilities: { ...baseCapabilities, encoders } });
+  assert.equal(plan()?.encoder, 'libx264');
+  const both = { ...request, VideoCodec: 'hevc,av1,h264' };
+  assert.equal(plan(both)?.encoder, 'libx264');
+  assert.equal(plan(both, { ...defaultConfiguration('encoding'), AllowHevcEncoding: true })?.encoder, 'libx265');
+  const enabled = { ...defaultConfiguration('encoding'), AllowAv1Encoding: true };
+  assert.equal(plan(request, enabled, ['libx264'])?.encoder, 'libx264');
+  assert.equal(plan({ ...request, VideoCodec: 'av1' })?.encoder, 'libsvtav1');
+  assert.equal(plan({ ...request, VideoCodec: 'av1,hevc' })?.encoder, 'libsvtav1');
+  const av1 = plan(request, enabled);
+  assert.ok(av1);
+  assert.equal(av1.encoder, 'libsvtav1');
+  assert.equal(av1.bitrate, 100_000_000);
+  const args = videoArguments(av1, { hls: true, event: true });
+  assert.equal(args[args.indexOf('-b:v') + 1], '100000000');
+  assert.equal(args[args.indexOf('-bufsize') + 1], '200000000');
+  assert.equal(plan({ ...request, VideoBitRate: 1_500_000 }, enabled)?.bitrate, 1_500_000);
+  assert.equal(videoStreamPlan({ ...video, Codec: 'av1', BitRate: 2_500_000 }, { VideoType: 'VideoFile' },
+    { ...request, AllowVideoStreamCopy: true }, allowed)?.encoder, 'copy');
 });
 
 test('D11-11: videoStreamPlan computes bitrate and resolution from selected fallback codec', () => {
