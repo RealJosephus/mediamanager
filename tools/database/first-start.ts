@@ -23,6 +23,32 @@ export function managedSelector(input: ProductionEnvironment) {
   return path.join(applicationData(input), 'current.json');
 }
 
+const sourceHint = '.mediamanager-setup-source.json';
+
+// Keep only the reviewed workspace child name, never an arbitrary path,
+// credential, or schema from a return receipt. Discovery is a suggestion
+// and the normal stopped-source and volume checks still apply.
+async function setupSelection(env: ProductionEnvironment, base: string, target: string) {
+  const selected = await resolveProductionEnvironment({ ...env, MEDIAMANAGER_TARGET: target });
+  const instance = selected.MEDIAMANAGER_INSTANCE!;
+  if (path.dirname(instance) !== base || !/^setup-[a-f0-9]{24}$/u.test(path.basename(instance))) return selected;
+  const file = path.join(instance, 'config', sourceHint);
+  if (!await exists(file)) return selected;
+  if (!(await lstat(file)).isFile() || await realpath(file) !== file) throw new Error('Invalid setup source hint.');
+  const { direction, folder } = JSON.parse(await readFile(file, 'utf8'));
+  if (!['to-emby', 'to-jellyfin'].includes(direction) || !validFolder(folder)) throw new Error('Invalid setup source hint.');
+  const emby = direction === 'to-emby';
+  const name = emby ? 'MEDIAMANAGER_MIGRATION_EMBY' : 'MEDIAMANAGER_MIGRATION_JELLYFIN';
+  if (selected[name] && selected[name] !== 'auto') return selected;
+  const workspace = selected.MEDIAMANAGER_MIGRATION_WORKSPACE || base;
+  const source = path.join(workspace, folder, ...emby ? [] : ['instance']);
+  return { ...selected, [name]: source };
+}
+
+function validFolder(value: unknown): value is string {
+  return typeof value === 'string' && /^[\p{Letter}\p{Number}](?:[\p{Letter}\p{Number} _-]{0,62}[\p{Letter}\p{Number}_-])?$/u.test(value);
+}
+
 // Check the local HTTP port before creating a database or instance. The
 // actual listener still binds exclusively and handles a later conflict.
 async function checkPort(port: number) {
@@ -55,9 +81,10 @@ export async function serverSelection(input: ProductionEnvironment, afterHandoff
   const target = path.join(base, 'current.json');
   let instance = path.join(base, 'server');
   let old: string | undefined, previous: string | undefined;
+  let hint: { direction: string; folder: string } | undefined;
   if (await exists(target)) {
     if (!(await lstat(target)).isFile() || await realpath(target) !== target) throw new Error('Invalid MediaManager target file.');
-    if (!afterHandoff) return resolveProductionEnvironment({ ...env, MEDIAMANAGER_TARGET: target });
+    if (!afterHandoff) return setupSelection(env, base, target);
     // This is an explicit, local installer action. An ordinary restart must
     // never expose a fresh unclaimed wizard or open the stopped database.
     old = await readFile(target, 'utf8');
@@ -68,6 +95,14 @@ export async function serverSelection(input: ProductionEnvironment, afterHandoff
       (saved.status.receipt as { handedOff?: unknown })?.handedOff !== true || old !== await readFile(target, 'utf8'))
       throw new Error('A completed offline handoff is required before reopening setup.');
     previous = path.join(source, handoffDirectory, 'previous-target.json');
+    const { direction, receipt } = saved.status;
+    const output = (receipt as { output?: unknown }).output;
+    if (typeof output === 'string' && path.isAbsolute(output)) {
+      const workspace = env.MEDIAMANAGER_MIGRATION_WORKSPACE || base;
+      const emby = direction === 'to-emby';
+      const folder = path.relative(workspace, emby ? output : path.dirname(output));
+      if (validFolder(folder) && (emby || path.basename(output) === 'instance')) hint = { direction, folder };
+    }
     // Concurrent callers of this same receipt must compete for one mkdir.
     const key = createHash('sha256').update(saved.status.id).digest('hex').slice(0, 24);
     instance = path.join(base, 'setup-' + key);
@@ -88,9 +123,10 @@ export async function serverSelection(input: ProductionEnvironment, afterHandoff
   if (!result.verified || result.schema !== schema || result.instancePath !== instance) throw new Error('First start failed verification.');
   if (previous && old) {
     if (old !== await readFile(target, 'utf8')) throw new Error('The active server changed during setup.');
+    if (hint) await writeFile(path.join(instance, 'config', sourceHint), JSON.stringify(hint), { mode: 0o600, flag: 'wx', flush: true });
     await writeFile(previous, old, { mode: 0o600, flag: 'wx', flush: true });
   }
   await publishProductionTarget(target, { instancePath: instance, postgresSchema: schema,
     storageConfigurationPath: null, postgresUrlEnvironment: 'MEDIAMANAGER_POSTGRES' }, { environment: env });
-  return resolveProductionEnvironment({ ...env, MEDIAMANAGER_TARGET: target });
+  return setupSelection(env, base, target);
 }

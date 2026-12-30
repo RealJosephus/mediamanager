@@ -159,8 +159,10 @@ test('first start prepares one server, keeps credentials out of its selector and
   const outbound = await readFile(selector, 'utf8');
   const stopped = await beginHandoff(output);
   await assert.rejects(serverSelection(env, true), /interrupted/);
+  const delivered = path.join(root, 'Latest Library', 'instance');
+  await mkdir(delivered, { recursive: true });
   await stopped.seal({ session: 'f'.repeat(64), expires: Date.now() - 1, status: {
-    id: randomUUID(), direction: 'to-jellyfin', state: 'done', receipt: { handedOff: true } } });
+    id: randomUUID(), direction: 'to-jellyfin', state: 'done', receipt: { handedOff: true, output: delivered } } });
   assert.equal((await serverSelection(env)).MEDIAMANAGER_POSTGRES_SCHEMA, second);
   await assert.rejects(startProductionInstance({ environment: await serverSelection(env) }), /handed off/);
   const clean = await serverSelection(env, true);
@@ -168,6 +170,10 @@ test('first start prepares one server, keeps credentials out of its selector and
   t.after(async () => dropPostgresTestDatabase(await PostgresDatabase.open({ connectionString: env.MEDIAMANAGER_POSTGRES, schema: fresh })));
   assert.notEqual(fresh, second);
   assert.equal(path.dirname(clean.MEDIAMANAGER_INSTANCE!), root);
+  assert.equal(clean.MEDIAMANAGER_MIGRATION_JELLYFIN, delivered);
+  assert.equal((await serverSelection(env)).MEDIAMANAGER_MIGRATION_JELLYFIN, delivered);
+  const override = { ...env, MEDIAMANAGER_MIGRATION_JELLYFIN: output };
+  assert.equal((await serverSelection(override)).MEDIAMANAGER_MIGRATION_JELLYFIN, output);
   assert.equal((await serverSelection(env)).MEDIAMANAGER_POSTGRES_SCHEMA, fresh);
   await assert.rejects(serverSelection(env, true), /completed offline handoff/);
   assert.equal(await readFile(path.join(output, '.mediamanager-handoff/previous-target.json'), 'utf8'), outbound);
