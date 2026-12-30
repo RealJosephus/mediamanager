@@ -283,7 +283,19 @@ export function reviewAccounts(plan: Plan, input: Input, keepOwner: boolean) {
 
 export function describePlan({ command: _command, files: _files, ...publicPlan }: Plan) {
   const storage = publicPlan.storage;
-  return { ...publicPlan, ...publicPlan.direction === 'from-emby' && { embyAccounts: ownerChoices(publicPlan.embyAccounts) },
+  // Only count the reviewed source catalogs and artwork. An Emby import
+  // keeps the original pair for return in addition to the live artwork.
+  // Reflinks may save space, while conversion, private files and PostgreSQL
+  // may need much more. This is advisory and never a peak-space guarantee.
+  let copies: { estimatedCopyBytes: string; copySpaceWarning: boolean } | undefined;
+  if ('metadataBytes' in publicPlan && typeof publicPlan.metadataBytes === 'string' &&
+    typeof publicPlan.databaseBytes === 'string' && publicPlan.direction.startsWith('from-')) {
+    const database = publicPlan.databaseMode === 'reserved-source' ? 0n : BigInt(publicPlan.databaseBytes);
+    const artwork = BigInt(publicPlan.metadataBytes);
+    const total = database + artwork * (publicPlan.metadataMode === 'reuse' ? 0n : publicPlan.metadataMode === 'convert' ? 2n : 1n);
+    copies = { estimatedCopyBytes: total.toString(), copySpaceWarning: total > 0n && total >= BigInt(publicPlan.availableBytes) };
+  }
+  return { ...publicPlan, ...copies, ...publicPlan.direction === 'from-emby' && { embyAccounts: ownerChoices(publicPlan.embyAccounts) },
     storage: storage && { folders: storage.folders.map(({ directoryId: _private, ...folder }) => folder), ready: storage.ready,
     unsupported: storage.unsupported } };
 }

@@ -33,7 +33,11 @@ Stop the source before review. For Emby, keep `data/library.db`, `data/users.db`
 
 If the artwork lives on its own volume, mount it alongside the stopped installation in the migration workspace. Choose **My metadata is in a separate folder** and enter its relative path. For example, with `/transfer` as the workspace and the artwork mounted at `/transfer/artwork`, enter `artwork`. Select the tree containing the images, including the original directory layout. Never select a media library as the metadata folder.
 
-An operator can fix the incoming artwork location with `MEDIAMANAGER_MIGRATION_METADATA`. For a separate Emby export template, use `MEDIAMANAGER_MIGRATION_EMBY_TEMPLATE_METADATA`. The current MediaManager instance supplies the artwork on return. The review shows logical source sizes. Allow additional room on the PostgreSQL volume for tables, indexes and transaction logs. Keep the private exchange folder with the new instance for a later return. A clean converted SQLite catalog stays in the work area until publication succeeds.
+An operator can fix the incoming artwork location with `MEDIAMANAGER_MIGRATION_METADATA`. For a separate Emby export template, use `MEDIAMANAGER_MIGRATION_EMBY_TEMPLATE_METADATA`. The current MediaManager instance supplies the artwork on return.
+
+The import review estimates copies using logical file sizes. With 40 GiB of Emby databases and 100 GiB of metadata, allow 240 GiB for these copies. The return folder keeps 140 GiB and the new instance uses another 100 GiB of artwork. Keep the private exchange folder with the instance. Filesystem copy-on-write can reduce physical usage. A compact Jellyfin import skips the database copy and can reuse the artwork under exclusive control.
+
+Allow additional room for private files, conversion and receipts. A clean converted SQLite catalog stays in the work area until publication succeeds. Check the PostgreSQL volume separately for tables, indexes and transaction logs. The copy estimate excludes all of these costs.
 
 Check the source and destination under **Server details**. Restore missing mounts before switching. If you reuse a Jellyfin metadata folder, only the new server may write to it. Later edits can invalidate an old database and artwork pair. Keep an independent consistent snapshot if you need to roll back.
 

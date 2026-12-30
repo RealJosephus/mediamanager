@@ -25,7 +25,7 @@ import { pendingJellyfinLogins, receiveJellyfinDatabase } from '../../src/migrat
 import { fileURLToPath } from 'node:url';
 import { reserveStoppedSqlite } from '../../tools/database/cli-common.ts';
 import { migrateInstance } from '../../tools/database/migrate-instance.ts';
-import { planMigration, storageRecovery } from '../../tools/database/migration-plan.ts';
+import { describePlan, planMigration, storageRecovery } from '../../tools/database/migration-plan.ts';
 import { runEmby } from '../../tools/database/emby.ts';
 import { exportJellyfinSqlite } from '../../tools/database/export-jellyfin.ts';
 import { prepareInstance } from '../../tools/database/prepare-instance.ts';
@@ -156,6 +156,8 @@ test('migration review is bound to the operator and refuses replay, disconnectio
   assert.ok('metadata' in mappedArt.plan && mappedArt.plan.metadata === path.join(workspace, 'separate'));
   assert.ok('metadataFormats' in mappedArt.plan);
   assert.deepEqual(mappedArt.plan.metadataFormats, { JPG: 1, NFO: 1, other: 1 });
+  assert.ok('estimatedCopyBytes' in mappedArt.plan);
+  assert.equal(mappedArt.plan.estimatedCopyBytes, String(Buffer.byteLength('selected artwork' + 'source sidecar' + 'opaque')));
   assert.ok(!JSON.stringify(mappedArt).includes('key.private'));
   await request({ action: 'cancel', id: mappedArt.id });
   const art = path.join(root, 'data/metadata/library/movie');
@@ -163,6 +165,7 @@ test('migration review is bound to the operator and refuses replay, disconnectio
   const image = path.join(art, 'poster.jpg');
   await writeFile(image, 'selected poster');
   const approved = await request({ ...review, stopped: true, reuse: true });
+  assert.ok('estimatedCopyBytes' in approved.plan && approved.plan.estimatedCopyBytes === '0');
   assert.ok('metadataOutput' in approved.plan && approved.plan.metadataOutput === path.join(root, 'data/metadata'));
   assert.ok(!JSON.stringify(approved.plan).includes('poster.jpg'));
   await writeFile(image, 'different poster');
@@ -175,6 +178,8 @@ test('migration review is bound to the operator and refuses replay, disconnectio
   assert.equal(selected.plan.source, path.join(root, 'data'));
   await request({ action: 'cancel', id: selected.id });
   const automatic = await request({ action: 'review', direction: 'from-jellyfin', name: 'automatic', stopped: true });
+  assert.ok('estimatedCopyBytes' in automatic.plan && 'databaseBytes' in automatic.plan);
+  assert.equal(automatic.plan.estimatedCopyBytes, String(Number(automatic.plan.databaseBytes) + Buffer.byteLength('different poster')));
   assert.ok('schema' in automatic.plan && typeof automatic.plan.schema === 'string');
   assert.match(automatic.plan.schema, /^media_[a-f0-9]{32}$/);
   assert.equal(await exists(automatic.plan.output), false);
@@ -248,6 +253,8 @@ test('migration review is bound to the operator and refuses replay, disconnectio
   const options = { '--workspace': workspace, '--jellyfin': root };
   const fields = { ...review, stopped: true };
   const recoveryPlan = await planMigration(options, fields, environment);
+  assert.equal(describePlan({ ...recoveryPlan, availableBytes: '1' }).copySpaceWarning, true);
+  assert.equal(describePlan({ ...recoveryPlan, availableBytes: '4294967296' }).copySpaceWarning, false);
   const pending = path.join(workspace, 'offline-import');
   await createInstanceSeed(pending, randomUUID().replaceAll('-', ''));
   await writeInitialSettings(pending, 8096, false);
@@ -358,6 +365,8 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   assert.ok('metadataFormats' in start.plan);
   assert.deepEqual(start.plan.metadataFormats, { JPG: 1 });
   assert.equal(start.plan.metadataBytes, '11');
+  assert.ok('estimatedCopyBytes' in start.plan);
+  assert.equal(start.plan.estimatedCopyBytes, String(BigInt(start.plan.databaseBytes) + 2n * BigInt(start.plan.metadataBytes)));
   assert.equal(start.plan.metadataOutput, path.join(start.plan.output, 'data/metadata'));
   assert.equal(Number(start.plan.databaseBytes), (await readFile(path.join(source, 'data/library.db'))).length +
     (await readFile(path.join(source, 'data/users.db'))).length);
