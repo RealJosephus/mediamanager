@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { Request } from 'playwright';
 import { administrator } from './fixtures/dashboard/administrator.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
@@ -11,12 +12,16 @@ for (const mode of ['stack', 'stack-editions'] as const) test(mode === 'stack'
 }, async t => {
   let step = 'scan the stack';
   const starts: string[] = [], stops: string[] = [];
+  const stopRequests: Request[] = [];
   t.after(() => t.diagnostic(JSON.stringify({ step, starts, stops })));
   const { fixture, page, check } = await administrator(t, undefined, mode, tab => tab.on('request', request => {
     if (request.method() !== 'POST') return;
     const path = new URL(request.url()).pathname;
     if (path === '/Sessions/Playing') starts.push(request.postDataJSON().ItemId);
-    if (path === '/Sessions/Playing/Stopped') stops.push(request.postDataJSON().ItemId);
+    if (path === '/Sessions/Playing/Stopped') {
+      stops.push(request.postDataJSON().ItemId);
+      stopRequests.push(request);
+    }
   }));
   const film = fixture.media?.item;
   assert.ok(film?.Id);
@@ -123,7 +128,16 @@ for (const mode of ['stack', 'stack-editions'] as const) test(mode === 'stack'
   assert.ok(report.PositionTicks > 0 && report.PositionTicks < second.RunTimeTicks);
   await detail.locator('.nameContainer').filter({ hasText: film.Name }).waitFor();
   assert.deepEqual(starts, [selected, second.Id]);
-  assert.deepEqual(stops, starts);
+  // The web player reports the first file at natural EOF and again when
+  // replacing the active player. Both requests must be accepted without
+  // double-counting the first part or touching another version.
+  assert.deepEqual(stops, [selected, selected, second.Id]);
+  for (const [index, request] of stopRequests.entries()) {
+    const body = request.postDataJSON();
+    assert.equal(body.MediaSourceId, stops[index]);
+    assert.equal(body.PlaySessionId, index === 2 ? secondSession.reported : firstSession.reported);
+    assert.equal((await request.response())?.status(), 204);
+  }
   type State = { PlayCount: number; Played: boolean; PlaybackPositionTicks: bigint };
   if (mode === 'stack-editions') {
     const untouched = await fixture.savedUserData(primaryPart.Id) as State[];
