@@ -120,8 +120,9 @@ export function matchesStorageRange(requested: NormalizedByteRange, actual: Retu
   const { start, end, totalSize } = actual;
   if (ifRange !== undefined && (typeof ifRange !== 'string' || !validMediaVersion(headers, ifRange))) return false;
   if (totalSize === null) {
-    return requested.suffix === undefined && start === requested.start
-      && (requested.end === null ? ifRange === undefined : end <= requested.end);
+    // Without a total, a short window cannot be distinguished from an
+    // upstream cap. Only an explicit, fully satisfied span proves its end.
+    return requested.suffix === undefined && start === requested.start && end === requested.end;
   }
   const expected = resolveRange(requested, totalSize);
   return !!expected && start === expected.start && (end === expected.end

@@ -141,6 +141,12 @@ test('AList Range, suffix, If-Range, ignored ranges and 416 preserve actual upst
   assert.equal((await read(await adapter.openRead('/bytes', { range, ifRange: 'Wed, 15 Nov 2023 12:00:00 GMT' }))).toString(), '234');
   await assert.rejects(adapter.openRead('/bytes', { range, ifRange: 'Thu, 16 Nov 2023 12:00:00 GMT' }), { code: 'version-changed' });
   mode = 'unknown';
+  const exact = await adapter.openRead('/bytes', { range: { start: 2, end: 4 }, ifRange: '"v1"' });
+  assert.equal(exact.totalSize, null);
+  assert.equal((await read(exact)).toString(), '234');
+  await assert.rejects(adapter.openRead('/bytes', { range: { start: 2, end: 6 } }), { code: 'invalid-response' });
+  await assert.rejects(adapter.openRead('/bytes', { range: { start: 2 } }), { code: 'invalid-response' });
+  await assert.rejects(adapter.openRead('/bytes', { range: { suffix: 3 } }), { code: 'invalid-response' });
   await assert.rejects(adapter.openRead('/bytes', { range: { start: 2 }, ifRange: '"v1"' }), { code: 'invalid-response' });
   mode = 'invalid';
   await assert.rejects(adapter.openRead('/bytes', { range: { start: 2, end: 4 } }), { code: 'invalid-response' });

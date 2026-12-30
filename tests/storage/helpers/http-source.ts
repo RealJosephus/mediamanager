@@ -46,6 +46,10 @@ export async function startHttpSource({ bytes = Buffer.from('0123456789') }: { b
       return;
     }
     if (name === '/chunked') { response.write(bytes.subarray(0, 3)); response.end(bytes.subarray(3)); return; }
+    if (name === '/unknown-range') {
+      response.writeHead(206, { 'Content-Range': 'bytes 2-4/*', ETag: '"http-source"' });
+      response.write(bytes.subarray(2, 3)); response.end(bytes.subarray(3, 5)); return;
+    }
     if (name === '/chunked-range') {
       const size = Number(new URL(request.url!, 'http://127.0.0.1').searchParams.get('size'));
       response.writeHead(206, { 'Content-Range': 'Bytes 2-4/10' });

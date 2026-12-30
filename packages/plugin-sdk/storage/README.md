@@ -64,6 +64,8 @@ For `identityEncoding: true`, request `Accept-Encoding: identity` from HTTP orig
 
 Use `matchesStorageRange` with the normalized request, parsed Content-Range, response headers and original If-Range. A storage host can cap an open-ended resume when the returned validator matches and the total size is known. Report the actual interval and its length. The reader resumes at the next byte. Closed windows and suffixes must cover the entire requested extent within the file.
 
+If a partial response reports an unknown file size, accept it only for a closed window whose start and end both match exactly. For example, `bytes 2-4/*` satisfies `bytes=2-4`. It cannot establish the end of `bytes=2-6`, `bytes=2-` or a suffix. A full response without a declared length can still stream to EOF.
+
 For HTTP sources, call `validMediaVersion(headers)` from `@mediamanager/plugin-sdk/storage/range` before projecting response headers. Pass Fetch `Headers` or Node's `headersDistinct` to retain duplicates. Reject conflicting tags or dates before returning bytes. For a conditional 206, pass the requested `If-Range` as the second argument to verify a strong tag or the exact HTTP modification date. A full replacement response can have a different validator.
 
 ## Watch handles

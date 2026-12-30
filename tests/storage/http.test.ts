@@ -110,6 +110,20 @@ async function startResponseServer(t: import('node:test').TestContext, f: Awaite
   return { origin: `http://127.0.0.1:${listeningPort(server)}`, errors };
 }
 
+test('HTTP byte reads with an unknown total require an exact closed interval', { timeout: 15000 }, async t => {
+  const f = await fixture(t);
+  const access = f.access('/unknown-range');
+  for (const ifRange of [undefined, '"http-source"']) {
+    const handle = await f.vfs.openRead(access, { range: { start: 2, end: 4 }, ifRange });
+    assert.equal(handle.totalSize, null);
+    assert.deepEqual(handle.range, { start: 2n, end: 4n });
+    assert.equal((await readStorageHandle(handle)).toString(), '234');
+    for (const range of [{ start: 2, end: 6 }, { start: 2, end: 3 }, { start: 2 }, { suffix: 3 }]) {
+      await assert.rejects(f.vfs.openRead(access, { range, ifRange }), { code: 'invalid-response' });
+    }
+  }
+});
+
 test('chunked 206 readers finish only after the exact declared range has arrived', { timeout: 15000 }, async t => {
   const f = await fixture(t);
   for (const size of [3, 1, 4]) {
