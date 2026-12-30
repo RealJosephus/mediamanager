@@ -6,7 +6,15 @@ import { decodeNativeTextBytes } from '../database/native-text.js';
 import type { PostgresDatabase } from '../database/postgres.js';
 import { assetIdentity, mountedAsset, type ReviewedLibrary } from './mounted-asset.js';
 
-export class MissingJellyfinAsset extends Error {}
+export class MissingJellyfinAsset extends Error {
+  readonly reference?: string;
+  constructor(message: string, value?: string) {
+    super(message);
+    // The local administrator can use the library path to distinguish two
+    // different poster.jpg files. Never expose a URL, query or control code.
+    if (value && value.length <= 2048 && !/[\u0000-\u001f\u007f?#]|^[a-z][a-z0-9+.-]+:|[@]/iu.test(value)) this.reference = value;
+  }
+}
 
 type Roots = {
   metadata: string; metadataIdentity: string;
@@ -43,7 +51,7 @@ function reviewer(roots: Roots, inode?: { dev: bigint; ino: bigint }) {
       if (typeof row.file !== 'string') throw new MissingJellyfinAsset('Invalid Jellyfin asset path.');
       for (const value of row.kind === 'image' ? row.file.split('|') : [row.file]) {
         if (!value || /^(?:https?:\/\/|data:)/iu.test(value)) continue;
-        const missing = () => new MissingJellyfinAsset('Check the original Jellyfin ' + row.kind + ' file: ' + value);
+        const missing = (file = value) => new MissingJellyfinAsset('Check the original Jellyfin ' + row.kind + ' file: ' + file, file);
         const token = /^%(MetadataPath|AppDataPath)%[\\/](.*)$/iu.exec(value);
         let identity = assetIdentity(row.media, value);
         if (token) {
@@ -52,7 +60,7 @@ function reviewer(roots: Roots, inode?: { dev: bigint; ino: bigint }) {
           identity = path.join(token[1].toLowerCase() === 'metadatapath' ? metadata : path.join(programData, 'data'), ...parts);
         }
         const stream = row.kind === 'external stream' ? { Codec: row.codec } : undefined;
-        if (await mountedAsset(mounts, identity, stream, inode) !== 'mounted') throw missing();
+        if (await mountedAsset(mounts, identity, stream, inode) !== 'mounted') throw missing(token ? value : identity);
       }
     }
   };

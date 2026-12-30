@@ -436,7 +436,8 @@ export function createMigrationService(environment: ProductionEnvironment, selec
                 if (fence && !await exists(published)) await fence.cancel();
                 active.result = error instanceof BlockedHandoff
                   ? { state: 'failed', problem: 'handoff-review', receipt: { report: error.report } }
-                  : { state: 'failed', problem: issue(error) };
+                  : { state: 'failed', problem: issue(error), ...error instanceof MissingJellyfinAsset && error.reference
+                    ? { receipt: { missingFile: error.reference } } : {} };
               } finally {
                 delete input.password;
                 delete input.repeat;
