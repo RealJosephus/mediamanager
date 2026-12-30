@@ -57,6 +57,7 @@ interface PlaylistLibrary<State extends PlaylistState<State>> {
   itemCreation?: Pick<ItemCreationService, 'getItemById' | 'loadContext'>;
   itemDeletion?: object;
   load(db: PostgresDatabase, user: PlaylistUser, options: {
+    signal?: AbortSignal;
     includeUserData?: boolean;
     includeLinkGraph?: boolean;
     baseRows: readonly object[];
@@ -349,13 +350,13 @@ export class PlaylistService<State extends PlaylistState<State>> {
     return { playlist, state };
   }
 
-  async #postgresPlaylistShell(db: PostgresDatabase, id: string) {
-    const row = (await loadPostgresRowsByIds(db, [id]))[0];
+  async #postgresPlaylistShell(db: PostgresDatabase, id: string, signal?: AbortSignal) {
+    const row = (await loadPostgresRowsByIds(db, [id], { signal }))[0];
     const playlist = row && this.#record(row);
     if (!playlist || playlist.Type !== 'Playlist') throw new PlaylistAccessError('Playlist not found');
     requireShares(playlist);
     const parentRow = nonemptyId(playlist.ParentId)
-      ? (await loadPostgresRowsByIds(db, [playlist.ParentId]))[0] : null;
+      ? (await loadPostgresRowsByIds(db, [playlist.ParentId], { signal }))[0] : null;
     return { playlist, parent: parentRow ? this.#record(parentRow) : null };
   }
 
@@ -387,9 +388,10 @@ export class PlaylistService<State extends PlaylistState<State>> {
     }
   }
 
-  async #postgresPlaylistRead(db: PostgresDatabase, id: string, user: PlaylistUser) {
-    const shell = await this.#postgresPlaylistShell(db, id);
-    const navigationRows = await loadPostgresNavigationRows(db);
+  async #postgresPlaylistRead(db: PostgresDatabase, id: string, user: PlaylistUser, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const shell = await this.#postgresPlaylistShell(db, id, signal);
+    const navigationRows = await loadPostgresNavigationRows(db, undefined, { signal });
     const visibility = buildPostgresPlaylistVisibility(navigationRows, user, this.library.options.libraryOptions);
     const resolvedDataPath = await this.#resolvedRoot(this.dataPath);
     const alternateDataPaths = resolvedDataPath !== this.dataPath ? [resolvedDataPath] : [];
@@ -397,14 +399,14 @@ export class PlaylistService<State extends PlaylistState<State>> {
       metadataPath: this.library.options.metadataPath };
     const inManagedData = isManagedPlaylistPath(shell.playlist.Path, paths);
     if (!inManagedData) {
-      const graph = await loadPostgresPageGraph(db, await loadPostgresRowsByIds(db, [id]), navigationRows);
-      const state = await this.library.load(db, user, { baseRows: graph });
+      const graph = await loadPostgresPageGraph(db, await loadPostgresRowsByIds(db, [id], { signal }), navigationRows, { signal });
+      const state = await this.library.load(db, user, { baseRows: graph, signal });
       try{if (!await this.library.isItemVisible(shell.playlist, user, state, {
         playlistVisibilityChecked: true,
       })) throw new PlaylistAccessError('Playlist not found');}finally{await state.dispose();}
     }
     if (!await queryPostgresPlaylistAccess(db, shell.playlist, {
-      ...paths, user, visibility,
+      ...paths, user, visibility, signal,
     })) throw new PlaylistAccessError('Playlist not found');
     return { ...shell, navigationRows, visibility };
   }
@@ -740,15 +742,17 @@ export class PlaylistService<State extends PlaylistState<State>> {
 
   // The item endpoint supplies the playlist title. Include it in the validator
   // and stream the fixed-width identifiers to bound memory use.
-  async #playlistSnapshot(db: PostgresDatabase, playlist: OwnedPlaylist, collect: boolean) {
+  async #playlistSnapshot(db: PostgresDatabase, playlist: OwnedPlaylist, collect: boolean, signal?: AbortSignal) {
     const plan = playlistStoredLinksPlan(db, playlist.Id, { resolvedOnly: true });
     const cursor = q('playlist_get_' + randomUUID().replaceAll('-', ''));
     const members = createHash('sha256');
     const ItemIds: string[] = [];
-    await db.client.query({ text: `DECLARE ${cursor} NO SCROLL CURSOR FOR ${plan.text}`, values: [...plan.values] });
+    await db.client.query({ text: `DECLARE ${cursor} NO SCROLL CURSOR FOR ${plan.text}`, values: [...plan.values], signal });
     try {
       for (;;) {
-        const { rows } = await db.client.query(`FETCH FORWARD 128 FROM ${cursor}`);
+        signal?.throwIfAborted();
+        const { rows } = await db.client.query({ text: `FETCH FORWARD 128 FROM ${cursor}`, signal });
+        signal?.throwIfAborted();
         if (!rows.length) break;
         for (const row of rows) {
           const itemId = wireGuid(decodeNativeTextBytes(row.ItemId, 'runtime'));
@@ -756,7 +760,12 @@ export class PlaylistService<State extends PlaylistState<State>> {
           if (collect) ItemIds.push(itemId);
         }
       }
-    } finally { await db.client.query(`CLOSE ${cursor}`); }
+    } finally {
+      // A cancelled FETCH invalidates this transaction. ROLLBACK closes its
+      // cursor without masking the original failure with a failed CLOSE.
+      if (!signal?.aborted) await db.client.query(`CLOSE ${cursor}`);
+    }
+    signal?.throwIfAborted();
     const Shares = playlist.Shares.map(wireShare), OpenAccess = playlist.OpenAccess === true;
     const revision = [playlist.Id, playlist.OwnerUserId, playlist.Name, playlist.DateLastSaved,
       Shares, OpenAccess, members.digest('hex')];
@@ -765,8 +774,8 @@ export class PlaylistService<State extends PlaylistState<State>> {
 
   async getSnapshot(id: string, { user, signal }: UserOptions = {}) {
     return this.store.run(async db => {
-      const { playlist } = await this.#postgresPlaylistRead(db, nativeGuid(id), user);
-      return this.#playlistSnapshot(db, playlist, true);
+      const { playlist } = await this.#postgresPlaylistRead(db, nativeGuid(id), user, signal);
+      return this.#playlistSnapshot(db, playlist, true, signal);
     }, { signal, readOnly: true, lockTimeoutMs: 250 });
   }
 
@@ -815,7 +824,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
 
   async getUsers(id: string, { user, signal }: UserOptions = {}) {
     return this.store.run(async db => {
-      const { playlist } = await this.#postgresPlaylistRead(db, nativeGuid(id), user);
+      const { playlist } = await this.#postgresPlaylistRead(db, nativeGuid(id), user, signal);
       if (!sameId(playlist.OwnerUserId, user!.Id)) throw new PlaylistAccessError('Forbidden');
       return playlist.Shares.map(wireShare);
     }, { signal, readOnly: true, lockTimeoutMs: 250 });
@@ -823,7 +832,7 @@ export class PlaylistService<State extends PlaylistState<State>> {
 
   async getUser(id: string, userId: string, { user, signal }: UserOptions = {}) {
     return this.store.run(async db => {
-      const { playlist } = await this.#postgresPlaylistRead(db, nativeGuid(id), user);
+      const { playlist } = await this.#postgresPlaylistRead(db, nativeGuid(id), user, signal);
       if (sameId(playlist.OwnerUserId, user!.Id)) {
         // The native controller returns the calling owner's permission object,
         // regardless of which target user id was supplied.
@@ -872,21 +881,22 @@ export class PlaylistService<State extends PlaylistState<State>> {
     const channelAccess = selected.fields.has('candelete') ? this.library.channels?.admitOperation() : undefined;
     try { return await this.store.run(async db => {
       const playlistId = nativeGuid(id);
-      const { playlist, navigationRows, visibility } = await this.#postgresPlaylistRead(db, playlistId, user);
+      const { playlist, navigationRows, visibility } = await this.#postgresPlaylistRead(db, playlistId, user, signal);
       if (!(playlist.OpenAccess === true || sameId(playlist.OwnerUserId, user!.Id)
         || playlist.Shares.some(share => sameId(shareField(share, 'UserId'), user!.Id)))) throw new PlaylistAccessError('Forbidden');
       const Items=[];let offset=Math.max(0,startIndex??0),remaining=limit==null?Infinity:Math.max(0,limit),total=0;
       for (;;) {
-      const page = await queryPostgresPlaylistPage(db, playlist.Id, { visibility, startIndex: offset,
+      const page = await queryPostgresPlaylistPage(db, playlist.Id, { visibility, startIndex: offset, signal,
         limit: Math.min(128, remaining), entryRevision: embyEntries ? playlist.DateLastSaved : undefined });
       total = page.total;
-      const pageRows = await loadPostgresRowsByIds(db, page.links.map(link => link.ChildId));
-      const graphRows = await loadPostgresPageGraph(db, pageRows, navigationRows,{includeManualLinks:false});
-      const state = await this.library.load(db, user, { includeUserData: true, baseRows: graphRows,includeLinkGraph:true, channelAccess });
+      const pageRows = await loadPostgresRowsByIds(db, page.links.map(link => link.ChildId), { signal });
+      const graphRows = await loadPostgresPageGraph(db, pageRows, navigationRows, { includeManualLinks: false, signal });
+      const state = await this.library.load(db, user, { includeUserData: true, baseRows: graphRows, includeLinkGraph: true, channelAccess, signal });
       try{
         const pageItems = page.links.map(link => state.byId.get(idKey(link.ChildId))).filter(item => item !== undefined);
         await this.library.prefetchPostgresDtos?.(pageItems, state, user, selected);
         for (const link of page.links) {
+          signal?.throwIfAborted();
           const item = state.byId.get(idKey(link.ChildId));
           if (!item) continue;
           const dto = await projectItem(item, state, user, selected, this.library.options);

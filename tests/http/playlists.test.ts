@@ -74,21 +74,28 @@ test('playlist access decisions use native controller results and unrelated prov
 
 test('playlist HTTP contract binds creation parameters and every managed playlist operation', async () => {
   const calls: Array<unknown[]> = [];
+  const readers = new Set<AbortSignal>();
+  function read({ signal, ...options }: { signal: AbortSignal }) {
+    assert.ok(signal instanceof AbortSignal && !signal.aborted);
+    assert.ok(!readers.has(signal));
+    readers.add(signal);
+    return options;
+  }
   const playlists = {
     async create(input: unknown) { calls.push(['create', input]); return { Id: ids.playlist }; },
-    async getSnapshot(id: unknown, options: unknown) {
-      calls.push(['get', id, options]);
+    async getSnapshot(id: unknown, options: { signal: AbortSignal }) {
+      calls.push(['get', id, read(options)]);
       return { value: { Shares: [], OpenAccess: true, ItemIds: [ids.first] }, revision: 'v1' };
     },
     async update(id: unknown, options: unknown) { calls.push(['update', id, options]); },
-    async getUsers(id: unknown, options: unknown) { calls.push(['users', id, options]); return [{ UserId: ids.other, CanEdit: true }]; },
-    async getUser(id: unknown, userId: unknown, options: unknown) { calls.push(['user', id, userId, options]); return { UserId: userId, CanEdit: true }; },
+    async getUsers(id: unknown, options: { signal: AbortSignal }) { calls.push(['users', id, read(options)]); return [{ UserId: ids.other, CanEdit: true }]; },
+    async getUser(id: unknown, userId: unknown, options: { signal: AbortSignal }) { calls.push(['user', id, userId, read(options)]); return { UserId: userId, CanEdit: true }; },
     async updateUser(id: unknown, userId: unknown, options: unknown) { calls.push(['update-user', id, userId, options]); },
     async removeUser(id: unknown, userId: unknown, options: unknown) { calls.push(['remove-user', id, userId, options]); },
     async add(id: unknown, itemIds: unknown, options: unknown) { calls.push(['add', id, itemIds, options]); },
     async remove(id: unknown, entryIds: unknown, options: unknown) { calls.push(['remove', id, entryIds, options]); },
     async move(id: unknown, entryId: unknown, newIndex: unknown, options: unknown) { calls.push(['move', id, entryId, newIndex, options]); },
-    async getItems(id: unknown, options: unknown) { calls.push(['items', id, options]); return { Items: [], TotalRecordCount: 0, StartIndex: 1 }; },
+    async getItems(id: unknown, options: { signal: AbortSignal }) { calls.push(['items', id, read(options)]); return { Items: [], TotalRecordCount: 0, StartIndex: 1 }; },
     async delete(id: unknown, { user, isApiKey, channelAccess }: { user: unknown; isApiKey: unknown; channelAccess: unknown }) {
       assert.equal(channelAccess, undefined);
       calls.push(['delete', id, { user, isApiKey }]);

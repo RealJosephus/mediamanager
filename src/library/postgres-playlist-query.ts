@@ -54,8 +54,8 @@ export interface PlaylistVisibility {
   checkParentUnrated?: boolean;
 }
 type PlaylistPageOptions = { visibility?: PlaylistVisibility | null; startIndex?: number | null; limit?: number | null;
-  entryRevision?: string };
-type PlaylistAccessOptions = PlaylistPathOptions & { user?: LibraryAccessUser | null; visibility?: PlaylistVisibility | null };
+  entryRevision?: string; signal?: AbortSignal };
+type PlaylistAccessOptions = PlaylistPathOptions & { user?: LibraryAccessUser | null; visibility?: PlaylistVisibility | null; signal?: AbortSignal };
 type SqlNumber = bigint | number | string;
 type PlaylistPageRow = { ParentId: Buffer | null; SortOrder: SqlNumber | null; ChildId: Buffer | null; ChildType: number | null;
   TotalRecordCount: SqlNumber; EntryId?: string };
@@ -382,7 +382,9 @@ export async function queryPostgresPlaylistPage(database: PostgresDatabase, play
   startIndex,
   limit,
   entryRevision,
+  signal,
 }: PlaylistPageOptions = {}) {
+  signal?.throwIfAborted();
   const offset = startIndex == null ? 0 : Math.max(0, startIndex);
   const pageLimit = limit == null ? null : Math.max(0, limit);
   const { text, values } = buildPostgresPlaylistMembers(database, playlistId, visibility, entryRevision);
@@ -404,7 +406,7 @@ export async function queryPostgresPlaylistPage(database: PostgresDatabase, play
         ${entryRevision === undefined ? '' : ', page."__EntryId" AS "EntryId"'}
       FROM total LEFT JOIN page ON TRUE
       ORDER BY page."__SortOrder" ASC NULLS LAST`,
-    values,
+    values, signal,
   });
   const total = result.rows.length ? Number(result.rows[0].TotalRecordCount) : 0;
   if (!Number.isSafeInteger(total) || total < 0) throw new Error('PostgreSQL returned an invalid playlist item count.');
@@ -457,6 +459,7 @@ export function isManagedPlaylistPath(playlistPath: unknown, options?: PlaylistP
  * at least one resolved child passes the parental checks.
  */
 export async function queryPostgresPlaylistAccess(database: PostgresDatabase, playlistRow: PlaylistAccessReference, {
+  signal,
   user,
   dataPath,
   alternateDataPaths = [],
@@ -464,6 +467,7 @@ export async function queryPostgresPlaylistAccess(database: PostgresDatabase, pl
   metadataPath,
   visibility,
 }: PlaylistAccessOptions = {}) {
+  signal?.throwIfAborted();
   const playlist = playlistEntity(playlistRow);
   if (!playlist || playlist.Type !== 'Playlist') return false;
   if (!user) return true;
@@ -482,7 +486,7 @@ export async function queryPostgresPlaylistAccess(database: PostgresDatabase, pl
     checkParentUnrated: false,
   };
   const allowed = await queryPostgresPlaylistPage(database, playlist.Id, {
-    visibility: parentalVisibility,
+    visibility: parentalVisibility, signal,
     limit: 1,
   });
   if (allowed.total > 0) return true;
@@ -492,7 +496,7 @@ export async function queryPostgresPlaylistAccess(database: PostgresDatabase, pl
       JOIN ${table(database, 'BaseItems')} child ON ${nativeTextSql(database.schemaName).guidLower("child.\"Id\"")} = ${nativeTextSql(database.schemaName).guidLower("link.\"ChildId\"")}
       WHERE ${nativeTextSql(database.schemaName).guidLower("link.\"ParentId\"")} = ANY($1::text[])
     ) AS "HasResolvedChild"`,
-    values: [idVariants(playlist.Id)],
+    values: [idVariants(playlist.Id)], signal,
   });
   return result.rows[0]?.HasResolvedChild !== true;
 }
@@ -502,6 +506,7 @@ export async function queryPostgresPlaylistAccess(database: PostgresDatabase, pl
  * bounded page of playlists in one relational query.
  */
 export async function queryPostgresPlaylistAccessBatch(database: PostgresDatabase, playlistRows: readonly PlaylistAccessReference[], {
+  signal,
   user,
   dataPath,
   alternateDataPaths = [],
@@ -509,6 +514,7 @@ export async function queryPostgresPlaylistAccessBatch(database: PostgresDatabas
   metadataPath,
   visibility,
 }: PlaylistAccessOptions = {}): Promise<Map<string, boolean>> {
+  signal?.throwIfAborted();
   if (!Array.isArray(playlistRows)) throw new TypeError('Playlist rows must be an array.');
   const access = new Map<string, boolean>();
   const pending = new Map<string, PlaylistAccessItem>();
@@ -589,7 +595,7 @@ export async function queryPostgresPlaylistAccessBatch(database: PostgresDatabas
           WHERE selected."__PlaylistKey" = requested."PlaylistKey") AS "HasResolvedChild"
       FROM requested
       ORDER BY requested."PlaylistKey" COLLATE "C"`,
-    values,
+    values, signal,
   });
   for (const row of result.rows) {
     access.set(row.PlaylistKey, row.HasAllowedChild === true || row.HasResolvedChild !== true);

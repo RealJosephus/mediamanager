@@ -1542,7 +1542,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       if (!managed && !await this.#baseItemVisible(db, item, user, state,
         { checkStandaloneParents, skipRelatedNameCheck, skipAllowedTags, resolveCollectionFolders })) return false;
       return queryPostgresPlaylistAccess(db, item, {
-        ...this.#playlistSharingOption(user), user,
+        ...this.#playlistSharingOption(user), user, signal: this.#stateScopes.getStore()?.signal,
         visibility: buildPostgresPlaylistVisibility(state.items, user, this.options.libraryOptions),
       });
     }
@@ -1735,7 +1735,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       && visible.has(idKey(item.Id)));
     if (visiblePlaylists.length) {
       const playlistAccess = await queryPostgresPlaylistAccessBatch(db, visiblePlaylists, {
-        ...this.#playlistSharingOption(user), user,
+        ...this.#playlistSharingOption(user), user, signal,
         visibility: playlistVisibility,
       });
       for (const item of visiblePlaylists) {
@@ -1830,7 +1830,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
               }
             }
             if (allowed.length) {
-              const options = { ...paths, user,
+              const options = { ...paths, user, signal,
                 visibility: buildPostgresPlaylistVisibility(state.items, user, this.options.libraryOptions) };
               const outcomes = await readBatch(allowed, async () => {
                 const access = await queryPostgresPlaylistAccessBatch(db, allowed.map(position => page[position]), options);

@@ -117,12 +117,13 @@ function updateUserBody(body: object) {
 
 type PlaylistUser = NonNullable<RouteAuthentication['User']> | UserSnapshot;
 interface PlaylistAccess { user: PlaylistUser; embyEntries?: boolean }
+type PlaylistRead = PlaylistAccess & { signal: AbortSignal };
 interface PlaylistRouteService {
   create(input: PlaylistAccess & { name: string; ids: readonly string[]; mediaType?: string | number | null; users: readonly PlaylistUserEntry[]; isPublic: boolean }): unknown;
-  getSnapshot(id: string | undefined, options: PlaylistAccess): Promise<{ value: unknown; revision: unknown }>;
+  getSnapshot(id: string | undefined, options: PlaylistRead): Promise<{ value: unknown; revision: unknown }>;
   update(id: string | undefined, options: PlaylistAccess & ReturnType<typeof updateBody> & { check?: (revision: unknown) => void }): unknown;
-  getUsers(id: string | undefined, options: PlaylistAccess): unknown;
-  getUser(id: string | undefined, userId: string | undefined, options: PlaylistAccess): unknown;
+  getUsers(id: string | undefined, options: PlaylistRead): unknown;
+  getUser(id: string | undefined, userId: string | undefined, options: PlaylistRead): unknown;
   updateUser(id: string | undefined, userId: string | undefined, options: PlaylistAccess & ReturnType<typeof updateUserBody>): unknown;
   removeUser(id: string | undefined, userId: string | undefined, options: PlaylistAccess): unknown;
   getAdditionSnapshot(id: string | undefined, ids: readonly string[], options: PlaylistAccess): Promise<{ value: unknown; revision: unknown }>;
@@ -130,7 +131,7 @@ interface PlaylistRouteService {
     position?: number; skipDuplicates?: boolean; check?: (revision: unknown) => void }): unknown;
   remove(id: string | undefined, ids: readonly string[], options: { user?: RouteAuthentication['User']; isApiKey?: boolean; embyEntries?: boolean }): unknown;
   move(id: string | undefined, itemId: string, newIndex: number | undefined, options: PlaylistAccess): unknown;
-  getItems(id: string | undefined, options: PlaylistAccess & { startIndex?: number; limit?: number; dtoOptions: Record<string, string> }): unknown;
+  getItems(id: string | undefined, options: PlaylistRead & { startIndex?: number; limit?: number; dtoOptions: Record<string, string> }): unknown;
 }
 
 export function registerPlaylistRoutes(add: RouteRegistrar, { playlists, users }: { playlists?: PlaylistRouteService; users: Pick<UserService, 'getUser'> }) {
@@ -168,9 +169,9 @@ export function registerPlaylistRoutes(add: RouteRegistrar, { playlists, users }
 
   add('GET', '/Playlists/{playlistId}', async context => {
     const id = guidValue(context.params.playlistId, 'playlistId');
-    const { value, revision } = await invoke(service => service.getSnapshot(id, { user: currentUser(context) }));
+    const { value, revision } = await invoke(service => service.getSnapshot(id, { user: currentUser(context), signal: context.signal }));
     return context.embyClient ? value : resourceSnapshot(context.request, 'playlist/' + id, value, revision);
-  });
+  }, { abortOnDisconnect: true });
 
   add('POST', '/Playlists/{playlistId}', async context => {
     const id = guidValue(context.params.playlistId, 'playlistId');
@@ -182,11 +183,11 @@ export function registerPlaylistRoutes(add: RouteRegistrar, { playlists, users }
   }, { body: true, bodyParameter: 'updatePlaylistRequest' });
 
   add('GET', '/Playlists/{playlistId}/Users', context => invoke(service => service.getUsers(
-    guidValue(context.params.playlistId, 'playlistId'), { user: currentUser(context) })));
+    guidValue(context.params.playlistId, 'playlistId'), { user: currentUser(context), signal: context.signal })), { abortOnDisconnect: true });
 
   add('GET', '/Playlists/{playlistId}/Users/{userId}', context => invoke(service => service.getUser(
     guidValue(context.params.playlistId, 'playlistId'), guidValue(context.params.userId, 'userId'),
-    { user: currentUser(context) })));
+    { user: currentUser(context), signal: context.signal })), { abortOnDisconnect: true });
 
   add('POST', '/Playlists/{playlistId}/Users/{userId}', async context => {
     await invoke(service => service.updateUser(guidValue(context.params.playlistId, 'playlistId'),
@@ -269,8 +270,8 @@ export function registerPlaylistRoutes(add: RouteRegistrar, { playlists, users }
       if (filtered.length && key !== undefined) dtoOptions[key] = filtered.join(',');
     }
     return invoke(service => service.getItems(guidValue(context.params.playlistId, 'playlistId'), {
-      user, startIndex, limit, dtoOptions, ...(context.embyClient ? { embyEntries: true } : {})
+      user, startIndex, limit, dtoOptions, signal: context.signal, ...(context.embyClient ? { embyEntries: true } : {})
     }));
-  });
+  }, { abortOnDisconnect: true });
 
 }

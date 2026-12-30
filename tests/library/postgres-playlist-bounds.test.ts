@@ -370,6 +370,32 @@ test('postgres playlist pages hydrate bounded members and lifecycle changes pers
     });
     largestBaseItemBatch = 0;
     hydratedLargeMemberIds.clear();
+    // Disconnect after a real first batch of a multi-page read. The next
+    // reader must see the complete unchanged membership on the same pool.
+    for (const stage of ['snapshot', 'page']) {
+      const reader = new AbortController();
+      const hook = database.queryHook;
+      let batches = 0;
+      database.queryHook = async <Row extends object>(...args: PostgresQueryArguments) => {
+        const query = args[0];
+        const result = await (hook ? Reflect.apply(hook<Row>, database.client, args) : database.client.query<Row>(...args));
+        if (typeof query !== 'string' && (stage === 'snapshot' ? query.text.includes('FETCH FORWARD 128 FROM "playlist_get_')
+          : query.text.includes('ORDER BY page."__SortOrder" ASC NULLS LAST'))) {
+          assert.equal(query.signal, reader.signal);
+          assert.equal(result.rows.length, 128);
+          batches++;
+          reader.abort(Error('list closed'));
+        }
+        return result;
+      };
+      try {
+        const options = { user: owner, signal: reader.signal };
+        await assert.rejects(stage === 'snapshot' ? playlists.getSnapshot(large.Id, options)
+          : playlists.getItems(large.Id, options), /list closed/);
+        assert.equal(batches, 1);
+      } finally { database.queryHook = hook; }
+    }
+    assert.equal((await playlists.getSnapshot(large.Id, { user: owner })).value.ItemIds.length, largeMemberIds.size);
     const largePage = await observeHydration(() => playlists.getItems(large.Id, { user: owner, startIndex: 60, limit: 3,
       dtoOptions: { EnableImages: false, EnableUserData: false } }));
     assert.equal(largePage.TotalRecordCount, largeMemberIds.size);
