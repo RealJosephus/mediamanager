@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -142,7 +142,19 @@ test('native Jellyfin edits the one artwork volume, resumes after a PostgreSQL h
     } finally { await manager.close(); }
     return { instance, schema, storage: storage.output };
   }
+  const missingSubtitle = async (direction: string[], environment: NodeJS.ProcessEnv) => {
+    const subtitle = path.join(folder, 'Winter (2026).en.srt'), output = path.join(work, 'Rejected');
+    await rename(subtitle, subtitle + '.offline');
+    try {
+      await assert.rejects(migrateInstance([...direction, ...handoff, '--output', output], environment),
+        /Jellyfin external stream file: .*Winter .*\.en\.srt/u);
+      assert.equal(await exists(output), false);
+    } finally { await rename(subtitle + '.offline', subtitle); }
+  };
+  await missingSubtitle(['--jellyfin', original, '--mode', 'compact', ...pg('unpublished_' + randomUUID().replaceAll('-', '').slice(0, 20))], env);
   const first = await visit(original, false);
+  await missingSubtitle(['--return', first.instance, ...pg(first.schema)],
+    { ...env, MEDIAMANAGER_INSTANCE: first.instance, MEDIAMANAGER_STORAGE: first.storage });
   const returned = await migrateInstance(['--return', first.instance, ...handoff, ...pg(first.schema),
     '--output', path.join(work, 'Returned')], { ...env, MEDIAMANAGER_INSTANCE: first.instance, MEDIAMANAGER_STORAGE: first.storage });
   if (returned.reviewOnly) throw new Error('No native return');

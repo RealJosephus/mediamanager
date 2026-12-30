@@ -5,6 +5,7 @@ import { checkImportedLogin, planActivation } from './migration-switch.ts';
 import { SqliteRecoveryRequired } from './cli-common.ts';
 import { MetadataConflict } from './jellyfin-layout.ts';
 import { MountedDatabaseError } from './migrate-instance.ts';
+import { MissingJellyfinAsset } from '../../src/migration/jellyfin-assets.js';
 import { ReceiverError, receiverName } from './ssh-receiver.ts';
 import { SchemaCompatibilityError } from '../../src/database/sqlite-schema.js';
 import type { ProductionEnvironment } from '../../src/production-target.js';
@@ -53,6 +54,7 @@ const issue = (error: unknown) => error instanceof ReviewError ? error.message
   : error instanceof EmbyRecoveryRequired ? 'emby-recovery'
   : error instanceof MetadataConflict ? 'metadata'
   : error instanceof MountedDatabaseError ? 'mounted-database'
+  : error instanceof MissingJellyfinAsset ? 'jellyfin-asset'
   : error instanceof SchemaCompatibilityError ? 'incompatible' : 'operator';
 
 /** One operation per server. The lifecycle owner retains this object while

@@ -3,6 +3,8 @@ import { mkdir, rename, statfs, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { bindMetadataVolume, metadataVolumeIdentity, metadataVolumeMarker, verifyMetadataVolume } from '../../src/migration/metadata-volume.js';
 import { inspectMetadata } from '../../src/migration/metadata-inventory.js';
+import { verifyJellyfinAssets, verifyPostgresAssets } from '../../src/migration/jellyfin-assets.js';
+import { PostgresDatabase } from '../../src/database/postgres.js';
 import { inspectInstanceConfiguration } from '../../src/configuration.js';
 import { checkJellyfinLayout } from '../../src/database/sqlite-schema.js';
 import { cloneDirectory, directory, exists, fileHash, inside, inventory } from '../../src/migration/emby/files.js';
@@ -144,12 +146,27 @@ export async function migrateInstance(argv: readonly string[], environment = pro
   };
 
   const reserved = !returning ? await reserveStoppedSqlite(sqlite, { expected: database, checkLayout: checkJellyfinLayout }) : undefined;
+  const sharedRoots = {
+    metadata: paths.metadata!, metadataIdentity: layout.metadataIdentity, folders: storage.folders,
+    programData: returning ? path.join(stage, 'data') : paths.data,
+    programDataIdentity: returning ? path.join(target, 'data') : paths.data,
+  };
+  const verifyShared = (filename: string) => verifyJellyfinAssets(filename, sharedRoots);
   const result = await (async () => {
     try {
       const digest = await generation();
+      if (volume && returning) {
+        const db = await PostgresDatabase.open({ connectionString: readExplicitPostgresUrl(args, environment),
+          schema, deferRuntimeSchemaInitialization: true });
+        try {
+          await verifyPostgresAssets(db, { ...sharedRoots, programData: paths.data, programDataIdentity: paths.data });
+        } finally { await db.close(); }
+      }
+      if (volume && reserved) await verifyShared(sqlite);
       const check = async () => {
         await reserved?.assertUnchanged();
         if (digest !== await generation()) throw new Error('Source files changed. The new instance cannot be published.');
+        if (volume && reserved) await verifyShared(sqlite);
       };
       await mkdir(bundle, { mode: 0o700 });
       await mkdir(stage, { mode: 0o700 });
@@ -184,6 +201,7 @@ export async function migrateInstance(argv: readonly string[], environment = pro
       if (issues.length) throw new Error('Conflicting Intro Skipper databases. Review the private staging directory.');
       const verified = await discoverInstanceState({ instanceRoot: stage });
       if (verified.identity.serverId !== serverId) throw new Error('Returned server identity changed.');
+      if (volume) await verifyShared(file);
       await check();
       return exported;
     } finally { await reserved?.close(); }

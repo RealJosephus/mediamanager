@@ -28,6 +28,7 @@ import { pendingJellyfinLogins, receiveJellyfinDatabase } from '../../src/migrat
 import { fileURLToPath } from 'node:url';
 import { reserveStoppedSqlite } from '../../tools/database/cli-common.ts';
 import { migrateInstance } from '../../tools/database/migrate-instance.ts';
+import { verifyJellyfinAssets } from '../../src/migration/jellyfin-assets.js';
 import { describePlan, planMigration, storageRecovery } from '../../tools/database/migration-plan.ts';
 import { runEmby } from '../../tools/database/emby.ts';
 import { exportJellyfinSqlite } from '../../tools/database/export-jellyfin.ts';
@@ -36,6 +37,40 @@ import { dropPostgresTestDatabase, postgresTestConnectionString } from '../datab
 import { exchangeFixture, exchangeId, stoppedEmby } from './emby-exchange-fixture.ts';
 
 export const requiredValidationServices = ['postgres'];
+
+test('Jellyfin reuse checks virtual artwork, avatars, chapters and VobSub pairs without following unreviewed paths', async t => {
+  const work = await realpath(await mkdtemp(path.join(tmpdir(), 'shared-assets-')));
+  t.after(() => rm(work, { force: true, recursive: true }));
+  const metadata = path.join(work, 'mounted'), programData = path.join(work, 'jellyfin'), root = path.join(work, 'media');
+  const roots = { metadata, programData, metadataIdentity: '/old/art', programDataIdentity: programData,
+    folders: [{ identityRoot: '/movies', root, directoryId: 'approved' }] };
+  for (const dir of [metadata, path.join(programData, 'data'), root]) await mkdir(dir, { recursive: true });
+  const file = path.join(work, 'db');
+  const db = new DatabaseSync(file);
+  try {
+    db.exec(`CREATE TABLE BaseItems(Id, Path); INSERT INTO BaseItems VALUES (1, '/movies/Winter.mkv');
+      CREATE TABLE MediaStreamInfos(ItemId, Codec, IsExternal, Path);
+      INSERT INTO MediaStreamInfos VALUES (1,'dvdsub',1,'Winter.en.idx'), (1,'aac',0,'not-a-file');
+      CREATE TABLE BaseItemImageInfos(ItemId, Path);
+      INSERT INTO BaseItemImageInfos VALUES (1,'%MetadataPath%/poster.jpg|/old/art/backdrop.jpg'),(1,'https://example.invalid/photo');
+      CREATE TABLE Chapters(ItemId, ImagePath); INSERT INTO Chapters VALUES (1,'%MetadataPath%/chapter.png');
+      CREATE TABLE ImageInfos(Path); INSERT INTO ImageInfos VALUES ('%AppDataPath%/user.png');`);
+  } finally { db.close(); }
+  const files = [path.join(root, 'Winter.en.idx'), path.join(root, 'Winter.en.SUB'), path.join(metadata, 'poster.jpg'),
+    path.join(metadata, 'backdrop.jpg'), path.join(metadata, 'chapter.png'), path.join(programData, 'data/user.png')];
+  for (const filename of files) await writeFile(filename, 'one copy');
+  await verifyJellyfinAssets(file, roots);
+  for (const filename of files) {
+    await rename(filename, filename + '.missing');
+    await assert.rejects(verifyJellyfinAssets(file, roots), /Check the original Jellyfin/u);
+    await rename(filename + '.missing', filename);
+  }
+  await assert.rejects(verifyJellyfinAssets(file, { ...roots, folders: [] }), /external stream/u);
+  const changed = new DatabaseSync(file);
+  try { changed.prepare('UPDATE Chapters SET ImagePath=?').run('%MetadataPath%/../media/Winter.en.idx'); }
+  finally { changed.close(); }
+  await assert.rejects(verifyJellyfinAssets(file, roots), /chapter file/u);
+});
 
 test('a cold handoff survives restart and only the exporting administrator can retrieve its receipt', async t => {
   const instance = await realpath(await mkdtemp(path.join(tmpdir(), 'mm-handoff-')));
