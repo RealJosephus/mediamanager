@@ -1286,15 +1286,21 @@ for (const backend of backends) test(backend === 'software'
     assert.deepEqual(evidence.nodeProcesses.slice(regularJobs).map(({ args }) => args[args.indexOf('-codec:v:0') + 1]), variantEncoders);
     const { args: seekArgs } = evidence.nodeProcesses.at(-3)!;
     assert.equal(seekArgs[seekArgs.indexOf('-ss') + 2], '-noaccurate_seek');
-    assert.equal(seekArgs[seekArgs.indexOf('-codec:a:0') + 1], 'aac');
+    const nativeLogs = ((evidence.nativeFfmpeg ?? []) as Array<{ text: string }>).map(value => value.text);
+    const preroll = nativeLogs.find(log => log.includes('audio-preroll.mkv') && log.includes('-noaccurate_seek'));
+    assert.ok(preroll);
+    // The designated server prefers AudioToolbox, then FDK, then FFmpeg's
+    // built-in AAC encoder. Compare the implementation on the same runner.
+    const nativeAac = /-codec:a:0\s+(aac_at|libfdk_aac|aac)(?=\s)/u.exec(preroll)?.[1];
+    assert.ok(nativeAac);
+    assert.ok(seekArgs.includes('-codec:a:0'));
+    assert.equal(seekArgs[seekArgs.indexOf('-codec:a:0') + 1], nativeAac);
     const { args: av1Args } = evidence.nodeProcesses.at(-2)!;
     assert.equal(av1Args[av1Args.indexOf('-level') + 1], '53');
     const { args: opusArgs } = evidence.nodeProcesses.at(-1)!;
     assert.equal(opusArgs[opusArgs.indexOf('-codec:a:0') + 1], 'copy');
-    const nativeLogs = ((evidence.nativeFfmpeg ?? []) as Array<Record<string, unknown>>).map((value) => value.text);
-    assert.ok(nativeLogs.some(log => typeof log === 'string' && log.includes('audio-preroll.mkv') && log.includes('-noaccurate_seek')));
-    assert.ok((nativeLogs as ReadonlyArray<{ includes: (arg: string) => unknown }>).some((log: { includes: (arg: string) => unknown }) => log.includes('-codec:v:0 libsvtav1') && log.includes('-level 53')));
-    assert.ok((nativeLogs as ReadonlyArray<{ includes: (arg: string) => unknown }>).some((log: { includes: (arg: string) => unknown }) => log.includes('/opus.mp4') && log.includes('-codec:a:0 copy')));
+    assert.ok(nativeLogs.some(log => log.includes('-codec:v:0 libsvtav1') && log.includes('-level 53')));
+    assert.ok(nativeLogs.some(log => log.includes('/opus.mp4') && log.includes('-codec:a:0 copy')));
     assert.ok(evidence.nodeProcesses.some(({ args }) => args[args.indexOf('-level') + 1] === '51'
       && args.some((arg) => arg.includes('tonemapx='))));
     assert.ok((nativeLogs as ReadonlyArray<{ includes: (arg: string) => unknown }>).some((log: { includes: (arg: string) => unknown }) => log.includes('tonemapx=') && log.includes('-level 51')));
