@@ -59,6 +59,23 @@ test('Emby media menus and item filters share the authorized stream scope', asyn
   assert.deepEqual(await keys('/AudioCodecs', '&OuterIds=other'), []);
   assert.deepEqual(await keys('/Items', '&AudioLayouts=5.1&ExtendedVideoTypes=None'), [hidden]);
   assert.deepEqual(await keys('/Items', '&AudioCodecs=AC3&Containers=mkv'), []);
+  const formats = 'mov,mp4,m4a,3gp,3g2,mj2';
+  for (const [file, Container, expected] of [
+    ['movie.MP4', formats, 'mp4'], ['movie.m4v', formats, 'mp4'], ['movie.mov', formats, 'mov'],
+    ['https://media.invalid/movie.mp4?filename=wrong.mov', formats, 'mp4'],
+    ['https://media.invalid/movie.mov#wrong.mp4', formats, 'mov'],
+    ['movie.mp4', 'mkv,webm', 'mkv'], ['movie.webm', 'MKV, WEBM', 'webm'],
+  ] as const) {
+    const Path = file.startsWith('https:') ? file : 'Z:\\EditMedia\\' + file;
+    await database.update('BaseItems', { Id: ids.movie }, { Path, Data: JSON.stringify({ Container, VideoType: 'VideoFile' }) });
+    assert.deepEqual(await keys('/Containers', '', login.AccessToken), [expected], file);
+    assert.deepEqual(await keys('/Items', '&AudioCodecs=aac&AudioLayouts=stereo&Containers=' + expected), [movie], file);
+    const other = expected === 'mp4' ? 'mov' : 'mp4';
+    assert.deepEqual(await keys('/Items', '&AudioCodecs=aac&Containers=' + other), [], file);
+  }
+  await database.update('BaseItems', { Id: ids.movie }, {
+    Path: 'Z:\\EditMedia\\movie.mkv', Data: JSON.stringify({ Container: 'MKV', VideoType: 'VideoFile' }),
+  });
   assert.deepEqual(await keys('/Items', '&AudioCodecs=ac3', login.AccessToken), []);
   assert.deepEqual(new Set(await keys('/Items', '&AudioCodecs=AC3,aac')), new Set([movie, hidden]));
   assert.deepEqual(await keys('/Items', '&VideoCodecs=av1&Containers=mp4'), []);

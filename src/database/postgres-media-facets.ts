@@ -14,8 +14,19 @@ export function mediaFacetSource(schema: string, key: EmbyMediaFacet) {
   if (key === 'containers') {
     const data = sql.safeItemData('format_item."Type"', 'format_item."Data"');
     const container = sql.projection(sql.jsonTextBytes('(' + data + ')::json', "'Container'"));
+    // ffprobe can return "mov,mp4,m4a,3gp,3g2,mj2" for one MP4. Match
+    // originalContainers() for Emby without rewriting imported item data.
+    const path = sql.projection('format_item."Path"');
+    const extension = `lower(substring(split_part(split_part(${path}, '?', 1), '#', 1)
+      COLLATE "C" from '[.]([A-Za-z0-9_-]+)$'))`;
+    const value = `(SELECT fmt.name
+      FROM unnest(string_to_array(${container}, ',')) WITH ORDINALITY part(token, position)
+      CROSS JOIN LATERAL (SELECT lower(btrim(part.token) COLLATE "C") AS name, ${extension} AS ext) fmt
+      WHERE fmt.name ~ '^[a-z0-9][a-z0-9_-]*$'
+      ORDER BY (fmt.name = CASE fmt.ext WHEN 'm4v' THEN 'mp4' ELSE fmt.ext END) DESC NULLS LAST, part.position
+      LIMIT 1)`;
     return { from: table('BaseItems') + ' format_item', owner: 'format_item."Id"',
-      value: "lower(btrim(split_part(" + container + ", ',', 1)) COLLATE \"C\")", where: 'format_item."IsFolder" IS FALSE' };
+      value, where: 'format_item."IsFolder" IS FALSE' };
   }
 
   const audio = key === 'audiocodecs' || key === 'audiolayouts' || key === 'audiolanguages';
