@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import type { Locator, Page } from 'playwright';
-import { administrator } from './fixtures/dashboard/administrator.mts';
+import { administrator, resetMovieFilters } from './fixtures/dashboard/administrator.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
 
@@ -55,9 +55,7 @@ test('Jellyfin Web combines an undetermined audio track with both scanned subtit
   await filters.locator('#filtersSubtitleLanguages-header').click();
   await select('por', ['por']);
   await select('spa', ['por', 'spa']);
-  await filters.getByRole('button', { name: 'Reset filters', exact: true }).click();
-  await page.keyboard.press('Escape');
-  await filters.waitFor({ state: 'hidden' });
+  await resetMovieFilters(filters);
   await card.waitFor();
   check({ movie, parent, requests });
 });

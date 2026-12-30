@@ -6,12 +6,14 @@ import { installTitleIndex } from './fixtures/dashboard/title-index.mts';
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
 
 test('Jellyfin Web searches a scanned film and its credits without widening a viewer’s search scope', {
-  timeout: 240000,
+  // Revisit the same indexed title in the same session after four policy changes.
+  timeout: 240000 + 4 * 61000,
 }, async t => {
   let phase = 'prepare';
   const calls: Array<{ term: string; path: string; status: number; types: string }> = [];
   t.after(() => t.diagnostic(JSON.stringify({ phase, calls })));
-  const { fixture, client, page: admin, signIn, check, verifyParentalMusic } = await administrator(t, undefined, 'search');
+  const { fixture, client, page: admin, signIn, check, verifyParentalMusic, waitForQueryExpiry } =
+    await administrator(t, undefined, 'search');
   const film = fixture.media?.item;
   assert.ok(film?.Id);
   const indexed = await installTitleIndex(fixture);
@@ -104,17 +106,29 @@ test('Jellyfin Web searches a scanned film and its credits without widening a vi
       assert.equal(await results.locator('.card').count(), 0);
     }
   }
+  let searchedAlias = false;
   async function searchIndex(visible: boolean) {
-    await query(alias, visible);
-    phase = 'check viewer hints against the independently indexed movie';
-    const response = await userRequest('/Search/Hints?' + new URLSearchParams({
+    phase = 'check immediate viewer access to the independently indexed movie';
+    const options = new URLSearchParams({
       UserId: user.Id, SearchTerm: alias, IncludeItemTypes: 'Movie', Limit: '1',
-    }));
+    });
+    const response = await userRequest('/Search/Hints?' + options);
     assert.equal(response.status, 200);
     const body = await response.json();
     assert.equal(body.TotalRecordCount, Number(visible));
-    assert.deepEqual(body.SearchHints.map(({ ItemId, Name }: { ItemId: string; Name: string }) => [ItemId, Name]),
-      visible ? [[film!.Id, film!.Name]] : []);
+    const expected = visible ? [[film!.Id, film!.Name]] : [];
+    assert.deepEqual(body.SearchHints.map(({ ItemId, Name }: { ItemId: string; Name: string }) => [ItemId, Name]), expected);
+    const items = await userRequest('/Items?' + options + '&Recursive=true&EnableTotalRecordCount=true');
+    assert.equal(items.status, 200);
+    const result = await items.json();
+    assert.equal(result.TotalRecordCount, Number(visible));
+    assert.deepEqual(result.Items.map(({ Id, Name }: { Id: string; Name: string }) => [Id, Name]), expected);
+    if (searchedAlias) {
+      phase = 'expire the previous Jellyfin Web search for the same term';
+      t.diagnostic(JSON.stringify(await waitForQueryExpiry()));
+    }
+    await query(alias, visible);
+    searchedAlias = true;
   }
   await query('Web fe', true);
   await searchIndex(true);

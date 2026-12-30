@@ -18,10 +18,12 @@ test('hosted Emby Web keeps top results and type counts in sync across search pl
   const calls: string[][] = [];
   const searchSettled = trackEmbyView(page, origin, /\/(?:ItemTypes|Items|Search\/Hints)$/iu);
   const input = page.locator('.searchfields-txtSearch:visible');
+  const search = page.locator('.headerSearchButton:visible, .drawer-search:visible').first();
+  const drawer = page.locator('.txtNavDrawerSearch:visible').first();
   const cards = page.locator('.card:visible').filter({ hasText: film.Name });
   const empty = page.getByText('No items matching your search criteria were found.', { exact: true }).filter({ visible: true });
   inspectOnFailure(async () => t.diagnostic(JSON.stringify({ calls, inputs: await input.count(),
-    cards: await cards.count(), empty: await empty.count(), search: await page.locator('.headerSearchButton:visible').count() })));
+    cards: await cards.count(), empty: await empty.count(), search: await search.count(), drawer: await drawer.count() })));
   page.on('response', entry => {
     const url = new URL(entry.url());
     if (url.origin !== origin || entry.request().method() !== 'GET') return;
@@ -52,9 +54,13 @@ test('hosted Emby Web keeps top results and type counts in sync across search pl
     assert.equal(await cards.count() > 0, visible);
   };
   progress.phase = 'search by the alternate title of a scanned movie';
-  await page.locator('.headerSearchButton:visible').first().waitFor();
+  await cards.first().waitFor();
   await settled();
-  await page.locator('.headerSearchButton:visible').first().click();
+  // The expanded navigation drawer replaces the header button on wide layouts.
+  if (await search.isVisible()) await search.click();
+  else if (await drawer.isVisible()) await drawer.press('Enter');
+  else await page.keyboard.press('Control+s');
+  await input.first().waitFor();
   await query(alias, true);
   progress.phase = 'withdraw the index and verify built-in search in the same session';
   await fixture.application.plugins.setEnabled('alternate-title-index', false);

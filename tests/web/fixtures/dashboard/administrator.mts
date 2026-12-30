@@ -13,6 +13,14 @@ import { recoveredWorkerError } from '../hls-playback.mts';
 
 type Fixture = Awaited<ReturnType<typeof createWebServerFixture>>;
 
+export async function resetMovieFilters(filters: Locator) {
+  await filters.getByRole('button', { name: 'Reset filters', exact: true }).click();
+  await filters.locator('input[type="checkbox"]:checked').first().waitFor({ state: 'detached' });
+  // Reset keeps the popover open. Click the backdrop outside its paper.
+  await filters.locator('.MuiBackdrop-root').click({ position: { x: 4, y: 4 } });
+  await filters.waitFor({ state: 'hidden' });
+}
+
 // The original Users screen binds the card menu in its first mount effect.
 // Open the user selector first so the same signed-in client already has a
 // user query while the dashboard revalidates it.

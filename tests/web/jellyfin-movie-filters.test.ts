@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Response } from 'playwright';
-import { administrator } from './fixtures/dashboard/administrator.mts';
+import { administrator, resetMovieFilters } from './fixtures/dashboard/administrator.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
 
@@ -88,9 +88,7 @@ test('Jellyfin Web combines scanned movie genres, tags, studios, years and ratin
   await select('Years', '2025', ['Harbour lights']);
   await select('OfficialRatings', 'G', []);
   await select('OfficialRatings', 'PG', ['Harbour lights']);
-  await filters.getByRole('button', { name: 'Reset filters', exact: true }).click();
-  await page.keyboard.press('Escape');
-  await filters.waitFor({ state: 'hidden' });
+  await resetMovieFilters(filters);
   await grid([...ids.keys()]);
   check({ parent, movies: [...ids.values()], calls });
 });
