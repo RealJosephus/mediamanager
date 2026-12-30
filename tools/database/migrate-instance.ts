@@ -40,7 +40,8 @@ function hash(input: unknown) {
 }
 const overlap = (a: string, b: string) => inside(a, b) || inside(b, a);
 
-export async function migrateInstance(argv: readonly string[], environment = process.env, reviewed = new Map<string, string>()) {
+export async function migrateInstance(argv: readonly string[], environment = process.env, reviewed = new Map<string, string>(),
+  beforePublication?: () => Promise<void>) {
   const args = parseNamedOptions(argv, { optional: ['--jellyfin', '--return', '--config', '--cache', '--log',
     '--metadata-root', '--metadata', '--mode', '--schema', '--postgres-url-env', '--output', '--stopped',
     '--mount-contract', '--paths', '--rclone-mounts', '--expect-server-id'] });
@@ -189,6 +190,7 @@ export async function migrateInstance(argv: readonly string[], environment = pro
   })();
   if (!result.verified) throw new Error('Database verification failed.');
   if (volume) await verifyMetadataVolume(stage, serverId, paths.metadata, volume);
+  await beforePublication?.();
   if (await exists(target)) throw new Error('Unexpected directory in private output.');
   await rename(stage, target);
   return { ...receipt, reviewOnly: false, verified: true, instancePath: target, tables: result.tables,

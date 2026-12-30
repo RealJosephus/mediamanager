@@ -66,6 +66,19 @@ async function identity(filename: string) {
 }
 type Accounts = { id: string; name: string; administrator?: boolean; canKeepPassword?: true }[];
 
+// An intentionally empty library on the same physical path does not need
+// a remap. Require separate consent before draining the writer. A missing
+// mount, changed path, filesystem root or unverified directory never qualifies.
+function reviewReturnStorage(storage: Awaited<ReturnType<typeof planStorage>>) {
+  for (const row of storage.folders) {
+    if (row.status !== 'empty' || row.original !== 'empty' || !row.directoryId ||
+      row.root !== row.identityRoot || row.root === path.parse(row.root).root) continue;
+    row.ready = true;
+    row.returnAction = row.rcloneMount ? 'keep-rclone-mounted' : 'verify-original-path';
+  }
+  storage.ready = !storage.unsupported && storage.folders.every(folder => folder.ready);
+}
+
 function ownerChoices(accounts: Accounts) {
   const active = accounts.filter(account => account.administrator);
   return active.length ? active : accounts.filter(account => account.administrator === undefined);
@@ -176,6 +189,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       ...pg, '--metadata', metadata, ...storageFlags, '--output', output];
     const review = await migrateInstance(command, env, mappings(input));
     if (review.insufficientSpace) reject('space');
+    if (!inbound && metadata === 'reuse') reviewReturnStorage(review.storage);
     await checkStorageOutput(review.storage.folders);
     const files = [await identity(path.join(review.paths.config, 'system.xml')),
       await identity(path.join(review.paths.config, 'network.xml'))];
@@ -244,6 +258,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
   }
   if (inside(metadata, output) || inside(output, metadata)) reject('overlap');
   const storage = await planStorage([...(inbound ? ['--emby', source] : ['--instance', source, ...pg]), ...storageFlags], env, mappings(input));
+  if (!inbound && reuse) reviewReturnStorage(storage);
   await checkStorageOutput(storage.folders);
   for (const folder of storage.folders) {
     if ((folder.status === 'readable' || folder.status === 'empty') &&
@@ -340,7 +355,9 @@ export async function reviewFolders(args: MigrationOptions, source: Input, saved
 }
 
 export function reviewEmptyFolders(plan: Plan, input: Input) {
-  if (plan.direction.startsWith('from-') && plan.storage?.ready &&
+  const handoff = plan.direction.startsWith('to-') && plan.metadataMode === 'reuse';
+  if (handoff && !plan.storage?.ready) reject('mounts');
+  if ((plan.direction.startsWith('from-') || handoff) && plan.storage?.ready &&
     plan.storage.folders.some(folder => folder.status === 'empty') && input.allowEmpty !== true) reject('confirm');
 }
 
@@ -394,6 +411,9 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
   if (generation(saved) !== generation(plan)) reject('changed');
   reviewEmptyFolders(plan, input);
   const { direction, command } = plan;
+  const recheck = direction.startsWith('to-') && plan.metadataMode === 'reuse' ? async () => {
+    if (!plan.storage || !await mediaFoldersUnchanged(plan.storage.folders)) reject('mounts');
+  } : undefined;
   const returnFolders = direction.startsWith('to-') ? plan.storage?.folders
     .filter(folder => folder.returnAction !== 'verify-original-path')
     .map(({ identityRoot, root, status, rcloneMount, returnAction }) => ({ identityRoot, root, status, rcloneMount, returnAction })) : undefined;
@@ -415,7 +435,7 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
   }
   let receipt;
   if (direction.endsWith('jellyfin')) {
-    const result = await migrateInstance(command, env, mappings(original));
+    const result = await migrateInstance(command, env, mappings(original), recheck);
     if (result.reviewOnly || !result.verified) reject('verify');
     receipt = { output: result.instancePath, serverId: result.serverId, schema: result.schema,
       tables: result.tables.length, verified: result.verified, arguments: result.jellyfinArguments, pendingLogins: result.pendingLogins };
@@ -448,7 +468,7 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
         .sort((a, b) => b.identityRoot.length - a.identityRoot.length);
       if ('handoffDigest' in plan && plan.handoffDigest && plan.handoffDigest !== await handoffDigest(plan.source)) reject('changed');
       const result = await runEmby(direction === 'from-emby' ? 'import' : 'export', command, variables,
-        { adminVerifier, reviewedAdministrators, initialHttpPort, reviewedInputs: plan.files,
+        { adminVerifier, reviewedAdministrators, initialHttpPort, reviewedInputs: plan.files, afterDatabaseCommit: recheck,
           reviewedLibraries: mounts?.length ? mounts : undefined });
       receipt = { output: result.output, report: result.report, issues: result.issues, conflicts: result.conflicts,
         administratorIds: reviewedAdministrators?.map(a => a.id),

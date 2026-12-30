@@ -1142,6 +1142,16 @@ test('a new production instance completes startup and keeps its identity and acc
         MEDIAMANAGER_POSTGRES: postgresTestConnectionString, MEDIAMANAGER_POSTGRES_SCHEMA: next,
         MEDIAMANAGER_INSTANCE: result.instancePath });
       const request = (input: Record<string, unknown>) => service.request('owner', input, undefined, false, 'a'.repeat(64));
+      const empty = path.join(work, 'Empty'), link = path.join(result.instancePath, 'data/root/default/Empty');
+      await mkdir(link, { recursive: true });
+      await writeFile(path.join(link, 'folder.mblink'), empty);
+      const offline = (await request({ action: 'review', direction: 'to-jellyfin', name: 'ReturnInPlace', reuse: true })).body as { id: string };
+      assert.ok(offline.id);
+      const refused = await request({ action: 'execute', id: offline.id, maintenance: true, exclusive: true, confirm: true, allowEmpty: true });
+      assert.deepEqual(refused.body, { problem: 'mounts' });
+      assert.equal(refused.restart, undefined);
+      assert.equal(await offlineHandoff(result.instancePath), undefined);
+      await mkdir(empty);
       const review = (await request({ action: 'review', direction: 'to-jellyfin', name: 'ReturnInPlace', reuse: true })).body as
         { id: string; plan: { metadataOutput: string } };
       const shared = path.join(run.instancePath, 'data/metadata');
@@ -1156,7 +1166,8 @@ test('a new production instance completes startup and keeps its identity and acc
       const fresh = (await request({ action: 'review', direction: 'to-jellyfin', name: 'ReturnInPlace', reuse: true })).body as { id: string };
       const execute = { action: 'execute', id: fresh.id, confirm: true, maintenance: true };
       assert.deepEqual((await request(execute)).body, { problem: 'confirm' });
-      const queued = await request({ ...execute, exclusive: true });
+      assert.deepEqual((await request({ ...execute, exclusive: true })).body, { problem: 'confirm' });
+      const queued = await request({ ...execute, exclusive: true, allowEmpty: true });
       assert.ok(queued.restart);
       queued.restart.commit();
       await service.beforeStart();
