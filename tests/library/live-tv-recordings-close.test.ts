@@ -56,3 +56,36 @@ test('an admitted recording-directory reader drains close and sees later named c
   assert.deepEqual(resolvedPaths, [replacement.RecordingPath, replacement.MovieRecordingPath, replacement.SeriesRecordingPath]);
   assert.equal(closingDone, true);
 });
+
+test('disconnecting a folder read cancels mapped storage and releases the configuration reader', { timeout: 15000 }, async t => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'mm-recording-abort-'));
+  const liveTv = new LiveTvService({ configurationDirectoryPath: root });
+  const controller = new AbortController();
+  t.after(async () => {
+    controller.abort();
+    await liveTv.close();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const entered = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const service = new LiveTvRecordingsService({ liveTv, dataPath: root,
+    mediaAssets: { async stat(identity, options) {
+      calls.push(identity);
+      entered.resolve();
+      assert.equal(options?.signal, controller.signal);
+      return new Promise<never>((_, reject) => {
+        controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+      });
+    } },
+    library: testDouble<NonNullable<NonNullable<ConstructorParameters<typeof LiveTvRecordingsService>[0]>['library']>>({
+      resolveLiveTvRecordingFolders() { assert.fail('Cancelled reads cannot start a folder query.'); },
+    }),
+  });
+  const pending = service.getFolders({ signal: controller.signal });
+  await Promise.race([entered.promise, pending]);
+  const closing = liveTv.close();
+  controller.abort();
+  await assert.rejects(pending, error => error === controller.signal.reason);
+  await closing;
+  assert.deepEqual(calls, [path.join(root, 'livetv', 'recordings')]);
+});

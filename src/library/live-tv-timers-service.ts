@@ -72,9 +72,9 @@ export interface RecordingTimerDvr { syncTimers(timers: readonly RecordingTimer[
 interface TimersOptions {
   store: TimerStore;
   serverId?: string;
-  loadProgramDtos(database: PostgresDatabase, ids: string[]): Work<ReadonlyMap<string, Record<string, unknown>>>;
+  loadProgramDtos(database: PostgresDatabase, ids: string[], signal?: AbortSignal): Work<ReadonlyMap<string, Record<string, unknown>>>;
   liveTv?: Pick<LiveTvConfigurationStore, 'getConfiguration'>;
-  loadProgram?(id: string): Work<ProgramDefaults | null>;
+  loadProgram?(id: string, signal?: AbortSignal): Work<ProgramDefaults | null>;
   resolveRecordingTimer?(dto: LiveTvTimerBody, options?: { series?: boolean }): Work<RecordingProgram>;
   loadRecordingPrograms?(ids: readonly string[], signal?: AbortSignal): Work<ReadonlyMap<string, RecordingProgram>>;
   visitRecordingSeriesPrograms?(series: RecordingSeries, now: number, options: { signal?: AbortSignal }, visit: (episode: RecordingEpisode) => void): Work<unknown>;
@@ -298,12 +298,12 @@ export class LiveTvTimersService {
     catch { throw libraryError(500, 'Invalid Live TV timer query identifier.'); }
   }
 
-  getTimers(query: LiveTvTimerQuery = {}) {
-    return this.#read('timers', { ...query, channelId: this.#guid(query.channelId), seriesTimerId: this.#guid(query.seriesTimerId) });
+  getTimers(query: LiveTvTimerQuery = {}, signal?: AbortSignal) {
+    return this.#read('timers', { ...query, channelId: this.#guid(query.channelId), seriesTimerId: this.#guid(query.seriesTimerId) }, { signal });
   }
-  async getTimer(id: string) { return this.#read('timers', {}, { id, scalar: true }); }
-  getSeriesTimers(query: LiveTvTimerQuery = {}) { return this.#read('seriesTimers', query); }
-  getSeriesTimer(id: string) { return this.#read('seriesTimers', {}, { id, scalar: true }); }
+  async getTimer(id: string, signal?: AbortSignal) { return this.#read('timers', {}, { id, scalar: true, signal }); }
+  getSeriesTimers(query: LiveTvTimerQuery = {}, signal?: AbortSignal) { return this.#read('seriesTimers', query, { signal }); }
+  getSeriesTimer(id: string, signal?: AbortSignal) { return this.#read('seriesTimers', {}, { id, scalar: true, signal }); }
 
   cancelTimer(id: string, condition?: TimerCondition) {
     return this.#mutate(async (document, database) => {
@@ -638,16 +638,16 @@ export class LiveTvTimersService {
     return this.#closePromise;
   }
 
-  #read(kind: LiveTvStateKind, query: LiveTvTimerQuery, options: { id: string; scalar: true }): Promise<TimerDto | null>;
-  #read(kind: LiveTvStateKind, query: LiveTvTimerQuery): Promise<TimerPage>;
-  #read(kind: LiveTvStateKind, query: LiveTvTimerQuery, { id, scalar = false }: { id?: string; scalar?: boolean } = {}): Promise<TimerDto | TimerPage | null> {
+  #read(kind: LiveTvStateKind, query: LiveTvTimerQuery, options: { id: string; scalar: true; signal?: AbortSignal }): Promise<TimerDto | null>;
+  #read(kind: LiveTvStateKind, query: LiveTvTimerQuery, options: { signal?: AbortSignal }): Promise<TimerPage>;
+  #read(kind: LiveTvStateKind, query: LiveTvTimerQuery, { id, scalar = false, signal }: { id?: string; scalar?: boolean; signal?: AbortSignal }): Promise<TimerDto | TimerPage | null> {
     return this.store.run(async database => {
       const result: TimerDto[] = [];
       let selected: TimerDto | null = null, total = 0;
       for (let offset = 0; ; offset += 128) {
-        const page = await queryPostgresLiveTvTimerPage(database, kind, query, { offset, id });
+        const page = await queryPostgresLiveTvTimerPage(database, kind, query, { offset, id, signal });
         total = page.total;
-        const projected = await this.#projectPage(database, kind, page.rows.map(row => row.value));
+        const projected = await this.#projectPage(database, kind, page.rows.map(row => row.value), signal);
         for (let index = 0; index < projected.length; index++) {
           if (scalar) { if (page.rows[index].requested && selected === null) selected = projected[index]; }
           else result.push(projected[index]);
@@ -655,21 +655,21 @@ export class LiveTvTimersService {
         if (offset + page.rows.length >= total || !page.rows.length) break;
       }
       return scalar ? selected : { Items: result, TotalRecordCount: total, StartIndex: 0 };
-    });
+    }, { signal });
   }
 
-  async #projectPage(database: PostgresDatabase, kind: LiveTvStateKind, rows: readonly LiveTvIndexRow[]): Promise<TimerDto[]> {
+  async #projectPage(database: PostgresDatabase, kind: LiveTvStateKind, rows: readonly LiveTvIndexRow[], signal?: AbortSignal): Promise<TimerDto[]> {
     if (!rows.length) return [];
     const series = kind === 'seriesTimers';
     const channelIds = [...new Set(rows.filter(row => present(text(row.channelId))).map(row => row.channelInternalId))];
-    const channelRows: object[] = await loadPostgresRowsByIds(database, channelIds);
+    const channelRows: object[] = await loadPostgresRowsByIds(database, channelIds, { signal });
     const channels = new Map(channelRows.map(row => [idKey(stateRecord(row).Id), mapRecord(row)!]));
-    const channelImages = await readNativeImageRows(database, [...channels.values()].map(item => item.Id));
+    const channelImages = await readNativeImageRows(database, [...channels.values()].map(item => item.Id), signal);
     const programIds = series ? [] : [...new Set(rows.filter(row => present(text(row.programId))).map(row => row.programInternalId))];
-    const programs = programIds.length ? await this.loadProgramDtos(database, programIds) : new Map<string, Record<string, unknown>>();
+    const programs = programIds.length ? await this.loadProgramDtos(database, programIds, signal) : new Map<string, Record<string, unknown>>();
     const selectors = rows.map((row, index) => ({ row, index })).filter(({ row }) => series
       || programs.has(idKey(row.programInternalId)) && present(text(row.seriesTimerId)));
-    const pictures = await this.#pictures(database, selectors, series);
+    const pictures = await this.#pictures(database, selectors, series, signal);
     return rows.map((row, index) => {
       const dto: TimerDto = { ...row.dto, Id: row.internalId, Type: series ? 'SeriesTimer' : 'Timer', ServerId: this.serverId,
         ExternalId: text(row.id), Name: text(row.name), Overview: text(row.overview), ServiceName: 'Emby',
@@ -709,7 +709,7 @@ export class LiveTvTimersService {
     });
   }
 
-  async #pictures(database: PostgresDatabase, requests: readonly PictureRequest[], series: boolean): Promise<Map<number, PictureFields>> {
+  async #pictures(database: PostgresDatabase, requests: readonly PictureRequest[], series: boolean, signal?: AbortSignal): Promise<Map<number, PictureFields>> {
     if (!requests.length) return new Map();
     const select = async (queries: readonly PictureQuery[]) => {
       if (!queries.length) return [];
@@ -721,7 +721,7 @@ export class LiveTvTimersService {
         plans.push(`SELECT ${index}::integer AS request, '${slot}'::text AS slot, selected."Id" FROM (${plan.text.replace(/\$(\d+)/gu,
           (_match, number) => '$' + (Number(number) + offset))}) selected WHERE selected."Id" IS NOT NULL`);
       }
-      return (await database.client.query<{ request: number; slot: PictureSlot; Id: Buffer }>({ text: plans.join(' UNION ALL '), values })).rows;
+      return (await database.client.query<{ request: number; slot: PictureSlot; Id: Buffer }>({ text: plans.join(' UNION ALL '), values, signal })).rows;
     };
     const programQuery = ({ row, index }: PictureRequest): PictureQuery => {
       const Name = text(row.name), SeriesId = text(row.seriesId);
@@ -740,9 +740,9 @@ export class LiveTvTimersService {
       // absent. Unused program rows must not be hydrated or fail the request.
       winners.push(...await select(requests.filter(request => !primaryRequests.has(request.index)).map(programQuery)));
     }
-    const itemRows: object[] = await loadPostgresRowsByIds(database, winners.map(row => decodeNativeTextBytes(row.Id)));
+    const itemRows: object[] = await loadPostgresRowsByIds(database, winners.map(row => decodeNativeTextBytes(row.Id)), { signal });
     const items = new Map(itemRows.map(row => [idKey(stateRecord(row).Id), mapRecord(row)!]));
-    const images = await readNativeImageRows(database, [...items.values()].map(item => item.Id));
+    const images = await readNativeImageRows(database, [...items.values()].map(item => item.Id), signal);
     const result = new Map<number, PictureFields>();
     for (const { index } of requests) {
       const selected = new Map(winners.filter(row => row.request === index).map(row => [row.slot, items.get(idKey(decodeNativeTextBytes(row.Id)))]));
@@ -765,7 +765,8 @@ export class LiveTvTimersService {
     return result;
   }
 
-  async getNewTimerDefaults(programId?: string | null) {
+  async getNewTimerDefaults(programId?: string | null, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     if (!this.liveTv) throw new TypeError('Timer defaults require live configuration.');
     // Reserve the read before awaiting program SQL so an admitted request can
     // finish after configuration shutdown freezes new operations. Observe a
@@ -774,8 +775,9 @@ export class LiveTvTimersService {
     try { configurationRead = Promise.resolve(this.liveTv.getConfiguration()); }
     catch (error) { configurationRead = Promise.reject(error); }
     void configurationRead.catch(() => {});
-    const source = present(programId) ? await this.loadProgram!(programId) : null;
+    const source = present(programId) ? await this.loadProgram!(programId, signal) : null;
     const configuration = await configurationRead;
+    signal?.throwIfAborted();
     const dto = { Id: timerId(null), Type: 'SeriesTimer', ServerId: this.serverId, ExternalId: null, ChannelId: dtoId(EMPTY_ID),
       Name: source?.item.Name ?? null, Overview: null, StartDate: MIN_DATE, EndDate: MIN_DATE, ServiceName: 'Emby',
       Priority: 0, PrePaddingSeconds: Math.max(configuration!.PrePaddingSeconds!, 0),

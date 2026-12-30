@@ -1,3 +1,4 @@
+import { assertDisconnectedReads } from '../helpers/disconnected-reads.ts';
 import { fixtureField, requireFixture } from '../helpers/required-fixture.ts';
 import { fixtureValue } from '../helpers/required-fixture.ts';
 import type { ConnectionOperation } from '../../src/database/postgres.js';
@@ -601,16 +602,7 @@ test('series refresh batches PostgreSQL work while retaining the saved order and
   } finally { await navigation.close(); }
 });
 
-test('conditional DVR writes on independent HTTP servers compare the locked timer and publish only one winner', {
-  skip: !postgresTestConnectionString,
-}, async t => {
-  const common = { Name: 'Studio', ChannelId: 'station', StartDate: '2034-05-01T10:00:00Z', EndDate: '2034-05-01T10:45:00Z',
-    PrePaddingSeconds: 30, PostPaddingSeconds: 60, Opaque: { unchanged: true } };
-  const fixture = await timerFixture(t, 'live_tv_timer_revision', {
-    timers: JSON.stringify([{ ...common, Id: 'one', Status: 'New' }, { ...common, Id: 'other', Status: 'New' }]),
-    seriesTimers: JSON.stringify([{ ...common, Id: 'series', SeriesId: 'show', Days: ['Monday', 'Friday'],
-      RecordAnyTime: true, RecordAnyChannel: false, RecordNewOnly: true, SkipEpisodesInLibrary: true }]),
-  });
+async function withTimerServers(run: (listen: (service: LiveTvTimersService) => Promise<string>) => Promise<void>) {
   const applications: Awaited<ReturnType<typeof createTestApplication>>[] = [];
   const authorization = new AuthenticationService({
     store: testDouble<import('../../src/database/query-contracts.js').PostgresStore<import('../../src/users/device-contracts.js').DeviceDatabase>>({}),
@@ -631,7 +623,47 @@ test('conditional DVR writes on independent HTTP servers compare the locked time
     await new Promise<void>(resolve => app.server.listen(0, '127.0.0.1', resolve));
     return 'http://127.0.0.1:' + listeningPort(app.server);
   };
-  try {
+  try { await run(listen); } finally {
+    for (const app of applications) {
+      app.beginClose();
+      await new Promise<void>((resolve, reject) => {
+        app.server.close(error => error ? reject(error) : resolve()); app.server.closeAllConnections();
+      });
+      await app.drainRequests();
+    }
+  }
+}
+
+test('disconnected timer reads release state locks before a later request', {
+  skip: !postgresTestConnectionString,
+}, async t => {
+  const fixture = await timerFixture(t, 'live_tv_timer_disconnect', { timers: '[]' });
+  await withTimerServers(async listen => {
+    const origin = await listen(fixture.primaryService);
+    await assertDisconnectedReads(t, q(fixture.primaryDatabase.controlSchema) + '.state',
+      (route, { signal }) => fetch(origin + route, { signal }), [
+        '/LiveTv/Timers', '/LiveTv/SeriesTimers',
+        '/emby/LiveTv/Timers/' + 'a'.repeat(32), '/emby/LiveTv/SeriesTimers/' + 'b'.repeat(32),
+      ]);
+    for (const kind of ['Timers', 'SeriesTimers']) {
+      const response = await fetch(origin + '/LiveTv/' + kind);
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { Items: [], TotalRecordCount: 0, StartIndex: 0 });
+    }
+  });
+});
+
+test('conditional DVR writes on independent HTTP servers compare the locked timer and publish only one winner', {
+  skip: !postgresTestConnectionString,
+}, async t => {
+  const common = { Name: 'Studio', ChannelId: 'station', StartDate: '2034-05-01T10:00:00Z', EndDate: '2034-05-01T10:45:00Z',
+    PrePaddingSeconds: 30, PostPaddingSeconds: 60, Opaque: { unchanged: true } };
+  const fixture = await timerFixture(t, 'live_tv_timer_revision', {
+    timers: JSON.stringify([{ ...common, Id: 'one', Status: 'New' }, { ...common, Id: 'other', Status: 'New' }]),
+    seriesTimers: JSON.stringify([{ ...common, Id: 'series', SeriesId: 'show', Days: ['Monday', 'Friday'],
+      RecordAnyTime: true, RecordAnyChannel: false, RecordNewOnly: true, SkipEpisodesInLibrary: true }]),
+  });
+  await withTimerServers(async listen => {
     const left = await listen(fixture.primaryService), right = await listen(fixture.secondaryService);
     const initial = (await savedState(fixture.primaryDatabase)).value;
     for (const [kind, endpoint, filename] of [
@@ -678,15 +710,7 @@ test('conditional DVR writes on independent HTTP servers compare the locked time
       const remaining = await assertSourceMatchesFile(fixture.primaryDatabase, kind, filename);
       assert.equal(JSON.parse(remaining.bytes.toString('utf8')).length, kind === 'timers' ? 1 : 0);
     }
-  } finally {
-    for (const app of applications) {
-      app.beginClose();
-      await new Promise<void>((resolve, reject) => {
-        app.server.close(error => error ? reject(error) : resolve()); app.server.closeAllConnections();
-      });
-      await app.drainRequests();
-    }
-  }
+  });
 });
 
 test('independent PostgreSQL stores serialize timer cancellations and publish the complete winning source', {

@@ -16,6 +16,7 @@ export type LiveTvRecordingQuery = Pick<PostgresItemQuery, 'ismovie' | 'isseries
   | 'limit' | 'enabletotalrecordcount'> & { isinprogress?: boolean; activeTimerId?: string };
 type RecordingQueryContext = Pick<ItemQueryOptions, 'userId' | 'visibility'> & {
   folderIds?: readonly string[];
+  signal?: AbortSignal;
   activeRecordingPaths?: readonly (string | null | undefined)[];
   pathExpansion?: { appDataPath?: string | null; metadataPath?: string | null };
 };
@@ -28,7 +29,7 @@ function table(database: PostgresDatabase, name: string) {
 }
 
 /** FindByPath selects one newest folder for each exact repository path. */
-export async function queryPostgresRecordingFolderSources(database: PostgresDatabase, paths: readonly string[]) {
+export async function queryPostgresRecordingFolderSources(database: PostgresDatabase, paths: readonly string[], signal?: AbortSignal) {
   if (!Array.isArray(paths) || paths.some(value => typeof value !== 'string')) {
     throw new TypeError('Recording-folder paths must be strings.');
   }
@@ -42,23 +43,23 @@ export async function queryPostgresRecordingFolderSources(database: PostgresData
     values.push(...plan.values);
     return `SELECT selected."Id", ${ordinal} AS ordinal FROM (${text}) selected WHERE selected."Id" IS NOT NULL`;
   });
-  const result = await database.client.query<{ Id: Buffer }>({ text: `SELECT "Id" FROM (${plans.join(' UNION ALL ')}) matched ORDER BY ordinal`, values });
+  const result = await database.client.query<{ Id: Buffer }>({ signal, text: `SELECT "Id" FROM (${plans.join(' UNION ALL ')}) matched ORDER BY ordinal`, values });
   const ids = result.rows.map(row => decodeNativeTextBytes(row.Id));
-  const sourceRows = await loadPostgresRowsByIds(database, ids);
+  const sourceRows = await loadPostgresRowsByIds(database, ids, { signal });
   const rows = new Map(sourceRows.map(row => [idKey(row.Id), row]));
   return ids.map(id => rows.get(idKey(id))).filter(row => row !== undefined);
 }
 
 /** Native Enumerable.OrderBy uses culture comparison and preserves equal-key order. */
 export async function orderPostgresRecordingFolders<Folder extends Pick<NativeItemEntity, 'SortName'>>(database: PostgresDatabase,
-  folders: readonly Folder[], { culture = 'en-US' }: { culture?: string } = {}): Promise<Folder[]> {
+  folders: readonly Folder[], { culture = 'en-US', signal }: { culture?: string; signal?: AbortSignal } = {}): Promise<Folder[]> {
   if (!folders.length) return [];
   let collation: Awaited<ReturnType<typeof resolvePostgresSearchCollation>> | undefined, failure: unknown;
   try {
-    collation = await resolvePostgresSearchCollation(database, culture);
+    collation = await resolvePostgresSearchCollation(database, culture, { signal });
     const sql = nativeTextSql(database.schemaName);
     const sortKey = `replace(replace(${sql.projection('requested."SortName"')}, chr(1) || '0', ''), chr(1) || '1', '')`;
-    const result = await database.client.query<{ ordinal: Numeric }>({ text: `SELECT requested.ordinal FROM
+    const result = await database.client.query<{ ordinal: Numeric }>({ signal, text: `SELECT requested.ordinal FROM
       unnest($1::bytea[]) WITH ORDINALITY requested("SortName", ordinal)
       ORDER BY ${sortKey} COLLATE ${q(collation.schema)}.${q(collation.name)}
         ASC NULLS FIRST, requested.ordinal`, values: [folders.map(folder => folder.SortName == null ? null : nativeTextBytes(folder.SortName))] });
@@ -69,7 +70,7 @@ export async function orderPostgresRecordingFolders<Folder extends Pick<NativeIt
 
 /** Existing recordings retain repository filtering, offset, count and paging. */
 export async function createPostgresRecordingQuery(database: PostgresDatabase, input: LiveTvRecordingQuery,
-  { folderIds, userId, visibility, activeRecordingPaths = [], pathExpansion }: RecordingQueryContext = {}) {
+  { folderIds, userId, visibility, activeRecordingPaths = [], pathExpansion, signal }: RecordingQueryContext = {}) {
   if (!Array.isArray(folderIds) || folderIds.some(id => typeof id !== 'string')) {
     throw new TypeError('Recording queries require folder identifiers.');
   }
@@ -146,12 +147,12 @@ export async function createPostgresRecordingQuery(database: PostgresDatabase, i
     creationAttempted = true;
     // The materialized snapshot fixes identities, order and row values across
     // bounded DTO batches, including concurrent library mutations.
-    await database.client.query({ text: `CREATE TEMP TABLE ${q(name)} AS
+    await database.client.query({ signal, text: `CREATE TEMP TABLE ${q(name)} AS
       WITH source AS (${source.text})
       SELECT item.*, source."__ordinal", source."TotalRecordCount" AS "__native_count"
       FROM source LEFT JOIN ${table(database, 'BaseItems')} item ON item."Id" = source."Id" ${incomplete}`, values });
-    const counts = (await database.client.query<{ selected: Numeric; native: Numeric }>(`SELECT count("Id")::bigint AS selected,
-      COALESCE(max("__native_count"), 0)::bigint AS native FROM ${captured}`)).rows[0];
+    const counts = (await database.client.query<{ selected: Numeric; native: Numeric }>({ signal, text: `SELECT count("Id")::bigint AS selected,
+      COALESCE(max("__native_count"), 0)::bigint AS native FROM ${captured}` })).rows[0];
     const total = Number(input.isinprogress === true || input.enabletotalrecordcount === false ? counts.selected : counts.native);
     if (!Number.isSafeInteger(total) || total < 0) throw new Error('PostgreSQL returned an invalid recording count.');
     const startIndex = input.startindex ?? 0, columns = tableDefinition('BaseItems').columns;
@@ -161,7 +162,7 @@ export async function createPostgresRecordingQuery(database: PostgresDatabase, i
         if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 128) {
           throw new TypeError('Recording query pages require a nonnegative offset and at most 128 rows.');
         }
-        const result = await database.client.query({ text: `SELECT ${columns.map(column => q(column.name)).join(', ')}
+        const result = await database.client.query({ signal, text: `SELECT ${columns.map(column => q(column.name)).join(', ')}
           FROM ${captured} WHERE "Id" IS NOT NULL ORDER BY "__ordinal" OFFSET $1 LIMIT $2`, values: [offset, limit] });
         const rows = result.rows.map(row => {
           const decoded = Object.fromEntries(columns.map(column => [column.name, decodeValue(column, row[column.name])]));

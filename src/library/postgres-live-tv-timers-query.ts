@@ -16,12 +16,12 @@ export interface LiveTvTimerQuery {
   sortBy?: string | null;
   sortOrder?: string | number | null;
 }
-type QueryWindow = { offset?: number; limit?: number; id?: string; lockedTarget?: boolean };
+type QueryWindow = { offset?: number; limit?: number; id?: string; lockedTarget?: boolean; signal?: AbortSignal };
 type LiveTvTimerPageRow = { total: string | number | bigint; fault: boolean; invalid_format: boolean; value: LiveTvIndexRow | null; requested: boolean | null };
 
 /** SQL owns every timer predicate, stable order, count and result window. */
 export async function queryPostgresLiveTvTimerPage(database: PostgresDatabase, kind: LiveTvStateKind, query: LiveTvTimerQuery = {},
-  { offset = 0, limit = 128, id, lockedTarget = false }: QueryWindow = {}) {
+  { offset = 0, limit = 128, id, lockedTarget = false, signal }: QueryWindow = {}) {
   if (!['timers', 'seriesTimers'].includes(kind) || !Number.isSafeInteger(offset) || offset < 0
     || !Number.isSafeInteger(limit) || limit < 1 || limit > 128) throw new TypeError('Invalid Live TV timer query.');
   const table = `${q(database.controlSchema)}.state`, sql = nativeTextSql(database.schemaName);
@@ -45,7 +45,7 @@ export async function queryPostgresLiveTvTimerPage(database: PostgresDatabase, k
   try {
     let order = `entry.value->>'startDate' COLLATE "C" ASC, entry.ordinal`;
     if (series && !lockedTarget) {
-      collation = await resolvePostgresSearchCollation(database, 'und', { numeric: true });
+      collation = await resolvePostgresSearchCollation(database, 'und', { numeric: true, signal });
       const name = `replace(replace(${sql.projection("decode(entry.value->>'name', 'hex')")}, chr(1) || '0', ''), chr(1) || '1', '')`;
       const descending = query.sortOrder === 'Descending';
       const byName = `${name} COLLATE ${q(collation.schema)}.${q(collation.name)} ${descending ? 'DESC NULLS LAST' : 'ASC NULLS FIRST'}`;
@@ -68,7 +68,7 @@ export async function queryPostgresLiveTvTimerPage(database: PostgresDatabase, k
           EXISTS (SELECT 1 FROM entries WHERE value = 'null'::jsonb) AS fault
       ), page AS (
         SELECT * FROM selected ORDER BY ordinal LIMIT ${bind(limit)} OFFSET ${bind(offset)}
-      ) SELECT metadata.*, page.value, page.requested FROM metadata LEFT JOIN page ON TRUE ORDER BY page.ordinal`, values });
+      ) SELECT metadata.*, page.value, page.requested FROM metadata LEFT JOIN page ON TRUE ORDER BY page.ordinal`, values, signal });
     const metadata = result.rows[0];
     if (metadata?.invalid_format) throw libraryError(500, 'Unsupported Live TV state format.');
     if (metadata?.fault) throw libraryError(500, 'Invalid null Live TV state entry.');

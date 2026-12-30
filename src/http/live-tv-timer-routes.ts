@@ -27,7 +27,7 @@ function condition(context: RouteContext, kind: LiveTvTimerKind, id: string) {
 
 export function registerLiveTvTimerRoutes(add: RouteRegistrar, { liveTvTimers }: { liveTvTimers?: LiveTvTimerRouteService }) {
   if (!liveTvTimers) return;
-  const options = { policy: 'LiveTvAccess' };
+  const options = { policy: 'LiveTvAccess', abortOnDisconnect: true };
   const management = { policy: 'LiveTvManagement' };
   const body = (kind: LiveTvTimerKind, bodyParameter: string, bodyType: string) => ({ ...management, body: true as const, bodyParameter, bodyType,
     bindBody(value: unknown, source: string) { return bindLiveTvTimerBody(kind, value, source); } });
@@ -36,18 +36,18 @@ export function registerLiveTvTimerRoutes(add: RouteRegistrar, { liveTvTimers }:
     channelId: queryValue(context.query, 'channelId'), seriesTimerId: queryValue(context.query, 'seriesTimerId'),
     isActive: booleanValue(queryValue(context.query, 'isActive'), 'isActive'),
     isScheduled: booleanValue(queryValue(context.query, 'isScheduled'), 'isScheduled'),
-  }), options);
-  add('GET', '/LiveTv/Timers/Defaults', context => liveTvTimers.getNewTimerDefaults(queryValue(context.query, 'programId')), options);
+  }, context.signal), options);
+  add('GET', '/LiveTv/Timers/Defaults', context => liveTvTimers.getNewTimerDefaults(queryValue(context.query, 'programId'), context.signal), options);
   add('GET', '/LiveTv/Timers/{timerId}', async context =>
-    snapshot(context, 'timer', await liveTvTimers.getTimer(timerId(context))), options);
+    snapshot(context, 'timer', await liveTvTimers.getTimer(timerId(context), context.signal)), options);
   add('GET', '/LiveTv/SeriesTimers', context => {
     let sortOrder: 'Ascending' | 'Descending' | number | undefined;
     try { sortOrder = enumName(queryValue(context.query, 'sortOrder'), ['Ascending', 'Descending'] as const); }
     catch { /* Nullable enum binding ignores unrecognized values. */ }
-    return liveTvTimers.getSeriesTimers({ sortBy: queryValue(context.query, 'sortBy'), sortOrder: sortOrder ?? 'Ascending' });
+    return liveTvTimers.getSeriesTimers({ sortBy: queryValue(context.query, 'sortBy'), sortOrder: sortOrder ?? 'Ascending' }, context.signal);
   }, options);
   add('GET', '/LiveTv/SeriesTimers/{timerId}', async context =>
-    snapshot(context, 'seriesTimer', await liveTvTimers.getSeriesTimer(timerId(context))) ?? notFound(), options);
+    snapshot(context, 'seriesTimer', await liveTvTimers.getSeriesTimer(timerId(context), context.signal)) ?? notFound(), options);
   add('DELETE', '/LiveTv/Timers/{timerId}', async context => {
     const id = timerId(context);
     if (!await liveTvTimers.cancelTimer(id, condition(context, 'timer', id))) throw httpError(404, 'The Live TV timer was not found.');

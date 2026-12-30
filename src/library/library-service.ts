@@ -2095,14 +2095,14 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }, { signal });
   }
 
-  async loadLiveTvTimerProgramDtos(ids: readonly string[]) {
+  async loadLiveTvTimerProgramDtos(ids: readonly string[], signal?: AbortSignal) {
     if (!Array.isArray(ids) || ids.length > 128) throw new TypeError('Timer program DTOs require a batch of at most 128 identities.');
     if (!ids.length) return new Map();
     return this.#runWithStates(async db => {
-      const rows = await loadPostgresRowsByIds(db, ids);
+      const rows = await loadPostgresRowsByIds(db, ids, { signal });
       const programIds = rows.filter(row => row.Type === 'MediaBrowser.Controller.LiveTv.LiveTvProgram').map(row => row.Id);
       if (!programIds.length) return new Map();
-      const state = await this.#loadPostgresItemState(db, programIds, null, { includeUserData: false });
+      const state = await this.#loadPostgresItemState(db, programIds, null, { includeUserData: false, signal });
       const items = programIds.map(id => state.byId.get(idKey(id))).filter(hasItem);
       const options = dtoOptions({}, true);
       // Native program projection adds recording associations before the
@@ -2111,27 +2111,27 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const result = new Map();
       for (const item of items) result.set(idKey(item.Id), await projectItem(item, state, null, options, this.options));
       return result;
-    });
+    }, { signal });
   }
 
-  async loadLiveTvTimerProgram(id: unknown) {
+  async loadLiveTvTimerProgram(id: unknown, signal?: AbortSignal) {
     let normalized;
     try { normalized = nativeGuid(id); }
     catch { throw libraryError(500, 'Invalid program id.'); }
     if (!nonemptyId(normalized)) throw libraryError(400, "Guid can't be empty. (Parameter 'id')");
     return this.#runWithStates(async db => {
-      const state = await this.#loadPostgresItemState(db, [normalized], null, { includeUserData: false });
+      const state = await this.#loadPostgresItemState(db, [normalized], null, { includeUserData: false, signal });
       const item: RecordingMetadataEntity | undefined = state.byId.get(idKey(normalized));
       if (item?.Type !== 'LiveTvProgram') throw libraryError(500, 'The timer default program was not found.');
       const channel: RecordingMetadataEntity | undefined = state.byId.get(idKey(item.ChannelId));
       if (channel?.Type !== 'LiveTvChannel' || !channel.ServiceName || channel.ServiceName.toLowerCase() !== 'emby') {
         throw libraryError(500, 'The timer default program has no registered channel service.');
       }
-      const dto = await this.getLiveTvProgram(normalized);
+      const dto = await this.getLiveTvProgram(normalized, { signal });
       const { Id, Name, Overview, StartDate, EndDate, ExternalId, IsRepeat } = item;
       return { item: { Id, Name, Overview, StartDate, EndDate, ExternalId, IsRepeat },
         dto, channel: { Id: channel.Id, Name: channel.Name, ServiceName: channel.ServiceName } };
-    });
+    }, { signal });
   }
 
   #recordingMetadata(program: RecordingMetadataEntity, channel?: RecordingMetadataEntity | null,
@@ -2220,22 +2220,22 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }, { signal });
   }
 
-  async resolveLiveTvRecordingFolders(paths: readonly string[], { user = null, includeDtos = false }: UserQueryOptions & { includeDtos?: boolean } = {}) {
+  async resolveLiveTvRecordingFolders(paths: readonly string[], { user = null, includeDtos = false, signal }: UserRequestOptions & { includeDtos?: boolean } = {}) {
     if (!Array.isArray(paths)) throw new TypeError('Recording folder paths must be an array.');
     return this.#runWithStates(async db => {
       const reverse = this.options.programDataPath ? createVirtualPathReverser({ programDataPath: this.options.programDataPath,
         dataPath: this.options.dataPath, metadataPath: this.options.metadataPath }) : (value: string) => value;
-      const navigationRows = await loadPostgresNavigationRows(db);
+      const navigationRows = await loadPostgresNavigationRows(db, undefined, { signal });
       const folders = new Map<string, NativeItemEntity>();
       // FindByPath and standalone access apply to each physical source before
       // collection membership. Collection-folder DTO visibility is later.
       for (let offset = 0; offset < paths.length; offset += 128) {
-        const sources = await queryPostgresRecordingFolderSources(db, paths.slice(offset, offset + 128).map(reverse));
+        const sources = await queryPostgresRecordingFolderSources(db, paths.slice(offset, offset + 128).map(reverse), signal);
         const state = await this.#loadPostgresItemState(db, sources.map(row => row.Id), user,
-          { includeUserData: false, navigationRows });
+          { includeUserData: false, navigationRows, signal });
         try {
           const candidates = sources.map(row => state.byId.get(idKey(row.Id))).filter(hasItem);
-          const visible = user ? await this.#filterPostgresStandaloneBatch(db, candidates, user, state)
+          const visible = user ? await this.#filterPostgresStandaloneBatch(db, candidates, user, state, signal)
             : candidates.filter(item => recordingSourceVisibleWithoutUser(item, this.options));
           for (const source of visible) for (const folder of await this.getCollectionFolders(source, state)) {
             if (!folders.has(idKey(folder.Id))) folders.set(idKey(folder.Id), folder);
@@ -2247,13 +2247,13 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       // dereference; an ordinary physical source already failed with 400.
       if (!user) recordingFoldersMissingUser();
       const ordered = await orderPostgresRecordingFolders(db, [...folders.values()],
-        { culture: this.options.localization?.context?.culture ?? 'en-US' });
+        { culture: this.options.localization?.context?.culture ?? 'en-US', signal });
       const folderIds = ordered.map(folder => folder.Id);
       if (!includeDtos || !folderIds.length) return { folderIds, Items: [] };
       const Items = [];
       for (let offset = 0; offset < folderIds.length; offset += 128) {
         const ids = folderIds.slice(offset, offset + 128);
-        const state = await this.#loadPostgresItemState(db, ids, user, { navigationRows });
+        const state = await this.#loadPostgresItemState(db, ids, user, { navigationRows, signal });
         try {
           const selected = [];
           for (const id of ids) {
@@ -2266,15 +2266,15 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         } finally { await state.dispose({ session: db }); }
       }
       return { folderIds, Items };
-    });
+    }, { signal });
   }
 
   async queryLiveTvRecordings(input: LiveTvRecordingQuery & DtoQuery = {},
-    { user = null, folderIds = [] }: UserQueryOptions & { folderIds?: readonly string[] } = {}) {
+    { user = null, folderIds = [], signal }: UserRequestOptions & { folderIds?: readonly string[] } = {}) {
     if (!user || !folderIds.length) return { Items: [], TotalRecordCount: 0, StartIndex: input.startindex ?? 0 };
     return this.#runWithStates(async db => {
-      const navigationRows = await loadPostgresNavigationRows(db);
-      const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows });
+      const navigationRows = await loadPostgresNavigationRows(db, undefined, { signal });
+      const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows, signal });
       const { topParentIds: _topParents, libraryTopParentIds: _libraries,
         ...visibility } = await this.#postgresVisibility(navigation, user) ?? {};
       const options = dtoOptions(input);
@@ -2286,7 +2286,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         return { Items: [], TotalRecordCount: 0, StartIndex: input.startindex ?? 0 };
       }
       const expand = this.options.expandPath ?? ((value: string) => value);
-      const query = await createPostgresRecordingQuery(db, input, { folderIds, userId: user.Id, visibility,
+      const query = await createPostgresRecordingQuery(db, input, { folderIds, userId: user.Id, visibility, signal,
         activeRecordingPaths: active.map(identity => expand(identity)), pathExpansion: active.length ? {
           appDataPath: expand('%AppDataPath%'), metadataPath: expand('%MetadataPath%'),
         } : undefined });
@@ -2294,7 +2294,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       try {
         for (let offset = 0; ; offset += 128) {
           const page = await query.page({ offset, limit: 128 });
-          const state = await this.load(db, user, { baseRows: await loadPostgresPageGraph(db, page.rows, navigationRows) });
+          const state = await this.load(db, user, { baseRows: await loadPostgresPageGraph(db, page.rows, navigationRows, { signal }), signal });
           try {
             const selected = [];
             const resolveCollectionFolders = this.#collectionFolderResolver(state);
@@ -2315,7 +2315,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         return { Items, TotalRecordCount: input.activeTimerId === undefined ? query.total : Items.length, StartIndex: input.startindex ?? 0 };
       } catch (error) { failure = error; throw error; }
       finally { await query.close(failure); }
-    });
+    }, { signal });
   }
 
   async queryUpcomingEpisodes(input: PostgresItemQuery & DtoQuery = {}, { user = null, signal }: UserRequestOptions = {}) {

@@ -52,9 +52,9 @@ function bindQuery(context: { query: QueryValues }, { series = false } = {}) {
 
 interface LiveTvRecordingRouteServices {
   liveTvRecordings?: {
-    getRecordings(input: ReturnType<typeof bindQuery> & { activeTimerId?: string }, options?: { user?: UserSnapshot | null }): unknown;
-    getFolders(options?: { user?: UserSnapshot | null }): unknown;
-    getRecording(id: string, options?: { user?: UserSnapshot | null }): unknown;
+    getRecordings(input: ReturnType<typeof bindQuery> & { activeTimerId?: string }, options?: { user?: UserSnapshot | null; signal?: AbortSignal }): unknown;
+    getFolders(options?: { user?: UserSnapshot | null; signal?: AbortSignal }): unknown;
+    getRecording(id: string, options?: { user?: UserSnapshot | null; signal?: AbortSignal }): unknown;
     deleteRecording(id: string, options?: { user?: UserSnapshot | null }): unknown;
   };
   liveTvDvr?: Pick<LiveTvDvr, 'streamFile'>;
@@ -67,7 +67,7 @@ export function registerLiveTvRecordingRoutes(add: RouteRegistrar, { liveTvRecor
     if (!clrTrim(context.params.recordingId)) throw new BindingError('recordingId', 'The recordingId field is required.');
     return liveTvDvr?.streamFile(context.params.recordingId) ?? notFound();
   }, { public: true });
-  const options = { policy: 'LiveTvAccess' };
+  const options = { policy: 'LiveTvAccess', abortOnDisconnect: true };
   const userById = (id: string | undefined) => {
     if (!users) throw httpError(501, 'Recording access requires the authoritative user service.');
     return users.getUser(id);
@@ -88,19 +88,19 @@ export function registerLiveTvRecordingRoutes(add: RouteRegistrar, { liveTvRecor
     // Emby Web's live playback menu asks for the writer of one reservation.
     // Native Jellyfin does not bind TimerId on the recordings endpoint.
     const timerId = context.embyClient && input.isinprogress ? queryValue(context.query, 'timerId') : undefined;
-    return liveTvRecordings.getRecordings(timerId ? { ...input, activeTimerId: timerId } : input, { user });
+    return liveTvRecordings.getRecordings(timerId ? { ...input, activeTimerId: timerId } : input, { user, signal: context.signal });
   }, options);
   add('GET', '/LiveTv/Recordings/Series', context => { bindQuery(context, { series: true }); return emptyResult(); }, options);
   add('GET', '/LiveTv/Recordings/Groups', context => {
     guidValue(queryValue(context.query, 'userId'), 'userId'); return emptyResult();
   }, options);
   add('GET', '/LiveTv/Recordings/Folders', async context => liveTvRecordings.getFolders({
-    user: await requestUser(context, guidValue(queryValue(context.query, 'userId'), 'userId')),
+    signal: context.signal, user: await requestUser(context, guidValue(queryValue(context.query, 'userId'), 'userId')),
   }), options);
   add('GET', '/LiveTv/Recordings/{recordingId}', async context => {
     const id = recordingId(context);
     const user = await requestUser(context, guidValue(queryValue(context.query, 'userId'), 'userId'));
-    try { return await liveTvRecordings.getRecording(id, { user }); }
+    try { return await liveTvRecordings.getRecording(id, { user, signal: context.signal }); }
     catch (error) { if ((failureProperty(error, 'status') ?? failureProperty(error, 'statusCode')) === 404) return notFound(); throw error; }
   }, options);
   add('DELETE', '/LiveTv/Recordings/{recordingId}', async context => {

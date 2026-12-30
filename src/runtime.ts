@@ -514,8 +514,9 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
   const stopObservingPlayback = observePlayback(sessions, () => plugins.entries('playbackObserver'), logger.warn);
   rollback.push(stopObservingPlayback);
   const liveTvTimers = new LiveTvTimersService({ store, serverId, liveTv, users, sessions, dataPath, onError,
-    loadProgramDtos: (_database, ids) => library.loadLiveTvTimerProgramDtos(ids),
-    loadProgram: id => library.loadLiveTvTimerProgram(id), resolveRecordingTimer: (dto, options) => library.resolveRecordingTimer(dto, options),
+    loadProgramDtos: (_database, ids, signal) => library.loadLiveTvTimerProgramDtos(ids, signal),
+    loadProgram: (id, signal) => library.loadLiveTvTimerProgram(id, signal),
+    resolveRecordingTimer: (dto, options) => library.resolveRecordingTimer(dto, options),
     loadRecordingPrograms: (ids, signal) => library.loadRecordingPrograms(ids, signal),
     visitRecordingSeriesPrograms: (series, now, options, visit) => library.visitRecordingSeriesPrograms(series, now, options, visit) });
   rollback.push(() => liveTvTimers.close());

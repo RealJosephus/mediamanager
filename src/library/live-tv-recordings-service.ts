@@ -15,12 +15,13 @@ type Work<Result> = Result | PromiseLike<Result>;
 type RecordingQuery = LiveTvRecordingQuery & Pick<DtoQuery, 'fields' | 'enableimages' | 'enableuserdata' | 'enableimagetypes' | 'imagetypelimit'>;
 type RecordingList = { Items: readonly object[]; TotalRecordCount: number; StartIndex: number };
 type RecordingUserOptions = { user?: UserSnapshot | null };
+type RecordingReadOptions = RecordingUserOptions & { signal?: AbortSignal };
 type RecordingChannelAdmission = ChannelReadAccess;
 interface RecordingLibrary {
-  resolveLiveTvRecordingFolders(paths: readonly string[], options: { user: UserSnapshot | null; includeDtos?: true }):
+  resolveLiveTvRecordingFolders(paths: readonly string[], options: { user: UserSnapshot | null; includeDtos?: true; signal?: AbortSignal }):
     Work<{ folderIds: readonly string[]; Items: readonly object[] }>;
-  queryLiveTvRecordings(input: RecordingQuery, options: { user: UserSnapshot; folderIds: readonly string[] }): Work<RecordingList>;
-  getItem(id: string, options: RecordingUserOptions): Work<object | null | undefined>;
+  queryLiveTvRecordings(input: RecordingQuery, options: { user: UserSnapshot; folderIds: readonly string[]; signal?: AbortSignal }): Work<RecordingList>;
+  getItem(id: string, options: RecordingReadOptions): Work<object | null | undefined>;
   channels?: { admitOperation(): RecordingChannelAdmission };
   getDeletionItem(id: string, options: RecordingUserOptions & { channelAccess?: RecordingChannelAdmission; checkCanDelete: false }):
     Work<{ item: NativeItemEntity } | null | undefined>;
@@ -30,7 +31,7 @@ interface RecordingLibrary {
 interface RecordingServiceOptions {
   liveTv: Pick<LiveTvConfigurationStore, 'admitRead'>;
   library: RecordingLibrary;
-  mediaAssets: { stat(identity: string): Work<Pick<StorageStat, 'kind'>> };
+  mediaAssets: { stat(identity: string, options?: { signal?: AbortSignal }): Work<Pick<StorageStat, 'kind'>> };
   dataPath: string;
 }
 
@@ -62,42 +63,47 @@ export class LiveTvRecordingsService {
     Object.assign(this, { liveTv, library, mediaAssets, dataPath });
   }
 
-  async #exists(identity: string | null | undefined) {
+  async #exists(identity: string | null | undefined, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     if (!nonempty(identity) || identity.includes('\0')) return false;
-    try { return (await this.mediaAssets.stat(identity)).kind === 'directory'; }
+    try { return (await this.mediaAssets.stat(identity, { signal })).kind === 'directory'; }
     catch (error) { if (absent.has(failureProperty(error, 'code'))) return false; throw error; }
   }
 
-  async #paths() {
+  async #paths(signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const read = this.liveTv.admitRead();
     try {
       const defaultPath = async () => {
+        signal?.throwIfAborted();
         const configuration = (await read.getConfiguration())!;
         return nonempty(configuration.RecordingPath) ? configuration.RecordingPath : path.join(this.dataPath, 'livetv', 'recordings');
       };
       const result = [];
-      if (await this.#exists(await defaultPath())) result.push(await defaultPath());
+      if (await this.#exists(await defaultPath(), signal)) result.push(await defaultPath());
       for (const name of ['MovieRecordingPath', 'SeriesRecordingPath'] as const) {
+        signal?.throwIfAborted();
         const candidate = (await read.getConfiguration())![name];
-        if (nonempty(candidate) && !ordinalIgnoreCaseEquals(candidate, await defaultPath()) && await this.#exists(candidate)) result.push(candidate);
+        if (nonempty(candidate) && !ordinalIgnoreCaseEquals(candidate, await defaultPath()) && await this.#exists(candidate, signal)) result.push(candidate);
       }
+      signal?.throwIfAborted();
       return [...new Set(result)];
     } finally { read.release(); }
   }
 
-  async getRecordings(input: RecordingQuery = {}, { user = null }: RecordingUserOptions = {}) {
+  async getRecordings(input: RecordingQuery = {}, { user = null, signal }: RecordingReadOptions = {}) {
     if (!user) return empty(input.startindex);
-    const { folderIds } = await this.library.resolveLiveTvRecordingFolders(await this.#paths(), { user });
+    const { folderIds } = await this.library.resolveLiveTvRecordingFolders(await this.#paths(signal), { user, signal });
     if (!folderIds.length) return empty(input.startindex);
-    return this.library.queryLiveTvRecordings(input, { user, folderIds });
+    return this.library.queryLiveTvRecordings(input, { user, signal, folderIds });
   }
 
-  async getFolders({ user = null }: RecordingUserOptions = {}) {
-    const { Items } = await this.library.resolveLiveTvRecordingFolders(await this.#paths(), { user, includeDtos: true });
+  async getFolders({ user = null, signal }: RecordingReadOptions = {}) {
+    const { Items } = await this.library.resolveLiveTvRecordingFolders(await this.#paths(signal), { user, signal, includeDtos: true });
     return { Items, TotalRecordCount: Items.length, StartIndex: 0 };
   }
 
-  getRecording(id: string, { user = null }: RecordingUserOptions = {}) { return this.library.getItem(id, { user }); }
+  getRecording(id: string, { user = null, signal }: RecordingReadOptions = {}) { return this.library.getItem(id, { user, signal }); }
 
   async deleteRecording(id: string, { user = null }: RecordingUserOptions = {}) {
     const channelAccess = this.library.channels?.admitOperation();
