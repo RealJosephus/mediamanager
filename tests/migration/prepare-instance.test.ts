@@ -12,7 +12,7 @@ import { createPasswordHash } from '../../src/core/password.js';
 import { startProductionInstance } from '../../src/main.js';
 import { SystemLifecycle } from '../../src/system/lifecycle.js';
 import { createMigrationService } from '../../tools/database/migration-service.ts';
-import { executeRecovery, reviewRecovery } from '../../tools/database/recover-backup.ts';
+import { executeRecovery, reviewRecovery, reviewRecoveryFolders, recoverySummary } from '../../tools/database/recover-backup.ts';
 import { setupResume } from '../../tools/database/setup-resume.ts';
 import { serverSelection } from '../../tools/database/first-start.ts';
 import { planActivation } from '../../tools/database/migration-switch.ts';
@@ -737,6 +737,22 @@ test('a new production instance completes startup and keeps its identity and acc
     assert.equal(await exists(stale.output), false);
     const plan = await reviewRecovery(selected, work);
     assert.equal(plan.summary.serverId, prepared.serverId);
+    const disk = await realpath(await mkdtemp(path.join(tmpdir(), 'mm-replacement-')));
+    t.after(() => rm(disk, { recursive: true, force: true }));
+    const old = path.join(disk, 'offline'), instanceId = 'local1', accessRoot = '/library';
+    const remap = { ...plan, definition: {
+      instances: [{ id: instanceId, type: 'local', config: { root: old, writable: false } }],
+      mounts: [{ path: accessRoot, instanceId, root: '/', capabilities: {} }],
+      prefixes: [{ identityRoot: old, accessRoot, returnAccess: 'Keep mounted.' }],
+    }, media: [{ instanceId, identityRoot: old, root: old, status: 'missing', editable: true }] };
+    for (const value of [instance, work, '../relative', path.parse(disk).root, 'https://example.invalid/'])
+      await assert.rejects(reviewRecoveryFolders(remap, [value], instance), /mounts/);
+    const mapped = await reviewRecoveryFolders(remap, [disk], instance);
+    assert.deepEqual(recoverySummary(mapped).mappings, [{ identityRoot: old, root: disk, status: 'empty', editable: true }]);
+    assert.equal(mapped.definition.instances[0].config.root, disk);
+    assert.equal(remap.definition.instances[0].config.root, old);
+    assert.equal(mapped.definition.prefixes[0].identityRoot, old);
+    await assert.rejects(reviewRecoveryFolders({ ...remap, media: [{ ...remap.media[0], editable: false }] }, [disk], instance), /request/);
     const recovered = await executeRecovery(plan, selected);
     await release(recovered.schema);
     assert.notEqual(recovered.schema, first);

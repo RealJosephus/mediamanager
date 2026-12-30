@@ -11,7 +11,7 @@ import type { ProductionEnvironment } from '../../src/production-target.js';
 import { directory, exists, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
 import { describePlan, executeMigration, installationChoices, planMigration, ReviewError, reviewAccounts, reviewEmptyFolders, reviewFolders, storageRecovery } from './migration-plan.ts';
 import type { Input, Job } from './migration-plan.ts';
-import { executeRecovery, reviewRecovery, type RecoveryPlan } from './recover-backup.ts';
+import { executeRecovery, reviewRecovery, reviewRecoveryFolders, recoverySummary, type RecoveryPlan } from './recover-backup.ts';
 import { setupResume } from './setup-resume.ts';
 
 type Plan = Awaited<ReturnType<typeof planMigration>>;
@@ -156,7 +156,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
         const fields = typeof input.action === 'string' && setupFields.get(input.action);
         if (!fields || input.direction !== 'from-jellyfin' && input.direction !== 'from-emby' && !restore ||
           restore && (input.action === 'review' && Object.keys(input).length !== 2 ||
-            input.action === 'folders' || input.action === 'recheck') ||
+            input.action === 'recheck') ||
           Object.keys(input).some(key => key !== 'action' && key !== 'direction' && !fields.includes(key)))
           return problem('request');
         for (const [key, until] of setups) if (until <= Date.now()) setups.delete(key);
@@ -293,17 +293,24 @@ export function createMigrationService(environment: ProductionEnvironment, selec
             recovery = undefined;
             const plan = await reviewRecovery(env, args['--workspace']);
             recovery = { id: randomUUID(), owner, plan, expires: Date.now() + life };
-            return { body: { id: recovery.id, backup: plan.summary } };
+            return { body: { id: recovery.id, backup: recoverySummary(plan) } };
           }
           if (!recovery || input.id !== recovery.id) return problem('changed');
+          if (input.action === 'folders') {
+            const plan = await reviewRecoveryFolders(recovery.plan, input.paths, instance);
+            recovery = { id: randomUUID(), owner, plan, expires: Date.now() + life };
+            return { body: { id: recovery.id, backup: recoverySummary(plan) } };
+          }
           if (input.action === 'cancel') {
             recovery = undefined;
             setups.delete(owner);
             return { body: { state: 'idle' } };
           }
           if (input.action !== 'execute' || input.confirm !== true || input.maintenance !== true ||
-            Object.keys(input).some(key => !['action', 'direction', 'id', 'confirm', 'maintenance'].includes(key)))
+            Object.keys(input).some(key => !['action', 'direction', 'id', 'confirm', 'maintenance', 'allowEmpty'].includes(key)) ||
+            recovery.plan.media.some(row => row.status === 'empty') && input.allowEmpty !== true)
             return problem('confirm');
+          if (recovery.plan.media.some(row => !row.directoryId)) return problem('mounts');
           const { plan, id } = recovery;
           recovery = undefined;
           const active: Task = { id, owner, direction: 'from-backup', result: { state: 'running' }, expires: Infinity };

@@ -10,7 +10,7 @@ import { PostgresDatabase } from '../../src/database/postgres.js';
 import { databaseDigest } from '../../src/migration/database-transfer.js';
 import { directory, fileHash, inside } from '../../src/migration/emby/files.js';
 import { rebaseSystemConfiguration } from '../../src/migration/instance-system-configuration.js';
-import { mediaFoldersUnchanged, reviewMediaDirectory } from '../../src/migration/library-storage-plan.js';
+import { mediaFoldersUnchanged, reviewMediaDirectory, type ReviewedMediaFolder } from '../../src/migration/library-storage-plan.js';
 import { createSqliteExportPathProjector, rewritePathCells } from '../../src/migration/sqlite-export-paths.js';
 import { verifyProductionDatabaseContract, type ProductionEnvironment } from '../../src/production-target.js';
 import type { StorageConfiguration } from '../../src/storage-bootstrap.js';
@@ -73,6 +73,29 @@ function connections(input: unknown) {
   return storage;
 }
 
+type LocalFolder = ReviewedMediaFolder & { identityRoot: string; instanceId: string; editable: boolean };
+
+// Keep the original media identity in the database. Only a dedicated
+// read-only local connection may be redirected by the first-run wizard.
+async function localMedia(definition: StorageConfiguration, replacement: boolean) {
+  const media: LocalFolder[] = [];
+  for (const prefix of definition.prefixes.filter(row => !row.purpose || row.purpose === 'library')) {
+    const mount = definition.mounts.find(row => row.path === prefix.accessRoot);
+    const provider = definition.instances.find(row => row.id === mount?.instanceId);
+    if (!mount || !provider) throw new ReviewError('mounts');
+    if (provider.type !== 'local') continue;
+    const folder = provider.config.root;
+    if (typeof folder !== 'string' || !folder) throw new ReviewError('mounts');
+    const editable = !replacement && (!mount.root || mount.root === '/') && !Object.values(mount.capabilities).some(Boolean)
+      && !provider.config.writable && !provider.config.createRoot && definition.mounts.filter(row => row.instanceId === provider.id).length === 1;
+    const root = !mount.root || mount.root === '/' ? folder : path.join(folder, mount.root);
+    const checked = !path.isAbsolute(folder) || /^(?:\\\\|\/\/)/u.test(folder)
+      ? { root, status: 'other-platform' } : await reviewMediaDirectory(root);
+    media.push({ ...checked, instanceId: provider.id, identityRoot: prefix.identityRoot, editable });
+  }
+  return media;
+}
+
 /** Recovery consumes a file placed by the host operator, never an upload,
  * URL, SQL schema or path selected by an unauthenticated caller. */
 export async function reviewRecovery(env: ProductionEnvironment, workspace: string) {
@@ -116,18 +139,7 @@ export async function reviewRecovery(env: ProductionEnvironment, workspace: stri
       (old.purpose ?? 'library') === (next.purpose ?? 'library') && old.identityRoot === next.identityRoot &&
       (old.style ?? 'posix') === (next.style ?? 'posix') && (old.caseSensitive ?? true) === (next.caseSensitive ?? true))))
       throw new ReviewError('mounts');
-    const media = [];
-    for (const prefix of definition.prefixes.filter(row => !row.purpose || row.purpose === 'library')) {
-      const mount = definition.mounts.find(row => row.path === prefix.accessRoot);
-      const provider = definition.instances.find(row => row.id === mount?.instanceId);
-      if (!mount || !provider) throw new ReviewError('mounts');
-      if (provider.type !== 'local') continue;
-      const folder = provider.config.root;
-      if (typeof folder !== 'string' || !path.isAbsolute(folder)) throw new ReviewError('mounts');
-      const checked = await reviewMediaDirectory(folder);
-      if (!checked.directoryId) throw new ReviewError('mounts');
-      media.push(checked);
-    }
+    const media = await localMedia(definition, !!replacement);
     const encrypted = [...definition.instances, ...definition.streamProxies ?? []].some(row => row.credentials &&
       Object.keys(row.credentials).length);
     const key = encrypted ? await privateKey(env.MEDIAMANAGER_RECOVERY_KEY ||
@@ -143,6 +155,32 @@ export async function reviewRecovery(env: ProductionEnvironment, workspace: stri
 }
 
 export type RecoveryPlan = Awaited<ReturnType<typeof reviewRecovery>>;
+
+export function recoverySummary(plan: RecoveryPlan) {
+  return { ...plan.summary, mappings: plan.media.map(({ identityRoot, root, status, editable }) => ({
+    identityRoot, root, status, editable,
+  })) };
+}
+
+export async function reviewRecoveryFolders(plan: RecoveryPlan, paths: unknown, instance: string) {
+  const editable = plan.media.filter(row => row.editable);
+  if (!editable.length || !Array.isArray(paths) || paths.length !== editable.length) throw new ReviewError('request');
+  const definition = structuredClone(plan.definition);
+  const workspace = path.dirname(plan.output);
+  for (const [i, row] of editable.entries()) {
+    const value = paths[i];
+    if (value === row.root) continue;
+    if (typeof value !== 'string' || value.length > 4096 || /[\0\r\n]/u.test(value) || /^(?:\\\\|\/\/)/u.test(value) ||
+      !path.isAbsolute(value) || path.resolve(value) !== value || value === path.parse(value).root ||
+      inside(value, workspace) || inside(workspace, value) || inside(value, instance) || inside(instance, value) ||
+      inside(value, plan.source) || plan.key && inside(value, plan.key.filename)) throw new ReviewError('mounts');
+    const connection = definition.instances.find(current => current.id === row.instanceId);
+    if (!connection) throw new ReviewError('changed');
+    connection.config.root = value;
+  }
+  const media = await localMedia(definition, plan.summary.replacement);
+  return { ...plan, media, definition };
+}
 
 async function materialize(plan: RecoveryPlan, stage: string) {
   const { output, network, listener, files, roots, serverId, definition, key } = plan;
