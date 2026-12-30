@@ -10,6 +10,8 @@ import test from 'node:test';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { createPasswordHash } from '../../src/core/password.js';
 import { startProductionInstance } from '../../src/main.js';
+import { publishProductionTarget } from '../../src/production-target.js';
+import { bindMetadataVolume, metadataVolumeIdentity } from '../../src/migration/metadata-volume.js';
 import { beginHandoff, offlineHandoff } from '../../src/migration/offline-handoff.js';
 import { serveHandoff } from '../../src/http/handoff-receipt.js';
 import { SystemLifecycle } from '../../src/system/lifecycle.js';
@@ -126,6 +128,16 @@ test('first start gives a recovery path before creating an instance on a busy po
     /MEDIAMANAGER_HTTP_PORT.*No instance was created/);
   assert.equal(await exists(path.join(root, 'server')), false);
   assert.equal(await exists(path.join(root, 'current.json')), false);
+  for (const name of ['setup-' + 'd'.repeat(24), 'previous-' + randomUUID() + '.json', 'setup-resume.json']) {
+    const retained = path.join(root, name);
+    if (name.endsWith('.json')) await writeFile(retained, '{}');
+    else await mkdir(retained);
+    await assert.rejects(serverSelection({ ...env, MEDIAMANAGER_POSTGRES: 'unused', MEDIAMANAGER_HTTP_PORT: String(address.port) }),
+      /without current.json.*target:publish/);
+    assert.ok(await exists(retained));
+    assert.equal(await exists(path.join(root, 'server')), false);
+    await rm(retained, { recursive: true });
+  }
 });
 
 test('first start prepares one server, keeps credentials out of its selector and rejects ambiguous restarts', {
@@ -192,6 +204,18 @@ test('first start prepares one server, keeps credentials out of its selector and
   assert.equal((await serverSelection(env)).MEDIAMANAGER_POSTGRES_SCHEMA, second);
   assert.deepEqual(JSON.parse(await readFile(approved.summary.previous, 'utf8')), JSON.parse(content));
   const outbound = await readFile(selector, 'utf8');
+  const metadata = path.join(output, 'data/metadata');
+  const original = path.join(root, 'saved-artwork');
+  const device = (await readFile(path.join(output, 'data/data/device.txt'), 'utf8')).trim();
+  await bindMetadataVolume(output, device, await metadataVolumeIdentity(metadata));
+  await rename(metadata, original);
+  await mkdir(metadata);
+  await assert.rejects(publishProductionTarget(selector, JSON.parse(outbound), { environment: env }), /original writable metadata volume/);
+  assert.equal(await readFile(selector, 'utf8'), outbound);
+  await rm(metadata, { recursive: true });
+  await rename(original, metadata);
+  await publishProductionTarget(selector, JSON.parse(outbound), { environment: env });
+  assert.equal(await readFile(selector, 'utf8'), outbound);
   const stopped = await beginHandoff(output);
   await assert.rejects(serverSelection(env, true), /interrupted/);
   const delivered = path.join(root, 'Latest Library', 'instance');
@@ -200,6 +224,8 @@ test('first start prepares one server, keeps credentials out of its selector and
     id: randomUUID(), direction: 'to-jellyfin', state: 'done', receipt: { handedOff: true, output: delivered } } });
   assert.equal((await serverSelection(env)).MEDIAMANAGER_POSTGRES_SCHEMA, second);
   await assert.rejects(startProductionInstance({ environment: await serverSelection(env) }), /handed off/);
+  await assert.rejects(publishProductionTarget(selector, JSON.parse(outbound), { environment: env }), /handed off/);
+  assert.equal(await readFile(selector, 'utf8'), outbound);
   // Power loss after the new database and setup target were verified must
   // not reopen the old writer or allocate another schema on explicit retry.
   const interrupted = await stageHandoffSetup(env, root);

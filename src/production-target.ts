@@ -9,6 +9,9 @@ import { verifyPostgresTransferContract } from './database/postgres-transfer-con
 import { defaultPluginDirectory, PluginHost } from './plugins/host.js';
 import { defaultStorageConfigurationPath, validateStorageConfiguration } from './storage-bootstrap.js';
 import { failureProperty } from './core/operation-failure.js';
+import { offlineHandoff } from './migration/offline-handoff.js';
+import { readEmbyImportManifest } from './migration/emby/files.js';
+import { verifyMetadataVolume } from './migration/metadata-volume.js';
 import type { PortableMountContract } from './storage/portable-mount-contract.js';
 
 export type ProductionEnvironment = Readonly<Record<string, string | undefined>>;
@@ -121,6 +124,13 @@ export async function publishProductionTarget(
   const target = canonicalProductionTarget(value), connectionString = connectionValue(target, capturedEnvironment);
   const requested = absolutePath(filename, 'Production target filename');
   const settings = await inspectInstanceConfiguration(target.instancePath);
+  const verifyOwnership = async () => {
+    if (await offlineHandoff(target.instancePath))
+      throw new Error('This instance handed off its metadata. Keep it stopped and import the active server into a new instance.');
+    const embyImport = await readEmbyImportManifest(target.instancePath);
+    await verifyMetadataVolume(target.instancePath, settings.serverId, settings.metadataPath, embyImport?.handoff?.artwork);
+  };
+  await verifyOwnership();
   const database = await PostgresDatabase.open({ connectionString, schema: target.postgresSchema, deferRuntimeSchemaInitialization: true });
   await withCleanup(async () => {
     const mounts = await verifyProductionDatabaseContract(database, settings.serverId);
@@ -150,6 +160,7 @@ export async function publishProductionTarget(
     created = true;
     await withCleanup(async () => { await file.writeFile(JSON.stringify(target, null, 2) + '\n'); await file.sync(); },
       () => file.close(), 'Production target write and close failed.');
+    await verifyOwnership();
     // Windows may briefly deny replacement while another process reads the
     // target. Retry the same atomic rename without removing the current file.
     const deadline = performance.now() + 1000;

@@ -8,6 +8,18 @@ Keep first setup on a trusted local network. Anyone with access to an unclaimed 
 
 Keep the old installation stopped and intact. Test the new instance in isolation. Check the owner, other accounts and permissions, libraries, artwork, playback, subtitles, favorites, watch history, and resume points. Keep any reused assets outside directories that the uninstaller removes. Only one server may write to reused data. A switch of the startup configuration cannot merge subsequent edits.
 
+## Reinstalling with the existing data
+
+Keep the managed data directory, its `current.json`, the selected instance, its PostgreSQL database and all external volumes. Save a private copy of the selector after each successful switch. It records the schema and the name of the connection environment variable. Supply the connection separately. Start the new installation with the same `MEDIAMANAGER_DATA_DIR` and `MEDIAMANAGER_POSTGRES`. Check the server identity, sign in with the existing owner and verify the latest activity before enabling scans.
+
+If the selector is missing, keep the service stopped and locate the saved selector for the last active instance. Check its paths and schema against the retained installation. A `previous-*.json` file refers to the instance from before a switch. Selecting it can hide changes made since then. To restore the confirmed selection, run the following command from the installation directory, substituting absolute paths.
+
+```sh
+npm run target:publish -- --source /private/last-active.json --output /managed/current.json
+```
+
+Publication checks the database identity and storage settings, and refuses a completed handoff or a missing or replaced bound artwork volume. Reconnect the original volumes before retrying. If the active server has been handed back to Jellyfin or Emby, use the return procedure below. If only a backup remains, use backup recovery in a separate empty directory.
+
 ## Choosing the transfer
 
 | Goal | Procedure |

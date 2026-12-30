@@ -85,7 +85,13 @@ export async function serverSelection(input: ProductionEnvironment, afterHandoff
     return (await stageHandoffSetup(env, base)).publish();
   }
   if (afterHandoff) throw new Error('No managed handoff found. Start normally for a new installation.');
-  if (await exists(instance)) throw new Error('Found server data without current.json. Keep the server folder and database together. Restore the matching current.json or set MEDIAMANAGER_DATA_DIR to a separate empty directory for a new installation.');
+  // An import need not keep the original "server" directory. Its previous
+  // selector, or the seed from a reinstall, may be the only remaining clue.
+  const retained = (await readdir(base)).some(name =>
+    /^(?:setup-[a-f0-9]{24}|\.setup-[a-f0-9]{24}-[a-f0-9]{64}\.json|previous-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.json)$/iu.test(name));
+  if (retained || await exists(instance) || await exists(path.join(base, 'setup-resume.json')) ||
+      await exists(path.join(base, 'config/system.xml')) && await exists(path.join(base, 'data/data/device.txt')))
+    throw new Error('Found server data without current.json. Keep the server folder and database together. Restore the matching current.json with npm run target:publish or set MEDIAMANAGER_DATA_DIR to a separate empty directory for a new installation.');
   await checkSetupPort(port);
   const schema = await createSetup(env, instance, port);
   await publishProductionTarget(target, { instancePath: instance, postgresSchema: schema,
