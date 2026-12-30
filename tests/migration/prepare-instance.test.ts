@@ -1310,16 +1310,24 @@ test('a new production instance completes startup and keeps its identity and acc
   // Repeat through first-run setup, this time with a reviewed replacement
   // path. Kill both the browser session and the service before remounting.
   const mapped = path.join(work, 'replacement-volume');
+  const intentional = path.join(work, 'empty-library');
+  await mkdir(intentional);
+  await writeFile(path.join(late, 'empty.mblink'), intentional);
   const open = () => createMigrationService({ ...selected, MEDIAMANAGER_MIGRATION_WORKSPACE: work,
     MEDIAMANAGER_MIGRATION_JELLYFIN: run.instancePath }, selector);
   const initial = open(), owner = 'setup:' + randomUUID(), direction = 'from-jellyfin';
   const setupStatus = { action: 'status', direction };
   await initial.request(owner, setupStatus, undefined, true);
   const preview = await initial.request(owner, { action: 'review', direction, name: 'resumable', stopped: true, compact: true });
-  const folders = await initial.request(owner, { action: 'folders', direction, id: (preview.body as { id: string }).id, paths: [mapped] });
+  const pendingReview = preview.body as { id: string; plan: { storage: { folders: { root: string }[] } } };
+  const paths = pendingReview.plan.storage.folders.map(({ root }) => root === missing ? mapped : root);
+  assert.deepEqual(new Set(paths), new Set([mapped, intentional]));
+  const folders = await initial.request(owner, { action: 'folders', direction, id: pendingReview.id, paths });
   const job = (folders.body as { id: string }).id;
   assert.ok(job, JSON.stringify(folders.body));
-  const execute = await initial.request(owner, { action: 'execute', id: job, direction, maintenance: true, confirm: true });
+  const confirmed = { action: 'execute', id: job, direction, maintenance: true, confirm: true };
+  assert.deepEqual((await initial.request(owner, confirmed)).body, { problem: 'confirm' });
+  const execute = await initial.request(owner, { ...confirmed, allowEmpty: true });
   assert.ok(execute.restart);
   execute.restart.commit();
   await initial.beforeStart();
@@ -1329,7 +1337,7 @@ test('a new production instance completes startup and keeps its identity and acc
   assert.equal(result.resumable, true, JSON.stringify(result));
   await release(result.receipt.schema);
   assert.equal(result.activation, undefined);
-  assert.deepEqual(result.receipt.mediaReview, [mapped]);
+  assert.deepEqual(new Set(result.receipt.mediaReview), new Set(paths));
   const resume = setupResume(selected, selector, work);
   const saved = (await resume.load())!;
   for (const secret of [password, owner, postgresTestConnectionString!, 'loginNames', 'postgres-url-env'])
@@ -1359,13 +1367,19 @@ test('a new production instance completes startup and keeps its identity and acc
   await mkdir(mapped);
   assert.deepEqual(await submit(), { problem: 'mounts' });
   await writeFile(path.join(mapped, 'clip.mkv'), 'movie');
+  await rename(intentional, intentional + '.offline');
+  await mkdir(intentional);
+  assert.deepEqual(await submit(), { problem: 'mounts' });
+  await rm(intentional, { recursive: true });
+  await rename(intentional + '.offline', intentional);
   const ready = await submit() as Pending;
   assert.equal(ready.id, job);
   assert.equal(ready.activation?.serverId, prepared.serverId);
   assert.equal(ready.receipt.schema, result.receipt.schema);
   assert.equal(ready.receipt.output, result.receipt.output);
   assert.ok(ready.receipt.storage);
-  assert.equal(JSON.parse(await readFile(ready.receipt.storage, 'utf8')).instances[0].config.root, mapped);
+  const definition: { instances: { config: { root: string } }[] } = JSON.parse(await readFile(ready.receipt.storage, 'utf8'));
+  assert.deepEqual(new Set(definition.instances.map(row => row.config.root)), new Set(paths));
   const finalCode = (await resume.load())!.code;
   assert.notEqual(finalCode, rotated);
   const last = open();

@@ -372,8 +372,8 @@ export async function reviewFolders(args: MigrationOptions, source: Input, saved
 export function reviewEmptyFolders(plan: Plan, input: Input) {
   const handoff = plan.direction.startsWith('to-') && plan.metadataMode === 'reuse';
   if (handoff && !plan.storage?.ready) reject('mounts');
-  if ((plan.direction.startsWith('from-') || handoff) && plan.storage?.ready &&
-    plan.storage.folders.some(folder => folder.status === 'empty') && input.allowEmpty !== true) reject('confirm');
+  if ((plan.direction.startsWith('from-') || handoff) && input.allowEmpty !== true &&
+    plan.storage?.folders.some(folder => folder.status === 'empty' && folder.ready)) reject('confirm');
 }
 
 type StorageFolder = Pick<Awaited<ReturnType<typeof planStorage>>['folders'][number],
@@ -394,7 +394,8 @@ async function publishStorage(args: MigrationOptions, original: Input, plan: Sto
     accept: folders => folders.length === expected.length && folders.every(folder => {
       const before = byIdentity.get(folder.identityRoot);
       return before !== undefined && before.root === folder.root && (!before.rcloneMount || before.rcloneMount === folder.rcloneMount) &&
-        (folder.status === 'readable' || folder.status === 'empty' && before.status === 'empty' && before.ready && plan.storage?.ready === true) &&
+        (folder.status === 'readable' || folder.status === 'empty' && before.status === 'empty' && before.ready &&
+          !!before.directoryId && before.directoryId === folder.directoryId) &&
         (retry || before.directoryId === folder.directoryId && before.status === folder.status);
     }),
   });
