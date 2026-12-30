@@ -23,6 +23,7 @@ import { exchangeWithReceiver, receiverName } from '../../tools/database/ssh-rec
 import { toBlob } from '../../src/migration/emby/format.js';
 import { exists, fileHash } from '../../src/migration/emby/files.js';
 import { createInstanceSeed, writeInitialSettings } from '../../src/migration/instance-seed.js';
+import { discoverInstanceState } from '../../src/migration/instance-state.js';
 import { pendingJellyfinLogins, receiveJellyfinDatabase } from '../../src/migration/jellyfin-stream.js';
 import { fileURLToPath } from 'node:url';
 import { reserveStoppedSqlite } from '../../tools/database/cli-common.ts';
@@ -1129,6 +1130,7 @@ test('a new production instance completes startup and keeps its identity and acc
       assert.equal(restored.verified, true);
       if (restored.reviewOnly) throw new Error('No returned server');
       assert.equal(await readFile(path.join(restored.instancePath, 'data/metadata/poster.jpg'), 'utf8'), 'original artwork');
+      assert.equal(await exists(path.join(restored.instancePath, 'config/.mediamanager-metadata-volume.json')), false);
       assert.equal(await exists(path.join(result.instancePath, 'data/metadata/poster.jpg')), false);
       const service = createMigrationService({ MEDIAMANAGER_MIGRATION_WORKSPACE: work,
         MEDIAMANAGER_POSTGRES: postgresTestConnectionString, MEDIAMANAGER_POSTGRES_SCHEMA: next,
@@ -1154,6 +1156,8 @@ test('a new production instance completes startup and keeps its identity and acc
       await service.beforeStart();
       assert.equal((await offlineHandoff(result.instancePath))?.status.direction, 'to-jellyfin');
       const target = path.join(work, 'ReturnInPlace/instance');
+      assert.equal(await exists(path.join(target, 'config/.mediamanager-metadata-volume.json')), true);
+      assert.equal((await discoverInstanceState({ instanceRoot: target })).identity.serverId, prepared.serverId);
       assert.equal(await exists(path.join(target, 'data/metadata/poster.jpg')), false);
       assert.equal(await readFile(path.join(shared, 'poster.jpg'), 'utf8'), 'original artwork');
       assert.ok((await readFile(path.join(target, 'config/system.xml'), 'utf8')).includes(shared));

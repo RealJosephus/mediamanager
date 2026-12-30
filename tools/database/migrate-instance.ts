@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { mkdir, rename, statfs, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { bindMetadataVolume, metadataVolumeIdentity, verifyMetadataVolume } from '../../src/migration/metadata-volume.js';
+import { bindMetadataVolume, metadataVolumeIdentity, metadataVolumeMarker, verifyMetadataVolume } from '../../src/migration/metadata-volume.js';
+import { inspectMetadata } from '../../src/migration/metadata-inventory.js';
 import { inspectInstanceConfiguration } from '../../src/configuration.js';
 import { checkJellyfinLayout } from '../../src/database/sqlite-schema.js';
 import { cloneDirectory, directory, exists, fileHash, inside, inventory } from '../../src/migration/emby/files.js';
@@ -55,7 +56,7 @@ export async function migrateInstance(argv: readonly string[], environment = pro
   const pg = schema && variable ? ['--schema', schema, '--postgres-url-env', variable] : [];
   const layout = await jellyfinLayout(source, returning, args, environment);
   const { paths, sqlite, serverId, roots, metadataMode } = layout;
-  await verifyMetadataVolume(layout.parent, serverId, paths.metadata);
+  await verifyMetadataVolume(layout.parent, serverId, paths.metadata, undefined, paths.config);
   const volume = metadataMode === 'reuse' ? await metadataVolumeIdentity(paths.metadata!) : undefined;
   if (args['--expect-server-id'] && args['--expect-server-id'] !== serverId)
     throw new Error('The server identity changed. Review the installation again.');
@@ -111,6 +112,9 @@ export async function migrateInstance(argv: readonly string[], environment = pro
     const destination = path.join(stage, name === 'metadata' ? 'data/metadata' : name);
     const exclude = new Set(roots.filter(other => root && other !== root && inside(root, other))
       .map(other => path.relative(root!, other).split(path.sep).join('/')));
+    // A verified, independent copy must not depend on the old volume.
+    // For reuse the staged configuration receives a fresh binding.
+    if (name === 'config' || name === 'data' && layout.parent === root) exclude.add(metadataVolumeMarker);
     if (name === 'data') {
       if (layout.unusedMetadata) exclude.add('metadata');
       for (const suffix of ['', '-wal', '-journal', '-shm'])
@@ -124,7 +128,14 @@ export async function migrateInstance(argv: readonly string[], environment = pro
   const generation = async () => {
     const records = [];
     for (const { name, root, exclude } of sections) {
-      if (root) records.push([name, await inventory(root, { exclude })]);
+      if (!root) continue;
+      if (name === 'metadata' && volume) {
+        // No artwork is written or relocated. Pin the mounted directory and
+        // its per-entry generations without rereading every image into a
+        // separate inventory on each side of the database transaction.
+        if (volume !== await metadataVolumeIdentity(root)) throw new Error('The active metadata volume changed.');
+        records.push([name, volume, (await inspectMetadata(root)).revision]);
+      } else records.push([name, await inventory(root, { exclude })]);
     }
     if (sqliteDigest) records.push(['sqlite', sqliteDigest]);
     if (layout.unusedMetadata) await checkUnusedMetadata(layout.unusedMetadata);
