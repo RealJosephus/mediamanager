@@ -26,7 +26,7 @@ import type { ExchangeDirection, PreparedPublication, PublicationInputHash } fro
 import { originCoverage } from './coverage.js';
 import { readJellyfinLibraryOptions, reconcileJellyfinLibraryRemovals, writeJellyfinLibraryOptions } from './libraries.js';
 import { activateMetadata, cloneInstance, collectAssets, exchangeMetadataRoot, libraryRoot, metadataDirectory, projectAssetRows } from './assets.js';
-import { artworkIdentity, bindArtwork, differenceRows, excludedArtwork, nativeFingerprint, restoreDifference, type Handoff } from './handoff.js';
+import { artworkIdentity, bindArtwork, differenceRows, excludedArtwork, nativeFingerprint, restoreDifference, stoppedEmbyReader, type Handoff } from './handoff.js';
 import type { AssetRoot, CollectedAssets, ReviewedLibrary } from './assets.js';
 import {
   directory,
@@ -137,12 +137,12 @@ function verifyDb(db: DatabaseSync, schemas: readonly ('main' | 'accounts')[]) {
       throw new Error(schema + ' contains foreign key violations');
   }
 }
-function connect(root: string, type: ExchangeEndpoint, readOnly: boolean) {
-  const filename = type === 'emby' ? path.join(root, 'data', 'library.db') : jellyDb(root);
+function connect(root: string, type: ExchangeEndpoint, readOnly: boolean, source?: Awaited<ReturnType<typeof stoppedEmbyReader>>) {
+  const filename = type === 'emby' ? source?.library ?? path.join(root, 'data', 'library.db') : jellyDb(root);
   const db = new DatabaseSync(filename, { readOnly, allowExtension: false, enableForeignKeyConstraints: true });
   try {
     db.exec('PRAGMA busy_timeout=5000; PRAGMA trusted_schema=OFF');
-    if (type === 'emby') db.prepare('ATTACH DATABASE ? AS accounts').run(path.join(root, 'data', 'users.db'));
+    if (type === 'emby') db.prepare('ATTACH DATABASE ? AS accounts').run(source?.users ?? path.join(root, 'data', 'users.db'));
     if (readOnly) db.exec('PRAGMA query_only=ON');
     return db;
   } catch (error) {
@@ -269,7 +269,8 @@ async function restoredAccounts(root: string) {
 export async function inspectEmby(root: string, includeAccounts = false) {
   root = await directory(root);
   await assertInput(root, 'emby');
-  const db = connect(root, 'emby', true);
+  const reader = await stoppedEmbyReader(root);
+  const db = connect(root, 'emby', true, reader);
   let store: CatalogStore | undefined;
   try {
     store = new CatalogStore();
@@ -313,6 +314,7 @@ export async function inspectEmby(root: string, includeAccounts = false) {
     };
   } finally {
     try { store?.close(); } finally { db.close(); }
+    await reader.verify();
   }
 }
 
@@ -455,7 +457,8 @@ export async function exchange({
       shared ? await excludedArtwork(source, sourceType, shared, new Set([...(rebuild ?? []), handoffDirectory])) : rebuild);
     const preparationIssues = prepareSource ? await prepareSource(captured, jellyDb(captured), work) : [];
     await assertInput(captured, sourceType);
-    const sourceDb = connect(captured, sourceType, sourceType !== 'jellyfin');
+    const reader = sourceType === 'emby' ? await stoppedEmbyReader(captured) : undefined;
+    const sourceDb = connect(captured, sourceType, sourceType !== 'jellyfin', reader);
     let sourceId: string, targetId: string, baseline: Baseline | null, aliases: IdentityMap;
     let inputAssets: InputAssets, seedAssets: InputAssets, pathMaps: EndpointPair<AssetPaths>;
     let originalRows: ExchangeRows | undefined, handoff: Handoff | undefined;
@@ -767,6 +770,7 @@ export async function exchange({
       }
     } finally {
       sourceDb.close();
+      await reader?.verify();
     }
     // Re-open the committed destination after both input views and their
     // comparison projections have gone out of scope. Only conflicts need

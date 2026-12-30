@@ -27,7 +27,9 @@ import { writeEmby } from '../../src/migration/emby/write-emby.js';
 import { insert, writeJellyfin } from '../../src/migration/emby/write-jellyfin.js';
 import { translatedRows } from '../../src/migration/emby/identities.js';
 import { changesBetween } from '../../src/migration/emby/reconcile.js';
-import { exchange } from '../../src/migration/emby/exchange.js';
+import { exchange, inspectEmby } from '../../src/migration/emby/exchange.js';
+import { EmbyRecoveryRequired, stoppedEmbyReader } from '../../src/migration/emby/handoff.js';
+import { embyLibraryMounts } from '../../src/migration/emby/mounts.js';
 import { permissionNames } from '../../src/users/native.js';
 import { exportedSubtitlePolicy } from '../../src/migration/emby/account-policy.js';
 import { authenticatePassword } from '../../src/core/password.js';
@@ -38,6 +40,43 @@ import { inventory, mergeAssets } from '../../src/migration/emby/files.js';
 import { readJellyfinLibraryOptions, reconcileJellyfinLibraryRemovals, writeJellyfinLibraryOptions } from '../../src/migration/emby/libraries.js';
 import { markerProviderId, readMarkers, reserveChapterIndexes, writeMarker } from '../../src/migration/emby/chapter-markers.js';
 import { exchangeFixture, exchangeId, stoppedEmby, withCatalog } from './emby-exchange-fixture.ts';
+
+if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+  test('stopped read-only Emby WAL catalogs need no sidecar or catalog copy and reject pending transactions', async t => {
+    const fixture = await exchangeFixture(t);
+    fixture.emby.prepare('INSERT INTO accounts.LocalUsersv2 VALUES(?,?,?)').run(1, toBlob(exchangeId(1)),
+      JSON.stringify({ Name: 'Owner', Policy: { IsAdministrator: true, IsDisabled: false } }));
+    fixture.emby.exec("INSERT INTO ItemExtradataTypes VALUES(1,'LibraryOptions')");
+    fixture.emby.prepare('INSERT INTO ItemExtradata VALUES(?,?,?)').run(1, 1, JSON.stringify({ PathInfos: [{ Path: '/films' }] }));
+    const root = path.join(await fs.realpath(fixture.directory), 'readonly #1 %');
+    await fs.rename(await stoppedEmby(fixture), root);
+    const data = path.join(root, 'data');
+    for (const name of ['library.db', 'users.db']) {
+      const db = new DatabaseSync(path.join(data, name));
+      try { assert.equal(db.prepare('PRAGMA journal_mode=WAL').get()!.journal_mode, 'wal'); }
+      finally { db.close(); }
+    }
+    const before = await inventory(root);
+    await fs.chmod(data, 0o500);
+    try {
+      const reader = await stoppedEmbyReader(root);
+      assert.match(reader.library, /immutable=1$/);
+      assert.match(reader.users, /immutable=1$/);
+      const inspection = await inspectEmby(root, true);
+      assert.equal(inspection.embyAccounts?.[0]?.name, 'Owner');
+      assert.deepEqual((await embyLibraryMounts(root)).mounts.map(row => row.identityRoot), ['/films']);
+      assert.deepEqual(await inventory(root), before);
+      await fs.chmod(data, 0o700);
+      const journal = path.join(data, 'users.db-wal');
+      await writeFile(journal, 'pending');
+      await fs.chmod(data, 0o500);
+      await assert.rejects(reader.verify(), EmbyRecoveryRequired);
+      await assert.rejects(inspectEmby(root, true), EmbyRecoveryRequired);
+      await assert.rejects(embyLibraryMounts(root), EmbyRecoveryRequired);
+      assert.equal(await readFile(journal, 'utf8'), 'pending');
+    } finally { await fs.chmod(data, 0o700); }
+  });
+}
 
 test('only the untouched empty startup playlist root is absent from the Emby exchange', async t => {
   const { jellyfin, issues, readJellyfin } = await exchangeFixture(t);

@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, opendir, readFile, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, lstat, mkdir, opendir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { failureProperty } from '../../core/operation-failure.js';
 import { rebaseSystemConfiguration } from '../instance-system-configuration.js';
 import { metadataVolumeIdentity } from '../metadata-volume.js';
 import { directory, exists, inside, inventory, validateEntries } from './files.js';
@@ -46,11 +49,13 @@ export class EmbyRecoveryRequired extends Error {}
 // rollback journal must be reconciled by the native installation.
 export async function assertStoppedEmby(root: string) {
   const data = await directory(path.join(root, 'data'));
+  const generation = [];
   for (const name of ['library.db', 'users.db']) {
     const file = path.join(data, name);
-    const info = await lstat(file);
-    if (!info.isFile() || !info.size || info.nlink !== 1)
+    const info = await lstat(file, { bigint: true });
+    if (!info.isFile() || !info.size || info.nlink !== 1n)
       throw new Error('Use an ordinary stopped Emby catalog without hard links.');
+    generation.push([info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join('/'));
     for (const suffix of ['-journal', '-wal', '-shm']) {
       if (!await exists(file + suffix)) continue;
       const state = await lstat(file + suffix);
@@ -59,6 +64,28 @@ export async function assertStoppedEmby(root: string) {
       }
     }
   }
+  return generation.join('|');
+}
+
+// A clean WAL-mode database on a read-only bind mount cannot create
+// SQLite's shared-memory index. Only use immutable reads after ruling out
+// uncheckpointed changes in BOTH catalogs. Recheck the pair after closing.
+export async function stoppedEmbyReader(root: string) {
+  const data = path.join(root, 'data');
+  let generation: string | undefined;
+  try { await access(data, constants.W_OK); }
+  catch (error) {
+    if (!['EACCES', 'EROFS', 'EPERM'].includes(String(failureProperty(error, 'code')))) throw error;
+    generation = await assertStoppedEmby(root);
+  }
+  const filename = (name: string) => {
+    const file = path.join(data, name);
+    return generation ? pathToFileURL(file).href + '?mode=ro&immutable=1' : file;
+  };
+  return { library: filename('library.db'), users: filename('users.db'), async verify() {
+    if (generation && await assertStoppedEmby(root) !== generation)
+      throw new EmbyRecoveryRequired('The read-only Emby catalogs changed. Stop the other server and review again.');
+  } };
 }
 
 export async function nativeFingerprint(root: string, artwork: string) {

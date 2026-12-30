@@ -10,14 +10,17 @@ import type { PortableMount } from '../../storage/portable-mount-contract.js';
 import { ordinalIgnoreCaseKey } from '../../storage/ordinal-comparer.js';
 import { identityPathStyle } from '../../storage/uri.js';
 import { exists } from './files.js';
+import { stoppedEmbyReader } from './handoff.js';
 
 export const savedMounts = (root: string) => path.join(root, 'config', 'mediamanager-mounts.json');
 export async function embyLibraryMounts(root: string) {
   const libraries = path.join(root, 'root', 'default'),
     mounts = new Map<string, PortableMount>();
   const paths: unknown[] = [];
-  const db = new DatabaseSync(path.join(root, 'data', 'library.db'), { readOnly: true });
+  const reader = await stoppedEmbyReader(root);
+  const db = new DatabaseSync(reader.library, { readOnly: true, allowExtension: false });
   try {
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON');
     for (const row of db
       .prepare(
         "SELECT e.Value FROM ItemExtradata e JOIN ItemExtradataTypes t ON t.ExtradataTypeId=e.ExtradataTypeId WHERE t.Name='LibraryOptions'",
@@ -32,6 +35,7 @@ export async function embyLibraryMounts(root: string) {
     }
   } finally {
     db.close();
+    await reader.verify();
   }
   if (await exists(libraries)) {
     for (const entry of await readdir(libraries, { withFileTypes: true })) {
