@@ -12,7 +12,7 @@ import type { MigrationActivation } from '../../src/http/migration-routes.js';
 import { ReviewError } from './migration-plan.ts';
 import { inspectMetadata } from '../../src/migration/metadata-inventory.js';
 
-type Destination = { output: string; storage?: string; verified: boolean; ready?: boolean; schema?: string; restoredServerId?: string;
+export type Destination = { output: string; storage?: string; verified: boolean; ready?: boolean; schema?: string; restoredServerId?: string;
   administratorIds?: readonly string[];
   issues?: number; loginReviews?: number; loginAccountIds?: readonly string[]; conflicts?: number; playbackNotes?: number };
 
@@ -54,15 +54,28 @@ async function privateFile(file: string) {
   return fileHash(file);
 }
 
-/** Only an automatically managed installation may change its own selector.
- * All paths come from the completed job. No selector is accepted over HTTP. */
 // A first import must come up at sign-in even on a manually launched instance.
 export async function checkImportedLogin(env: ProductionEnvironment, result: Destination) {
   const { configuration, serverId } = await inspectInstanceConfiguration(result.output);
   if (!result.schema || configuration.IsStartupWizardCompleted !== true) throw new ReviewError('original-login');
-  await checkAccounts(env, result.schema, serverId, result.administratorIds, result.loginAccountIds ?? [], true);
+  return checkAccounts(env, result.schema, serverId, result.administratorIds, result.loginAccountIds ?? [], true);
 }
 
+// A late mount must not authorize a different selector or a changed account
+// set. The caller persists only a digest of these private checks.
+export async function checkImportTarget(selector: string | undefined, env: ProductionEnvironment, result: Destination) {
+  const selected = selector && await privateFile(selector);
+  if (selector) {
+    const old = canonicalProductionTarget(JSON.parse(await readFile(selector, 'utf8')));
+    if (old.instancePath !== env.MEDIAMANAGER_INSTANCE || old.postgresSchema !== env.MEDIAMANAGER_POSTGRES_SCHEMA ||
+      old.postgresUrlEnvironment !== 'MEDIAMANAGER_POSTGRES' || old.storageConfigurationPath !== (env.MEDIAMANAGER_STORAGE ?? null))
+      throw new ReviewError('changed');
+  }
+  return [selected, await checkImportedLogin(env, result)];
+}
+
+/** Only an automatically managed installation may change its own selector.
+ * All paths come from the completed job. No selector is accepted over HTTP. */
 export async function planActivation(selector: string, env: ProductionEnvironment, result: Destination, workspace: string,
   owner?: string, media: readonly ReviewedMediaFolder[] = [], startup = false) {
   const disabledAccounts = result.loginReviews ?? 0, playbackNotes = result.playbackNotes ?? 0;
@@ -118,7 +131,7 @@ export async function planActivation(selector: string, env: ProductionEnvironmen
   // Only the server keeps this check. A new process must verify the original
   // selector, target files and account set before presenting the switch again.
   const generationId = createHash('sha256').update(JSON.stringify([selected, captured, next, accounts])).digest('hex');
-  const resume = { generationId, media, loginAccountIds: result.loginAccountIds };
+  const resume = { generationId, media, loginAccountIds: result.loginAccountIds, owner, administratorIds: result.administratorIds };
   return {
     summary, verify, resume,
     async prepare(failed: () => void): Promise<MigrationActivation> {

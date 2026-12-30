@@ -3,13 +3,15 @@ import { lstat, open, readFile, realpath, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { ProductionEnvironment } from '../../src/production-target.js';
 import { failureProperty } from '../../src/core/operation-failure.js';
-import { planActivation } from './migration-switch.ts';
-import { ReviewError, type Job } from './migration-plan.ts';
+import { checkImportTarget, planActivation, type Destination } from './migration-switch.ts';
+import { reopenStorage, ReviewError, type Job, type MigrationOptions, type StorageCheck } from './migration-plan.ts';
 
 type Switch = NonNullable<Awaited<ReturnType<typeof planActivation>>>;
+type MountCheck = Pick<Switch['resume'], 'loginAccountIds' | 'administratorIds' | 'owner'> & { storage: StorageCheck };
 type RecordOnDisk = { code: string; id: string; direction: string; expires: number; source: string;
-  receipt: NonNullable<Job['receipt']>; switchCheck?: Switch['resume'] };
-type Result = { id: string; direction: string; expires: number; result: Job; activation?: Switch; recheck?: () => Promise<boolean> };
+  receipt: NonNullable<Job['receipt']>; switchCheck?: Switch['resume']; mountCheck?: MountCheck };
+export type MigrationResult = { id: string; direction: string; expires: number; result: Job; activation?: Switch;
+  recheck?: { (): Promise<boolean>; check: MountCheck; verify(): Promise<void> } };
 
 // Only the operator can grant another client access to the completed job.
 // No credentials, original request, client ticket or database URL are saved.
@@ -30,10 +32,10 @@ export function setupResume(env: ProductionEnvironment, selector: string | undef
     if (Date.now() < record.expires) return record;
     await rm(file);
   }
-  async function save(task: Result) {
+  async function save(task: MigrationResult) {
     if (task.result.state !== 'done' || !task.result.receipt || !task.activation && !task.recheck) return;
     const record: RecordOnDisk = { code: randomUUID(), id: task.id, direction: task.direction, expires: task.expires,
-      source, receipt: task.result.receipt, switchCheck: task.activation?.resume };
+      source, receipt: task.result.receipt, switchCheck: task.activation?.resume, mountCheck: task.recheck?.check };
     const temp = path.join(instance, '.' + randomUUID() + '.tmp');
     const handle = await open(temp, 'wx', 0o600);
     try {
@@ -45,17 +47,40 @@ export function setupResume(env: ProductionEnvironment, selector: string | undef
     } finally { await rm(temp, { force: true }); }
     return true;
   }
-  async function reopen(record: RecordOnDisk) {
+  function bindRetry(task: MigrationResult, retry: Awaited<ReturnType<typeof reopenStorage>>, result: Destination,
+    owner: string | undefined, startup: boolean) {
+    const visible = task.result.receipt as { mediaReview?: string[] };
+    const check = { storage: retry.check, owner, administratorIds: result.administratorIds, loginAccountIds: result.loginAccountIds };
+    task.recheck = Object.assign(async () => {
+      const storage = await retry();
+      if (!storage) return false;
+      delete visible.mediaReview;
+      Object.assign(visible, { ready: true, storage: storage.storage });
+      if (selector) task.activation = await planActivation(selector, env, { ...result, ready: true, storage: storage.storage },
+        workspace, owner, storage.folders, startup).catch(() => undefined);
+      task.recheck = undefined;
+      return true;
+    }, { check, verify: retry.verify });
+  }
+  async function reopen(record: RecordOnDisk, args: MigrationOptions, task: MigrationResult) {
+    if (record.mountCheck) {
+      const { storage, owner, loginAccountIds, administratorIds } = record.mountCheck;
+      const result = { ...record.receipt as Destination, loginAccountIds, administratorIds };
+      if (record.switchCheck || result.ready !== false || result.storage) throw new ReviewError('changed');
+      const retry = await reopenStorage(args, result.output, result.schema, record.direction, env, storage,
+        () => checkImportTarget(selector, env, result));
+      bindRetry(task, retry, result, owner, true);
+      return;
+    }
     if (!selector || !record.switchCheck) throw new ReviewError('resume-manual');
-    const { media, loginAccountIds, generationId } = record.switchCheck;
-    const result = { ...record.receipt as Parameters<typeof planActivation>[2], loginAccountIds };
-    const activation = await planActivation(selector, env, result, workspace, undefined, media, true);
+    const { media, loginAccountIds, generationId, owner, administratorIds } = record.switchCheck;
+    const result = { ...record.receipt as Destination, loginAccountIds, administratorIds };
+    const activation = await planActivation(selector, env, result, workspace, owner, media, true);
     if (!activation || activation.resume.generationId !== generationId) throw new ReviewError('changed');
-    await activation.verify();
-    return activation;
+    task.activation = activation;
   }
   async function clear(id: string) {
     if ((await load())?.id === id) await rm(file);
   }
-  return { load, save, reopen, clear };
+  return { load, save, bindRetry, reopen, clear };
 }

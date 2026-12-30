@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdtemp, rm, statfs, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -376,9 +376,15 @@ export function reviewEmptyFolders(plan: Plan, input: Input) {
     plan.storage.folders.some(folder => folder.status === 'empty') && input.allowEmpty !== true) reject('confirm');
 }
 
+type StorageFolder = Pick<Awaited<ReturnType<typeof planStorage>>['folders'][number],
+  'identityRoot' | 'root' | 'rcloneMount' | 'status' | 'ready' | 'directoryId'>;
+type StoragePlan = { output: string; schema: string; storage?: { ready: boolean; folders: StorageFolder[] } };
+export type StorageCheck = { plan: StoragePlan; paths: Record<string, string>; generationId: string };
+type Guard = () => Promise<unknown>;
+
 // Check the newly imported database against the exact folders approved in
 // the review. A remount may change the filesystem ID only on explicit retry.
-async function publishStorage(args: MigrationOptions, original: Input, plan: Plan, output: string,
+async function publishStorage(args: MigrationOptions, original: Input, plan: StoragePlan, output: string,
   env: NodeJS.ProcessEnv, retry: boolean) {
   const expected = plan.storage?.folders ?? [];
   const byIdentity = new Map(expected.map(folder => [folder.identityRoot, folder]));
@@ -395,9 +401,29 @@ async function publishStorage(args: MigrationOptions, original: Input, plan: Pla
   return storage.output ? { storage: storage.output, folders: storage.folders } : undefined;
 }
 
-export async function storageRecovery(args: MigrationOptions, original: Input, plan: Plan, output: string, env: NodeJS.ProcessEnv) {
+export async function storageRecovery(args: MigrationOptions, original: Input, plan: Plan, output: string, env: NodeJS.ProcessEnv,
+  guard?: Guard) {
   if (!plan.direction.startsWith('from-') || !plan.storage?.folders.length || plan.storage.unsupported ||
     await exists(plan.output + '.storage.json')) return;
+  const folders = plan.storage.folders.map(({ identityRoot, root, rcloneMount, status, ready, directoryId }) =>
+    ({ identityRoot, root, rcloneMount, status, ready, directoryId }));
+  return storageRetry(args, output, env, { plan: { output: plan.output, schema: plan.schema,
+    storage: { ready: plan.storage.ready, folders } }, paths: Object.fromEntries(mappings(original)) }, guard);
+}
+
+// Reopen only the published target. Never consult the old server or regenerate
+// a conversion command from a browser request after a process restart.
+export async function reopenStorage(args: MigrationOptions, output: string, schema: string | undefined, direction: string,
+  env: NodeJS.ProcessEnv, check: StorageCheck, guard: Guard) {
+  const bundle = check.plan.output;
+  if (!['from-jellyfin', 'from-emby'].includes(direction) || !check.generationId || !check.plan.storage?.folders.length ||
+    !schema || schema !== check.plan.schema || path.dirname(bundle) !== await directory(args['--workspace']!) ||
+    output !== (direction === 'from-jellyfin' ? path.join(bundle, 'instance') : bundle)) reject('changed');
+  return storageRetry(args, output, env, check, guard);
+}
+
+async function storageRetry(args: MigrationOptions, output: string, env: NodeJS.ProcessEnv,
+  { plan, paths, generationId }: Omit<StorageCheck, 'generationId'> & { generationId?: string }, guard?: Guard) {
   const instanceGeneration = async () => {
     await directory(output);
     const root = await lstat(output, { bigint: true });
@@ -409,13 +435,18 @@ export async function storageRecovery(args: MigrationOptions, original: Input, p
     const { metadataPath } = await inspectInstanceConfiguration(output);
     const { revision } = await inspectMetadata(metadataPath, metadataPath === path.join(output, 'data/metadata'))
       .catch(() => reject('changed'));
-    return JSON.stringify([[root.dev, root.ino].join('/'), files, metadataPath, revision]);
+    return createHash('sha256').update(JSON.stringify([plan, paths, [root.dev, root.ino].join('/'), files,
+      metadataPath, revision, await guard?.()])).digest('hex');
   };
-  const saved = await instanceGeneration();
-  return async () => {
+  const saved = generationId ?? await instanceGeneration();
+  const verify = async () => {
     if (await instanceGeneration() !== saved || await exists(plan.output + '.storage.json')) reject('changed');
-    return publishStorage(args, original, plan, output, env, true);
   };
+  const check: StorageCheck = { plan, paths, generationId: saved };
+  return Object.assign(async () => {
+    await verify();
+    return publishStorage(args, { paths }, plan, output, env, true);
+  }, { check, verify });
 }
 
 export async function executeMigration(args: MigrationOptions, original: Input, saved: Plan, input: Input, env: NodeJS.ProcessEnv,

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { LocalMigrationOwner, MigrationActivation, MigrationControl } from '../../src/http/migration-routes.js';
-import { checkImportedLogin, planActivation } from './migration-switch.ts';
+import { checkImportedLogin, checkImportTarget, planActivation } from './migration-switch.ts';
 import { SqliteRecoveryRequired } from './cli-common.ts';
 import { MetadataConflict } from './jellyfin-layout.ts';
 import { MountedDatabaseError } from './migrate-instance.ts';
@@ -16,15 +16,13 @@ import { EmbyRecoveryRequired } from '../../src/migration/emby/handoff.js';
 import { beginHandoff } from '../../src/migration/offline-handoff.js';
 import { rememberEmbySource, rememberHandoff } from './handoff-schema.ts';
 import { describePlan, executeMigration, installationChoices, planMigration, ReviewError, reviewAccounts, reviewEmptyFolders, reviewFolders, storageRecovery } from './migration-plan.ts';
-import type { Input, Job } from './migration-plan.ts';
+import type { Input } from './migration-plan.ts';
 import { executeRecovery, reviewRecovery, reviewRecoveryFolders, recoveryLocation, recoverySummary, type RecoveryPlan } from './recover-backup.ts';
-import { setupResume } from './setup-resume.ts';
+import { setupResume, type MigrationResult } from './setup-resume.ts';
 
 type Plan = Awaited<ReturnType<typeof planMigration>>;
 type Review = { id: string; input: Input; plan: Plan; expires: number; owner: string };
-type Task = { id: string; owner: string; direction: string; result: Job; expires: number; resumable?: boolean;
-  recheck?: () => Promise<boolean>;
-  activation?: Awaited<ReturnType<typeof planActivation>> };
+type Task = MigrationResult & { owner: string; resumable?: boolean };
 const life = 15 * 60_000;
 const setupFields = new Map<string, string[]>([
   ['status', ['resume']], ['review', ['name', 'source', 'installation', 'metadataFolder', 'compact', 'reuse', 'stopped']],
@@ -89,7 +87,10 @@ export function createMigrationService(environment: ProductionEnvironment, selec
   const resume = setupResume(env, selector, args['--workspace']);
   async function remember(active: Task) {
     active.expires = Date.now() + 2 * life;
-    if (active.owner.startsWith('setup:')) active.resumable = await resume.save(active).catch(() => false);
+    if (!active.owner.startsWith('setup:')) return;
+    const saved = await resume.save(active).catch(() => false);
+    if (!saved && active.resumable) await resume.clear(active.id).catch(() => undefined);
+    active.resumable = saved;
   }
 
   function matchingOwner(plan: Plan, local?: LocalMigrationOwner) {
@@ -126,19 +127,11 @@ export function createMigrationService(environment: ProductionEnvironment, selec
       }
     }
     if ('ready' in receipt && !receipt.ready && plan.storage?.folders.length) {
-      const retry = await storageRecovery(args, original, plan, receipt.output, env).catch(() => undefined);
+      const retry = await storageRecovery(args, original, plan, receipt.output, env,
+        startup ? () => checkImportTarget(selector, env, receipt) : undefined).catch(() => undefined);
       if (!retry) return;
       visible.mediaReview = plan.storage.folders.map(folder => folder.root);
-      active.recheck = async () => {
-        const storage = await retry();
-        if (!storage) return false;
-        delete visible.mediaReview;
-        Object.assign(visible, { ready: true, storage: storage.storage });
-        if (selector) active.activation = await planActivation(selector, env, { ...receipt, ready: true, storage: storage.storage },
-          args['--workspace'], ownerId, storage.folders, startup).catch(() => undefined);
-        active.recheck = undefined;
-        return true;
-      };
+      resume.bindRetry(active, retry, receipt, ownerId, startup);
     } else if (selector) {
       active.activation = await planActivation(selector, env, receipt, args['--workspace'], ownerId,
         plan.storage?.folders, startup).catch(() => undefined);
@@ -182,7 +175,9 @@ export function createMigrationService(environment: ProductionEnvironment, selec
               if (input.resume === undefined) return problem('resume');
               if (typeof input.resume !== 'string' || input.resume !== saved.code) return problem('resume-denied');
               const next: Task = task ?? { id: saved.id, direction: saved.direction, owner, expires: saved.expires,
-                result: { state: 'done', receipt: saved.receipt }, activation: await resume.reopen(saved) };
+                result: { state: 'done', receipt: saved.receipt } };
+              if (!task) await resume.reopen(saved, args, next);
+              await next.recheck?.verify();
               await next.activation?.verify();
               if (!await resume.save(next)) return problem('changed');
               setups.delete(next.owner);

@@ -581,6 +581,26 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   const activation = await planActivation(selector, env, receipt, root, exchangeId(2));
   assert.equal(activation?.summary.disabledAccounts, 1);
   assert.deepEqual(activation?.summary.loginNames, ['Viewer']);
+  {
+    // The operator may close setup with an Emby account pending review.
+    // Only the private resume record can carry the approved identities.
+    await mkdir(previous);
+    const startup = await planActivation(selector, env, receipt, root, exchangeId(2), [], true);
+    assert.ok(startup);
+    const { loginAccountIds: _pending, administratorIds: _admins, loginNames: _names, ...visible } = receipt;
+    const resume = setupResume(env, selector, root);
+    const id = randomUUID();
+    await resume.save({ id, direction: review.direction, result: { state: 'done', receipt: visible },
+      activation: startup, expires: Date.now() + 60000 });
+    const code = (await resume.load())!.code;
+    const restored = createMigrationService(env, selector);
+    const response = await restored.request(setup, { ...status, resume: code }, undefined, true);
+    assert.equal((response.body as { id: string }).id, id);
+    assert.equal((response.body as { activation: { disabledAccounts: number } }).activation.disabledAccounts, 1);
+    assert.doesNotMatch(JSON.stringify(response.body), /Alice|CoOwner|Viewer|loginNames|loginAccountIds|administratorIds/);
+    assert.ok(!JSON.stringify(response.body).includes(code));
+    await resume.clear(id);
+  }
   const compare = (root: string) => runEmby('inspect', [...inspect, '--accounts', 'list', '--compare-instance', root, ...args]);
   const other = path.join(fixture.directory, 'different-instance');
   await mkdir(path.join(other, 'data/data'), { recursive: true });
@@ -1286,4 +1306,74 @@ test('a new production instance completes startup and keeps its identity and acc
   assert.equal(failed.receipt.output, destination);
   assert.equal(await readFile(selector, 'utf8'), originalSelection);
   assert.equal(await fileHash(file), original);
+
+  // Repeat through first-run setup, this time with a reviewed replacement
+  // path. Kill both the browser session and the service before remounting.
+  const mapped = path.join(work, 'replacement-volume');
+  const open = () => createMigrationService({ ...selected, MEDIAMANAGER_MIGRATION_WORKSPACE: work,
+    MEDIAMANAGER_MIGRATION_JELLYFIN: run.instancePath }, selector);
+  const initial = open(), owner = 'setup:' + randomUUID(), direction = 'from-jellyfin';
+  const setupStatus = { action: 'status', direction };
+  await initial.request(owner, setupStatus, undefined, true);
+  const preview = await initial.request(owner, { action: 'review', direction, name: 'resumable', stopped: true, compact: true });
+  const folders = await initial.request(owner, { action: 'folders', direction, id: (preview.body as { id: string }).id, paths: [mapped] });
+  const job = (folders.body as { id: string }).id;
+  assert.ok(job, JSON.stringify(folders.body));
+  const execute = await initial.request(owner, { action: 'execute', id: job, direction, maintenance: true, confirm: true });
+  assert.ok(execute.restart);
+  execute.restart.commit();
+  await initial.beforeStart();
+  type Pending = { id: string; receipt: { output: string; schema: string; mediaReview?: string[]; storage?: string };
+    resumable: boolean; activation?: { serverId: string } };
+  const result = (await initial.request(owner, setupStatus)).body as Pending;
+  assert.equal(result.resumable, true, JSON.stringify(result));
+  await release(result.receipt.schema);
+  assert.equal(result.activation, undefined);
+  assert.deepEqual(result.receipt.mediaReview, [mapped]);
+  const resume = setupResume(selected, selector, work);
+  const saved = (await resume.load())!;
+  for (const secret of [password, owner, postgresTestConnectionString!, 'loginNames', 'postgres-url-env'])
+    assert.ok(!JSON.stringify(saved).includes(secret));
+  const next = open(), fresh = 'setup:' + randomUUID();
+  const restore = async (code?: string) => (await next.request(fresh, { ...setupStatus, resume: code }, undefined, true)).body;
+  assert.deepEqual(await restore(), { problem: 'resume' });
+  assert.deepEqual(await restore(randomUUID()), { problem: 'resume-denied' });
+  await writeFile(selector, originalSelection + '\n');
+  assert.deepEqual(await restore(saved.code), { problem: 'changed' });
+  await writeFile(selector, originalSelection);
+  assert.equal((await resume.load())!.code, saved.code);
+  // Reconnection must work without the original SQLite file.
+  await rename(file, file + '.detached');
+  const reopened = await restore(saved.code) as Pending;
+  assert.equal(reopened.id, job);
+  assert.deepEqual(reopened.receipt, saved.receipt);
+  assert.equal(reopened.activation, undefined);
+  assert.ok(!JSON.stringify(reopened).includes(saved.code));
+  const rotated = (await resume.load())!.code;
+  assert.notEqual(rotated, saved.code);
+  assert.deepEqual((await open().request(owner, { ...setupStatus, resume: saved.code }, undefined, true)).body, { problem: 'resume-denied' });
+  const retryFolder = { action: 'recheck', id: job, direction, confirm: true };
+  const submit = async () => (await next.request(fresh, retryFolder)).body;
+  assert.deepEqual((await next.request(fresh, { ...retryFolder, paths: [missing] })).body, { problem: 'request' });
+  assert.deepEqual(await submit(), { problem: 'mounts' });
+  await mkdir(mapped);
+  assert.deepEqual(await submit(), { problem: 'mounts' });
+  await writeFile(path.join(mapped, 'clip.mkv'), 'movie');
+  const ready = await submit() as Pending;
+  assert.equal(ready.id, job);
+  assert.equal(ready.activation?.serverId, prepared.serverId);
+  assert.equal(ready.receipt.schema, result.receipt.schema);
+  assert.equal(ready.receipt.output, result.receipt.output);
+  assert.ok(ready.receipt.storage);
+  assert.equal(JSON.parse(await readFile(ready.receipt.storage, 'utf8')).instances[0].config.root, mapped);
+  const finalCode = (await resume.load())!.code;
+  assert.notEqual(finalCode, rotated);
+  const last = open();
+  const final = (await last.request(owner, { ...setupStatus, resume: finalCode }, undefined, true)).body as Pending;
+  assert.equal(final.activation?.serverId, prepared.serverId);
+  assert.deepEqual((await last.request(owner, retryFolder)).body, { problem: 'changed' });
+  await last.request(owner, { action: 'acknowledge', id: job, direction });
+  assert.equal(await resume.load(), undefined);
+  assert.equal(await fileHash(file + '.detached'), original);
+  assert.equal(await readFile(selector, 'utf8'), originalSelection);
 });
