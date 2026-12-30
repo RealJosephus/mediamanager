@@ -15,6 +15,7 @@ import { VirtualFileSystem } from '../../src/storage/vfs.js';
 import { StorageFileSystem } from '../../src/storage/files.js';
 import { IdentityAccessMap } from '../../src/storage/identity-mapping.js';
 import { remoteFileContract } from './remote-file-contract.ts';
+import { multistatus, resource, sendXml } from './helpers/webdav-xml.ts';
 
 async function server(t: import('node:test').TestContext, handler: (arg1: http.IncomingMessage, arg2: http.ServerResponse<http.IncomingMessage> & { req: http.IncomingMessage; }) => unknown) {
   const service = http.createServer(async (request, response) => {
@@ -25,34 +26,6 @@ async function server(t: import('node:test').TestContext, handler: (arg1: http.I
   await once(service, 'listening');
   t.after(() => new Promise<Error | undefined>((resolve) => { service.closeAllConnections(); service.close(resolve); }));
   return `http://127.0.0.1:${listeningPort(service)}`;
-}
-
-function escapeXml(value: unknown) {
-  return String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;').replaceAll("'", '&apos;');
-}
-
-function resource(href: string, { directory = false, size = 10, etag = '"v1"', modified = 'Sun, 04 Oct 2026 01:02:03 GMT',
-  created = '2026-10-04T01:02:03Z', contentType = 'application/octet-stream', prefix = 'd', missingProperty = true }: { directory?: boolean; size?: string | number; etag?: string | null; modified?: string; created?: string; contentType?: string; prefix?: string; missingProperty?: boolean } = {}) {
-  return `<${prefix}:response><${prefix}:href>${escapeXml(href)}</${prefix}:href><${prefix}:propstat><${prefix}:prop>`
-    + `<${prefix}:resourcetype>${directory ? `<${prefix}:collection/>` : ''}</${prefix}:resourcetype>`
-    + `${directory || size === null ? '' : `<${prefix}:getcontentlength>${size}</${prefix}:getcontentlength>`}`
-    + `${modified === null ? '' : `<${prefix}:getlastmodified>${modified}</${prefix}:getlastmodified>`}`
-    + `${created === null ? '' : `<${prefix}:creationdate>${created}</${prefix}:creationdate>`}`
-    + `${etag === null ? '' : `<${prefix}:getetag>${escapeXml(etag)}</${prefix}:getetag>`}`
-    + `${contentType === null ? '' : `<${prefix}:getcontenttype>${contentType}</${prefix}:getcontenttype>`}`
-    + `</${prefix}:prop><${prefix}:status>HTTP/1.1 200 OK</${prefix}:status></${prefix}:propstat>`
-    + `${missingProperty ? `<${prefix}:propstat><${prefix}:prop><${prefix}:displayname/></${prefix}:prop><${prefix}:status>HTTP/1.1 404 Not Found</${prefix}:status></${prefix}:propstat>` : ''}`
-    + `</${prefix}:response>`;
-}
-
-function multistatus(resources: { join: (arg: string) => unknown }, prefix = 'd') {
-  return `<?xml version="1.0" encoding="utf-8"?><${prefix}:multistatus xmlns:${prefix}="DAV:">${resources.join('')}</${prefix}:multistatus>`;
-}
-
-function sendXml(response: import('node:http').ServerResponse, resources: string[], prefix = 'd') {
-  response.writeHead(207, { 'Content-Type': 'application/xml; charset=utf-8' });
-  response.end(multistatus(resources, prefix));
 }
 
 async function requestBody(request: http.IncomingMessage) {

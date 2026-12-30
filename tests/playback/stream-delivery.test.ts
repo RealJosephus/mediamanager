@@ -18,6 +18,7 @@ import { proxyMedia } from '../../src/playback/proxy-media.js';
 import { StorageRegistry, VirtualFileSystem } from '../../src/storage/index.js';
 import { listeningPort } from '../helpers/listening-port.ts';
 import { openHttpStorage } from '../storage/http-fixture.ts';
+import { resource, sendXml } from '../storage/helpers/webdav-xml.ts';
 
 async function listen(t: TestContext, server: Server) {
   server.listen(0, '127.0.0.1');
@@ -105,8 +106,13 @@ test('original downloads preserve capped resume coordinates and reject successfu
 
 test('AList and WebDAV downloads resume through capped storage reads until the original is complete', async t => {
   const file = Buffer.from('abcdefghij'), modified = 'Wed, 15 Nov 2023 12:00:00 GMT';
-  const reads: string[] = [];
+  const reads: string[][] = [];
   const origin = await listen(t, createServer((request, response) => {
+    reads.push([request.method!, request.url!, String(request.headers.depth ?? ''), request.headers.range ?? '']);
+    if (request.method === 'PROPFIND' && request.url === '/dav/movie.mp4') {
+      sendXml(response, [resource(request.url, { size: file.length, modified, etag: null, contentType: 'video/mp4' })]);
+      return;
+    }
     if (request.url === '/api/fs/get') {
       response.setHeader('Content-Type', 'application/json');
       response.end(JSON.stringify({ code: 200, message: 'success', data: { name: 'movie.mp4', is_dir: false, size: file.length,
@@ -116,7 +122,6 @@ test('AList and WebDAV downloads resume through capped storage reads until the o
     const start = /^bytes=(\d+)-$/u.exec(request.headers.range ?? '');
     if (!start || request.headers['if-range'] !== modified) { response.writeHead(400).end(); return; }
     const first = Number(start[1]), last = Math.min(file.length - 1, first + 2);
-    reads.push(request.headers.range!);
     response.writeHead(206, { 'Content-Range': `bytes ${first}-${last}/${file.length}`,
       'Content-Type': 'video/mp4; codecs="avc1,mp4a"', 'Last-Modified': modified, Date: 'Wed, 15 Nov 2023 13:00:00 GMT' });
     response.end(file.subarray(first, last + 1));
@@ -131,7 +136,10 @@ test('AList and WebDAV downloads resume through capped storage reads until the o
     storage.mount({ path: '/' + id, instanceId: id, capabilities: {} });
     const result = originalMediaDownload(storage, '/' + id + '/movie.mp4', 'video/mp4', 'movie.mp4');
     const app = await listen(t, createServer((request, response) => {
-      void result.send(request, response).catch(() => response.destroy());
+      void result.send(request, response).catch(error => {
+        t.diagnostic(id + ' ' + JSON.stringify(reads) + ' ' + String(error));
+        response.destroy();
+      });
     }));
     const saved = [file.subarray(0, 3)];
     for (const first of [3, 6, 9]) {
@@ -145,7 +153,10 @@ test('AList and WebDAV downloads resume through capped storage reads until the o
       saved.push(Buffer.from(await reply.arrayBuffer()));
     }
     assert.deepEqual(Buffer.concat(saved), file);
-    assert.deepEqual(reads.splice(0), ['bytes=3-', 'bytes=6-', 'bytes=9-']);
+    assert.deepEqual(reads.splice(0), [3, 6, 9].flatMap(first => [
+      id === 'alist' ? ['POST', '/api/fs/get', '', ''] : ['PROPFIND', '/dav/movie.mp4', '0', ''],
+      ['GET', id === 'alist' ? '/raw' : '/dav/movie.mp4', '', 'bytes=' + first + '-'],
+    ]));
   }
 });
 
