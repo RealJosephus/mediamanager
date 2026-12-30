@@ -95,6 +95,27 @@ test('hosted Emby binds the dashboard editor omitted by the worker to its same-r
   await assert.rejects(embyWebInputs(environment), /missing or changed/u);
 });
 
+test('hosted Emby binds the HLS player loaded on demand outside the worker catalog', async t => {
+  const { environment, receipt } = await fixture(t);
+  const assets = publication('27.1.0');
+  const source = 'modules/htmlvideoplayer/basehtmlplayer.js', script = 'modules/hlsjs/hls.js';
+  const code = 'Emby.importModule("./' + script + '"); Emby.importModule( \'./' + script + '\' );' +
+    'Emby.importModule("https://example.invalid/modules/hlsjs/foreign.js");';
+  assets.set('serviceworker.js', 'const precacheConfig = ' + JSON.stringify([[source, createHash('md5').update(code).digest('hex')]]) + ';');
+  assets.set(source, code);
+  assets.set(script, 'export default class Hls {}');
+  const { request, requests } = hostedRequest(assets);
+  await captureHostedEmbyWeb(environment, request);
+  const supplied = await embyWebInputs(environment);
+  assert.deepEqual(supplied.receipt.hlsModules, { source, resources: [script] });
+  assert.deepEqual(requests.filter(url => url.includes('/hlsjs/')), ['https://app.emby.media/' + script]);
+  await writeFile(receipt, JSON.stringify({ ...supplied.receipt, hlsModules: { source, resources: [] } }));
+  await assert.rejects(embyWebInputs(environment), /HLS dependencies differ/u);
+  await writeFile(receipt, JSON.stringify(supplied.receipt));
+  await writeFile(path.join(supplied.runtime, script), 'changed');
+  await assert.rejects(embyWebInputs(environment), /missing or changed/u);
+});
+
 test('hosted Emby freezes registered wizard pages, shared list markup and controller styles outside the worker', async t => {
   const { environment, receipt } = await fixture(t);
   const assets = publication('26.0.60', false, [

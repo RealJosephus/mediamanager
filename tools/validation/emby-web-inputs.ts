@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { hostedEmbyCatalog, hostedEmbyMember, hostedEmbyOrigin, hostedEmbyVersion } from '../ci/fetch-emby-web.ts';
+import { hostedEmbyBasePlayer, hostedEmbyCatalog, hostedEmbyHlsImports, hostedEmbyMember, hostedEmbyOrigin,
+  hostedEmbyVersion } from '../ci/fetch-emby-web.ts';
 import { describeFile } from './file-inputs.ts';
 import { isJsonObject } from './json-object.ts';
 import { isWebFile, webFiles, webObject, webTreeFiles, type WebFile, type WebInput } from './web-file-manifest.ts';
@@ -51,7 +52,8 @@ export async function embyWebInputs(environment = process.env) {
     throw new Error('Emby Web resource membership is incomplete.');
   }
   for (const [name, group] of [['startup', receipt.bootstrapModules], ['editor', receipt.editorModules],
-    ['plugin', receipt.pluginModules], ['wizard', receipt.wizardModules], ['subtitle', receipt.subtitleModules]] as const) {
+    ['plugin', receipt.pluginModules], ['wizard', receipt.wizardModules], ['subtitle', receipt.subtitleModules],
+    ['HLS', receipt.hlsModules]] as const) {
     if (group && (!isJsonObject(group) || typeof group.source !== 'string' || !files.has(group.source) || !Array.isArray(group.resources)
       || group.resources.some((relative: unknown) => typeof relative !== 'string' || !files.has(relative)))) {
       throw new Error(`Emby Web ${name} dependencies are incomplete.`);
@@ -63,6 +65,13 @@ export async function embyWebInputs(environment = process.env) {
   if (JSON.stringify(names.sort()) !== JSON.stringify(manifest.files.map(file => file.path).sort())) throw new Error('Emby Web resource membership changed.');
   inputs.push({ filename: runtime, sha256: tree.entriesSha256 });
   for (const file of manifest.files) await bind(hostedEmbyMember(runtime, file.path), file);
+  if (files.has(hostedEmbyBasePlayer)) {
+    const imports = hostedEmbyHlsImports(await readFile(hostedEmbyMember(runtime, hostedEmbyBasePlayer), 'utf8'));
+    if (!isJsonObject(receipt.hlsModules) || receipt.hlsModules.source !== hostedEmbyBasePlayer
+      || JSON.stringify(receipt.hlsModules.resources) !== JSON.stringify(imports)) {
+      throw new Error('Emby Web HLS dependencies differ from the captured player.');
+    }
+  }
   const entry = await readFile(path.join(runtime, 'index.html'));
   if (hostedEmbyVersion(entry) !== receipt.version) throw new Error('The captured Emby Web version differs from the receipt.');
   const catalog = hostedEmbyCatalog(await readFile(path.join(runtime, 'serviceworker.js')));

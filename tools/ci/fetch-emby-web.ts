@@ -24,6 +24,7 @@ interface CaptureProgress {
   wizardModules?: { source: string; resources: string[] };
   editorModules?: { source: string; resources: string[] };
   pluginModules?: { source: string; resources: string[] };
+  hlsModules?: { source: string; resources: string[] };
   subtitleModules?: { source: string; resources: string[] };
   externalResources?: (HostedFile & { resolvedUrl: string })[];
   finished?: string;
@@ -31,6 +32,14 @@ interface CaptureProgress {
 
 
 export const hostedEmbyOrigin = 'https://app.emby.media/';
+export const hostedEmbyBasePlayer = 'modules/htmlvideoplayer/basehtmlplayer.js';
+
+/** HLS is loaded for negotiated streams only and can be absent from precache. */
+export function hostedEmbyHlsImports(code: string): string[] {
+  const imports = code.matchAll(/\bEmby\.importModule\(\s*(["'])\.\/(modules\/hlsjs\/[\w.-]+\.js)\1\s*\)/gu);
+  return [...new Set(Array.from(imports, match => match[2]))];
+}
+
 const builderPath = fileURLToPath(import.meta.url);
 const hash = (bytes: Uint8Array, algorithm = 'sha256') => createHash(algorithm).update(bytes).digest('hex');
 
@@ -230,6 +239,13 @@ export async function captureHostedEmbyWeb(environment: NodeJS.ProcessEnv, reque
       const resources = ['legacy/dashboard.js', 'legacy/dashboard.css'].filter(resource => code.includes(resource));
       for (const resource of resources) await capture(resource);
       receipt.pluginModules = { source: viewManager, resources };
+    }
+
+    if (files.has(hostedEmbyBasePlayer)) {
+      const code = await readFile(hostedEmbyMember(runtime, hostedEmbyBasePlayer), 'utf8');
+      const resources = hostedEmbyHlsImports(code);
+      for (const resource of resources) await capture(resource);
+      receipt.hlsModules = { source: hostedEmbyBasePlayer, resources };
     }
 
     // ASS rendering is loaded on demand, outside the offline catalog. Trace
