@@ -14,17 +14,19 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
   const scripts = new Map<string, string>();
   const workers = new Set<string>();
   const errors: ConsoleMessage[] = [];
+  const exceptions: { scriptId: string; message: string; workers: string[]; pauseMs: number }[] = [];
   const transfers: { file: string; start: number; headers: number; end: number }[] = [];
   const observingSince = Date.now();
   page.on('requestfinished', request => {
     const url = new URL(request.url());
-    if (url.origin !== origin || !/\/(?:master\.m3u8|main\.m3u8|hls1\/main\/-?\d+\.(?:mp4|ts))$/iu.test(url.pathname)) return;
+    if (url.origin !== origin || !/\/(?:(?:master|main|live)\.m3u8|hls1\/main\/-?\d+\.(?:mp4|ts)|hls\/[\w-]+\/[\w-]*\d\.(?:mp4|ts))$/iu.test(url.pathname)) return;
     const times = request.timing();
-    transfers.push({ file: url.pathname.slice(url.pathname.lastIndexOf('/') + 1), start: Math.round(times.startTime - observingSince),
+    const file = /\/hls\//iu.test(url.pathname) ? 'live-segment' : url.pathname.slice(url.pathname.lastIndexOf('/') + 1);
+    transfers.push({ file, start: Math.round(times.startTime - observingSince),
       headers: Math.round(times.responseStart), end: Math.round(times.responseEnd) });
     if (transfers.length > 16) transfers.shift();
   });
-  let breakpoint: string | undefined, segment = false, verified = 0;
+  let breakpoint: string | undefined, segment = false;
   session.on('Debugger.scriptParsed', ({ scriptId, url }) => {
     if (url.startsWith(client + '/')) scripts.set(scriptId, url);
   });
@@ -41,6 +43,7 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
     if (message.type() === 'error' && message.text() === internalException) errors.push(message);
   });
   session.on('Debugger.paused', async ({ callFrames, hitBreakpoints }) => {
+    const paused = Date.now();
     try {
       if (!breakpoint || !hitBreakpoints?.includes(breakpoint)) return;
       const frame = callFrames.find(({ location }) => {
@@ -54,31 +57,22 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
       }
       const { result, exceptionDetails } = await session.send('Debugger.evaluateOnCallFrame', {
         callFrameId: callFrames[0].callFrameId, returnByValue: true, throwOnSideEffect: true,
-        expression: '[arguments[1].event, arguments[1].type, arguments[1].details, arguments[1].fatal, arguments[1].error?.message]',
+        expression: '[arguments[1].event, arguments[1].type, arguments[1].details, arguments[1].fatal, arguments[1].error?.message,'
+          + 'arguments[1].buffer, arguments[1].bufferInfo?.start, arguments[1].bufferInfo?.end, arguments[1].bufferInfo?.nextStart]',
       });
-      const [event, type, details, fatal, message] = result.value ?? [];
+      const [event, type, details, fatal, message, ...buffer] = result.value ?? [];
       if (details === 'bufferStalledError') {
-        const { result: buffer } = await session.send('Debugger.evaluateOnCallFrame', {
-          callFrameId: callFrames[0].callFrameId, returnByValue: true, throwOnSideEffect: true,
-          expression: '[arguments[1].buffer, arguments[1].bufferInfo?.start, arguments[1].bufferInfo?.end, arguments[1].bufferInfo?.nextStart]',
-        });
-        t.diagnostic(JSON.stringify({ details, elapsed: Date.now() - observingSince, buffer: buffer.value, transfers }));
+        t.diagnostic(JSON.stringify({ details, elapsed: paused - observingSince, buffer, transfers }));
         return;
       }
-      if (event !== 'demuxerWorker' || type !== 'otherError' || details !== 'internalException' || fatal !== false) {
+      if (event !== 'demuxerWorker' || type !== 'otherError' || details !== 'internalException' || fatal !== false
+        || typeof message !== 'string') {
         t.diagnostic(JSON.stringify({ readError: exceptionDetails?.exception?.className, worker: event === 'demuxerWorker' }));
         return;
       }
-      const { scriptSource } = await session.send('Debugger.getScriptSource', { scriptId: frame.location.scriptId });
-      // The webpack module exports through its enclosing parameter. The
-      // serialized worker function has only the local "module" binding.
-      const wrapper = /:function\((\w+)\)\{!function (\w+)\(\w+\)\{\1\.exports=function\(\)/u.exec(scriptSource);
-      const unbound = wrapper?.[1];
-      const bootstrap = wrapper && scriptSource.includes('var exports={};var module={exports:exports};function define(f){f()};define.amd=true;("+' + wrapper[2] + '.toString()+")(true);');
-      const reference = [...workers].some(url => message === 'Uncaught ReferenceError: ' + unbound + ' is not defined  (' + url + ':1)');
-      const missing = /^Uncaught ReferenceError: (\w{1,8}) is not defined/u.exec(message)?.[1];
-      t.diagnostic(JSON.stringify({ event, type, details, fatal, unbound, missing, bootstrap, reference, workers: workers.size }));
-      if (unbound && bootstrap && reference) verified++;
+      // Only the call frame requires a pause. Transferring the whole HLS chunk
+      // here would keep playback suspended during the first segment.
+      exceptions.push({ scriptId: frame.location.scriptId, message, workers: [...workers], pauseMs: Date.now() - paused });
     } catch {
       t.diagnostic('Could not inspect the original HLS worker event');
     } finally {
@@ -102,11 +96,25 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
   }
   // Called only after real decoding, position progress and session teardown.
   return async () => {
-    await session.detach();
+    let verified = 0;
+    try {
+      for (const { scriptId, message, workers: observed, pauseMs } of exceptions) {
+        const { scriptSource } = await session.send('Debugger.getScriptSource', { scriptId });
+        // The webpack module exports through its enclosing parameter. The
+        // serialized worker function has only the local "module" binding.
+        const wrapper = /:function\((\w+)\)\{!function (\w+)\(\w+\)\{\1\.exports=function\(\)/u.exec(scriptSource);
+        const unbound = wrapper?.[1];
+        const bootstrap = wrapper && scriptSource.includes('var exports={};var module={exports:exports};function define(f){f()};define.amd=true;("+' + wrapper[2] + '.toString()+")(true);');
+        const reference = observed.some(url => message === 'Uncaught ReferenceError: ' + unbound + ' is not defined  (' + url + ':1)');
+        const missing = /^Uncaught ReferenceError: (\w{1,8}) is not defined/u.exec(message)?.[1];
+        t.diagnostic(JSON.stringify({ event: 'demuxerWorker', unbound, missing, bootstrap, reference, workers: observed.length, pauseMs }));
+        if (unbound && bootstrap && reference) verified++;
+      }
+    } finally { await session.detach(); }
     if (!errors.length) return;
     t.diagnostic(JSON.stringify({ errors: errors.length, verified, segment, main: !!main, probe: !!breakpoint,
       sourceMatches: errors[0].location().url === main?.[1] }));
-    if (verified === 1 && errors.length === 1 && segment && errors[0].location().url === main?.[1]) {
+    if (exceptions.length === 1 && verified === 1 && errors.length === 1 && segment && errors[0].location().url === main?.[1]) {
       recovered.add(errors[0]);
       t.diagnostic('Jellyfin Web recovered from its isolated HLS worker bootstrap error using inline demuxing');
     }

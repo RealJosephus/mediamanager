@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { guid } from '../../src/library/records.js';
 import { embyDashboard } from './fixtures/dashboard/emby.mts';
 
 export const requiredValidationServices = ['browser', 'embyWeb', 'currentNativeSqlite', 'postgres'];
@@ -10,8 +11,8 @@ test('hosted Emby Web decodes an MPEG-2 film through authenticated HLS and repor
   const { page, fixture, origin, reply, progress, settled, inspectOnFailure, check } =
     await embyDashboard(t, { populated: 'video-transcode', administrator: false });
   const movie = fixture.media?.item;
-  assert.ok(movie?.Id && movie.MediaStreams?.some(track => track.Type === 'Video' && track.Codec === 'mpeg2video'));
-  const base = '/emby/videos/' + movie.Id.toLowerCase() + '/';
+  assert.ok(movie?.Id);
+  const base = '/emby/videos/' + guid(movie.Id) + '/';
   const activity: string[] = [];
   page.on('response', response => {
     const url = new URL(response.url());
@@ -29,6 +30,12 @@ test('hosted Emby Web decodes an MPEG-2 film through authenticated HLS and repor
   await settled();
   const [detail] = await Promise.all([reply('/Items/' + movie.Id + '/PlaybackInfo', 'POST'), title.click()]);
   assert.equal(detail.status(), 200);
+  // The scanned list requests MediaSources. Inspect the actual viewer's
+  // PlaybackInfo for the streams offered to this browser.
+  const [source] = (await detail.json()).MediaSources;
+  assert.equal(source.Id, movie.Id);
+  assert.ok(source.MediaStreams.some((track: { Type: string; Codec: string }) =>
+    track.Type === 'Video' && track.Codec === 'mpeg2video'));
   await settled();
 
   progress.phase = 'negotiate conversion and decode HLS under the Emby base path';
@@ -47,6 +54,7 @@ test('hosted Emby Web decodes an MPEG-2 film through authenticated HLS and repor
   ]);
   const session = start.request().postDataJSON().PlaySessionId;
   assert.ok(session);
+  assert.equal(start.request().postDataJSON().MediaSourceId, source.Id);
   assert.equal(start.request().postDataJSON().PlayMethod, 'Transcode');
   for (const response of [master, variant, segment]) {
     assert.equal(response.status(), 200);
