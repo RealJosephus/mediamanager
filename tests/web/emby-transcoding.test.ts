@@ -8,19 +8,22 @@ export const requiredValidationServices = ['browser', 'embyWeb', 'currentNativeS
 test('hosted Emby Web decodes an MPEG-2 film through authenticated HLS and reports the same play session', {
   timeout: 240000,
 }, async t => {
-  const { page, fixture, origin, reply, progress, settled, inspectOnFailure, check } =
-    await embyDashboard(t, { populated: 'video-transcode', administrator: false });
+  const { page, fixture, origin, reply, progress, settled, inspectOnFailure, check, receiverHeaders } =
+    await embyDashboard(t, { populated: 'video-transcode', administrator: false, resumePlayback: true });
   const movie = fixture.media?.item;
   assert.ok(movie?.Id);
   const base = '/emby/videos/' + guid(movie.Id) + '/';
   const activity: string[] = [];
+  const reports: { event: string; ticks: unknown }[] = [];
   page.on('response', response => {
     const url = new URL(response.url());
     if (url.origin === origin && /\/(Videos|Sessions|PlaybackInfo)\b/iu.test(url.pathname)) {
       activity.push(response.status() + ' ' + url.pathname);
+      if (response.request().method() === 'POST' && /\/Sessions\/Playing\b/iu.test(url.pathname))
+        reports.push({ event: url.pathname.split('/').at(-1)!, ticks: response.request().postDataJSON().PositionTicks });
     }
   });
-  inspectOnFailure(async () => t.diagnostic(JSON.stringify({ activity, players: await page.evaluate(() =>
+  inspectOnFailure(async () => t.diagnostic(JSON.stringify({ activity, reports, runtime: movie.RunTimeTicks, players: await page.evaluate(() =>
     Array.from(document.querySelectorAll('video'), node => ({
       width: node.videoWidth, ready: node.readyState, time: node.currentTime, error: node.error?.code,
     }))) })));
@@ -47,7 +50,14 @@ test('hosted Emby Web decodes an MPEG-2 film through authenticated HLS and repor
   });
   const [master, variant, segment, start, update, offer] = await Promise.all([
     read(/^master\.m3u8$/u), read(/^main\.m3u8$/u), read(/^hls1\/main\/\d+\.(ts|mp4)$/u),
-    reply('/Sessions/Playing', 'POST'), reply('/Sessions/Playing/Progress', 'POST'),
+    reply('/Sessions/Playing', 'POST'),
+    // The first progress event can describe startup. Wait for the hosted
+    // player's own position clock as well as decoded video on the HLS timeline.
+    page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === origin && url.pathname.toLowerCase() === '/emby/sessions/playing/progress'
+        && response.request().method() === 'POST' && response.request().postDataJSON().PositionTicks >= 30000000;
+    }),
     page.waitForResponse(response => {
       const url = new URL(response.url());
       return url.origin === origin && url.pathname.toLowerCase() === '/emby/items/' + movie.Id + '/playbackinfo'
@@ -78,6 +88,8 @@ test('hosted Emby Web decodes an MPEG-2 film through authenticated HLS and repor
   assert.ok(!activity.some(line => /\/stream[.]/iu.test(line)), 'The browser must not fetch the incompatible original');
 
   progress.phase = 'check start, progress and stop against the encoder session';
+  const decoded = await page.evaluate(() => Array.from(document.querySelectorAll('video'))
+    .find(node => !node.paused && node.videoWidth === 320)?.currentTime);
   const [stop] = await Promise.all([reply('/Sessions/Playing/Stopped', 'POST'), page.goBack()]);
   for (const response of [start, update, stop]) {
     assert.equal(response.status(), 204);
@@ -86,7 +98,33 @@ test('hosted Emby Web decodes an MPEG-2 film through authenticated HLS and repor
     assert.equal(report.PlaySessionId, session);
   }
   const ticks = stop.request().postDataJSON().PositionTicks;
-  assert.ok(ticks >= 30000000 && ticks < Number(movie.RunTimeTicks));
+  t.diagnostic(JSON.stringify({ decoded, runtime: movie.RunTimeTicks, sourceRuntime: source.RunTimeTicks, reports }));
+  assert.ok(Number.isSafeInteger(ticks) && ticks >= 30000000 && ticks < Number(movie.RunTimeTicks));
+  assert.ok(ticks >= update.request().postDataJSON().PositionTicks);
+  assert.ok(decoded && Math.abs(decoded - ticks / 10000000) < 3);
+  progress.phase = 'read back the stopped position and resume the same transcoded movie';
+  const saved = await fixture.savedUserData(movie.Id);
+  assert.ok(saved.length && saved.every(row => row.PlayCount === 1 && row.Played === false
+    && row.PlaybackPositionTicks === BigInt(ticks)));
+  const readBack = await fetch(origin + '/emby/Users/' + fixture.userId + '/Items/' + movie.Id,
+    { headers: receiverHeaders, signal: t.signal });
+  assert.equal(readBack.status, 200);
+  assert.equal((await readBack.json()).UserData.PlaybackPositionTicks, ticks);
+  const resume = page.locator('.btnResume:visible').first();
+  await resume.waitFor();
+  await settled();
+  const [resumed] = await Promise.all([reply('/Sessions/Playing', 'POST'), resume.click()]);
+  assert.equal(resumed.status(), 204);
+  const next = resumed.request().postDataJSON();
+  assert.equal(next.ItemId, movie.Id);
+  assert.equal(next.PlayMethod, 'Transcode');
+  assert.ok(next.PlaySessionId && next.PlaySessionId !== session);
+  await page.waitForFunction(position => Array.from(document.querySelectorAll('video')).some(video =>
+    !video.paused && !video.seeking && !video.error && video.videoWidth === 320 && video.readyState >= 2 &&
+    Math.abs(video.currentTime - position) < 3), ticks / 10000000);
+  const [finished] = await Promise.all([reply('/Sessions/Playing/Stopped', 'POST'), page.goBack()]);
+  assert.equal(finished.status(), 204);
+  assert.equal(finished.request().postDataJSON().PlaySessionId, next.PlaySessionId);
   await settled();
   await check();
 });

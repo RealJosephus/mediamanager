@@ -7,11 +7,11 @@ import { embyWebInputs } from '../../../../tools/validation/emby-web-inputs.ts';
 import { embyRegistrationPolicy, signInHostedServer, trackEmbyView } from '../emby-connection.mts';
 import { assertWebObservationsClean, createWebServerFixture, serveWebClient, type WebLibrary } from '../../web-fixture.ts';
 
-export async function embyDashboard(t: TestContext, { populated = false, hasTouch = true, administrator = true, libraryUpdateDuration }: {
-  populated?: WebLibrary; hasTouch?: boolean; administrator?: boolean; libraryUpdateDuration?: number;
+export async function embyDashboard(t: TestContext, { populated = false, hasTouch = true, administrator = true, libraryUpdateDuration, resumePlayback }: {
+  populated?: WebLibrary; hasTouch?: boolean; administrator?: boolean; libraryUpdateDuration?: number; resumePlayback?: boolean;
 } = {},
   beforeLogin?: (fixture: Awaited<ReturnType<typeof createWebServerFixture>>, page: Page) => Promise<void>) {
-  const fixture = await createWebServerFixture({ signal: t.signal, legacyAuthorization: false, populated, libraryUpdateDuration });
+  const fixture = await createWebServerFixture({ signal: t.signal, legacyAuthorization: false, populated, libraryUpdateDuration, resumePlayback });
   let web: Awaited<ReturnType<typeof serveWebClient>> | undefined;
   let handle: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   const progress = { phase: 'register second screen' };
