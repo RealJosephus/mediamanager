@@ -21,6 +21,14 @@ type Storage = Awaited<ReturnType<typeof createConfiguredStorage>>;
 type StorageGeneration = ReturnType<Storage['retainGeneration']>;
 type RestoreOperation<Result> = (files?: StorageFileSystem, binding?: RestoreBinding) => Result;
 
+// This optional client correlation value never selects the operation that
+// controls recovery or replay. The server assigns that identity itself.
+function restoreRequestId(value: unknown) {
+  if (value === undefined) return;
+  if (typeof value !== 'string' || !/^[0-9a-f]{32}$/u.test(value)) throw failure(400, 'Invalid restore request ID.');
+  return value;
+}
+
 interface BackupServiceOptions {
   paths: BackupPaths;
   openStorage(): Promise<Pick<Storage, 'configuration' | 'retainGeneration' | 'withStableConfiguration'>>;
@@ -266,7 +274,8 @@ export class SystemBackups {
   }
 
   async stageRestore(value: unknown, lifecycle?: LifecycleControl | null,
-    check?: (current: Awaited<ReturnType<SystemBackups['list']>>) => void) {
+    check?: (current: Awaited<ReturnType<SystemBackups['list']>>) => void, correlation?: unknown) {
+    const requestId = restoreRequestId(correlation);
     const filename = this.archivePath(value);
     let selected;
     if (check) {
@@ -303,7 +312,7 @@ export class SystemBackups {
           const catalog: unknown = JSON.parse(await fs.readFile(stagedPath(plan, 'Database/catalog.json'), 'utf8'));
           await this.store.run(db => validateBackupDatabase(db, plan.payloads, catalog));
         }
-        await fs.writeFile(path.join(prepared, 'request.json'), JSON.stringify({ manifest: current, descriptor }), { flag: 'wx', mode: 0o600 });
+        await fs.writeFile(path.join(prepared, 'request.json'), JSON.stringify({ manifest: current, descriptor, requestId }), { flag: 'wx', mode: 0o600 });
       });
       const operationId = await restoreOperationId(prepared);
       try { await fs.rename(prepared, this.pending); stage = null; }
@@ -328,7 +337,12 @@ export class SystemBackups {
   }
 
   async restoreStatus() {
-    return { ServerId: this.serverId, LastCommitted: await this.store.run(db => db.getState('lastBackupRestore')) ?? null };
+    return this.store.run(async db => {
+      const committed = await db.getState('lastBackupRestore');
+      const request = committed && await db.getState('lastBackupRestoreRequest');
+      return { ServerId: this.serverId, LastCommitted: committed ?? null,
+        LastRequestId: committed && request?.startsWith(committed + ':') ? request.slice(committed.length + 1) : null };
+    });
   }
 
   async restorePending() {
@@ -346,6 +360,7 @@ export class SystemBackups {
         operationId = id;
         if (await db.getState(receiptKey) === id) return;
         const request: unknown = JSON.parse(contents);
+        const requestId = restoreRequestId(failureProperty(request, 'requestId'));
         const manifest = publicManifest('', failureProperty(request, 'manifest'));
         const plan = this.#plan(this.pending, manifest, failureProperty(request, 'descriptor'));
         const { payloads, destinations, files: entries } = plan;
@@ -365,6 +380,9 @@ export class SystemBackups {
             await restoreBackupFile(target, stagedPath(plan, file.key), file, files);
           }
         });
+        // A restart can lose the HTTP 204. Make its correlation visible
+        // only in the same commit as the restored database and files.
+        if (requestId) await db.setState('lastBackupRestoreRequest', id + ':' + requestId);
         await db.setState(receiptKey, id);
       });
     } catch (error) {

@@ -41,7 +41,7 @@ async function catalog(db: BackupDatabase): Promise<CatalogLayout> {
 const qualified = (row: RelationName) => q(row.schema) + '.' + q(row.name);
 const tableFile = (index: number) => 'Database/' + index + '.ndjson';
 const localControlState = (db: BackupDatabase) => q(db.controlSchema) + '.state';
-const localKeys = "('schemaCreation', 'lastBackupRestore')";
+const localKeys = "('schemaCreation', 'lastBackupRestore', 'lastBackupRestoreRequest')";
 const isControlState = (db: BackupDatabase, table: RelationName) => table.schema === db.controlSchema && table.name === 'state';
 
 export async function captureBackupSnapshot<Inventory>(db: BackupDatabase, save: SaveBackupPayload, snapshotFiles: () => Inventory) {

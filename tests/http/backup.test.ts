@@ -391,6 +391,38 @@ test('elevated Backup routes create, list and read genuine archives with selecta
   assert.equal((await request('/Backup')).body.length, 2);
 });
 
+test('only a committed restore correlates a lost response and legacy clients need no request ID', async t => {
+  const { runtime, request } = await createMetadataHttpFixture(t, { systemLifecycle: {
+    closing: false,
+    admit(action) {
+      assert.equal(action, 'restart');
+      return { commit() {}, cancel() {} };
+    },
+  } });
+  const backups = runtime.backups!;
+  const archive = await backups.create({ Database: false, Metadata: false, Subtitles: false, Trickplay: false });
+  const restore = (id?: string) => request('/Backup/Restore', { method: 'POST', body: {
+    ArchiveFileName: path.basename(archive.Path), ...id !== undefined && { MediaManagerRequestId: id },
+  } });
+  const status = async () => (await request('/Backup/Restore/Status')).body;
+  const client = '1c2a44215742446d9ef5dc727b4e56a7';
+  assert.equal((await restore('../bad')).status, 400);
+  await assert.rejects(stat(backups.pending), { code: 'ENOENT' });
+  const before = await status();
+  const operations = new Set<string>();
+  for (const id of [client, client, undefined]) {
+    const previous = await status();
+    const response = await restore(id);
+    assert.equal(response.status, 204);
+    const operationId = response.headers.get('X-MediaManager-Restore');
+    assert.ok(operationId && !operations.has(operationId) && operationId !== id);
+    operations.add(operationId);
+    assert.deepEqual(await status(), previous);
+    await assert.rejects(backups.restorePending(), BackupRestored);
+    assert.deepEqual(await status(), { ...before, LastCommitted: operationId, LastRequestId: id ?? null });
+  }
+});
+
 test('a reviewed backup cannot be replaced under the same name before or during restart admission', async t => {
   const { runtime, request } = await createMetadataHttpFixture(t);
   const backups = runtime.backups!;
@@ -611,7 +643,9 @@ test('rollback failure retains the original bytes and their mapping for cold-sta
   await writeFile(filename, 'incoming');
   const archive = await backups!.create({ Database: false, Metadata: false, Subtitles: false, Trickplay: false });
   await writeFile(filename, 'original');
-  await backups!.stageRestore(archive.Path, testDouble<import('../../src/system/lifecycle.js').LifecycleControl>({ admit: () => testDouble<Readonly<{ commit(): void; cancel(): void; }>>(({ cancel() {} })) }));
+  const beforeRestore = await backups!.restoreStatus();
+  await backups!.stageRestore(archive.Path, { closing: false, admit: () => ({ cancel() {}, commit() {} }) },
+    undefined, '5be1553a61064cc5bc49f2162c1c546d');
   let fail = true;
   const interrupted = new SystemBackups(testDouble<NonNullable<ConstructorParameters<typeof SystemBackups>[0]>>({ ...backups, store: testDouble<import('../../src/database/domain-store.js').DomainStore<import('../../src/database/postgres.js').PostgresDatabase>>({ transaction: (callback: Parameters<NonNullable<NonNullable<import('../../src/database/domain-store.js').DomainStore<import('../../src/database/postgres.js').PostgresDatabase>>["transaction"]>>[0]) => backups!.store.transaction(async db => {
     const result = await callback(db);
@@ -624,6 +658,7 @@ test('rollback failure retains the original bytes and their mapping for cold-sta
     return result;
   }) }) }));
   await assert.rejects(interrupted.restorePending(), AggregateError);
+  assert.deepEqual(await backups!.restoreStatus(), beforeRestore);
   const journal = path.join(backups!.pending, 'rollback');
   const records = (await readdir(journal)).filter(name => name.endsWith('.json'));
   let original: Awaited<ReturnType<typeof readFile>> | undefined, originalFile: ReturnType<typeof path.join> | undefined, recordFile: string | undefined;
@@ -653,6 +688,7 @@ test('rollback failure retains the original bytes and their mapping for cold-sta
   await assert.rejects(backups!.restorePending(), AggregateError);
   await writeFile(recordFile!, validRecord);
   await assert.rejects(backups!.restorePending(), BackupRestored);
+  assert.equal((await backups!.restoreStatus()).LastRequestId, '5be1553a61064cc5bc49f2162c1c546d');
   assert.equal(await readFile(filename, 'utf8'), 'incoming');
 });
 

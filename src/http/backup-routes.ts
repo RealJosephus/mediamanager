@@ -43,7 +43,7 @@ export function registerBackupRoutes(add: RouteRegistrar, services: BackupRouteS
   }, { policy, body: true, optionalBody: true });
   add('POST', '/Backup/Restore', async ({ body, request }) => {
     const reservation = await backups().stageRestore(requireMember(body, 'ArchiveFileName'), services.systemLifecycle,
-      configurationCheck(request, 'backup', archives => archives)).catch(rejectBackup);
+      configurationCheck(request, 'backup', archives => archives), member(body, 'MediaManagerRequestId')).catch(rejectBackup);
     return lifecycleResponse(reservation, { durable: true, operationId: reservation.operationId });
   }, { policy, body: true, corsExposeHeaders: ['X-MediaManager-Restore'] });
   add('GET', '/Backup/Restore/Status', async () => new HttpResult(200, await backups().restoreStatus(),
