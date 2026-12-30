@@ -69,7 +69,8 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
       response.end('Private storage diagnostics');
       return;
     }
-    if (['full', 'full-range', 'full-multipart'].includes(fault)) {
+    if (['full', 'full-range', 'full-multipart', 'full-login'].includes(fault)) {
+      if (fault === 'full-login') response.setHeader('Content-Type', 'text/html; charset=utf-8');
       if (fault === 'full-range') response.setHeader('Content-Range', 'invalid');
       if (fault === 'full-multipart') response.setHeader('Content-Type', ['video/x-matroska', 'multipart/mixed']);
       response.writeHead(200, { 'Content-Length': bytes.length, ETag: '"replacement"' }).end(bytes);
@@ -99,6 +100,7 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
     async openResponse(path, options) {
       const handle = await storage.vfs.openResponse(path, options);
       const headers = fault === 'adapter' ? { ...handle.headers, 'content-type': ['video/x-matroska', 'multipart/mixed'] }
+        : fault === 'document' ? { ...handle.headers, 'content-type': 'application/problem+json' }
         : fault === 'conflict' ? { ...handle.headers, ETag: '"different-version"' }
         : fault === 'mixed-case' ? { ...handle.headers, 'Content-Encoding': 'gzip' }
         : fault === 'repeated' ? { ...handle.headers, 'Content-Range': handle.headers['content-range'] }
@@ -160,7 +162,7 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
     const read = (range: string, version = '"current"') => fetch(app + '/media',
       { method, headers: { Range: range, 'If-Range': version } });
     const range = 'bytes=0-' + end;
-    for (fault of ['multipart', 'full-multipart', 'full-range', 'encoded', 'adapter', 'stripped', 'window', 'tracks', 'unknown-total']) {
+    for (fault of ['multipart', 'full-multipart', 'full-login', 'full-range', 'encoded', 'adapter', 'stripped', 'window', 'tracks', 'unknown-total']) {
       const rejected = await read(range);
       assert.equal(rejected.status, 502, method + ' ' + fault);
       assert.equal(rejected.headers.has('x-stream-strip-mode'), false);
@@ -202,7 +204,7 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
     assert.equal((await read(beyond)).status, 502);
   }
   assert.equal(pulls, 5, 'Only the verified partial and full GETs pull media');
-  for (fault of ['conflict', 'mixed-case', 'repeated', 'duplicate-tag', 'duplicate-date']) {
+  for (fault of ['conflict', 'mixed-case', 'repeated', 'duplicate-tag', 'duplicate-date', 'document']) {
     const before: number = closes;
     for (const method of ['GET', 'HEAD']) for (const route of ['/window', '/media']) {
       const response = await fetch(app + route, { method, headers: route === '/media' ? { Range: 'bytes=0-' + end } : {} });
@@ -537,7 +539,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   let wrongLayout = false;
   let unknownTotal = false;
   const rawFaults = [undefined, 'offset', 'edition', 'length', 'encoding', 'ignored', 'shorter', 'unknown',
-    'mode', 'multipart', 'chunked', 'stripped', 'tracks', 'before', 'retained', 'date'] as const;
+    'mode', 'multipart', 'login', 'chunked', 'stripped', 'tracks', 'before', 'retained', 'date'] as const;
   let rawFault: typeof rawFaults[number];
   const proxy = await listen(t, createServer(async (req, res) => {
     proxyReads++;
@@ -589,6 +591,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       if (rawFault === 'before') forwarded['x-stream-raw-bytes'] = '8';
       if (rawFault === 'retained') forwarded['x-stream-retained-bytes'] = '5';
       if (rawFault === 'multipart') forwarded['content-type'] = 'multipart/byteranges; boundary=part';
+      if (rawFault === 'login') forwarded['content-type'] = 'text/html; charset=utf-8';
       if (rawFault === 'chunked') delete forwarded['content-length'];
       if (rawFault === 'edition') forwarded.etag = '"another-file"';
       if (rawFault === 'date') forwarded['last-modified'] = modified + ', ' + modified;
