@@ -78,6 +78,16 @@ test('first start prepares one server, keeps credentials out of its selector and
   t.after(async () => dropPostgresTestDatabase(await PostgresDatabase.open({ connectionString: env.MEDIAMANAGER_POSTGRES, schema: second })));
   const receipt = { output, verified: true, ready: true, schema: second };
   assert.equal(await planActivation(selector, first, { ...receipt, ready: false }, root), undefined);
+  const art = path.join(output, 'data/metadata/library/movie');
+  await mkdir(art, { recursive: true });
+  const image = path.join(art, 'poster.jpg');
+  await writeFile(image, 'selected poster');
+  const moved = await planActivation(selector, first, receipt, root);
+  assert.ok(moved);
+  await writeFile(image, 'different poster');
+  await assert.rejects(moved.verify(), /changed/);
+  await assert.rejects(moved.prepare(() => {}), /changed/);
+  assert.equal(await readFile(selector, 'utf8'), content);
   const stale = await planActivation(selector, first, receipt, root);
   assert.ok(stale);
   const configuration = path.join(output, 'config/system.xml');
@@ -137,6 +147,16 @@ test('migration review is bound to the operator and refuses replay, disconnectio
   assert.equal(await readFile(path.join(workspace, 'MediaManager-new-2.storage.json'), 'utf8'), 'preserve');
   assert.ok(!JSON.stringify(ready).includes(environment.MEDIAMANAGER_POSTGRES));
   const review = { action: 'review', direction: 'from-jellyfin', schema: 'setup', name: 'reviewed', compact: true };
+  const art = path.join(root, 'data/metadata/library/movie');
+  await mkdir(art, { recursive: true });
+  const image = path.join(art, 'poster.jpg');
+  await writeFile(image, 'selected poster');
+  const approved = await request({ ...review, stopped: true, reuse: true });
+  assert.ok('metadataOutput' in approved.plan && approved.plan.metadataOutput === path.join(root, 'data/metadata'));
+  assert.ok(!JSON.stringify(approved.plan).includes('poster.jpg'));
+  await writeFile(image, 'different poster');
+  assert.equal((await request({ action: 'folders', id: approved.id, paths: [mounted] })).problem, 'changed');
+  await request({ action: 'cancel', id: approved.id });
   assert.equal((await request(review)).problem, 'stopped');
   assert.equal((await request({ ...review, stopped: true, installation: workspace })).problem, 'source');
   assert.equal((await request({ ...review, stopped: true, installation: root, source: 'native' })).problem, 'source');
@@ -261,6 +281,8 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
     Policy: { IsDisabled: false, IsAdministrator: true, EnableAllDevices: true, EnableAllFolders: true,
       EnableMediaPlayback: true, EnableRemoteAccess: false } }));
   const source = await stoppedEmby(fixture), instance = path.join(fixture.directory, 'Imported');
+  await mkdir(path.join(source, 'metadata/library'), { recursive: true });
+  await writeFile(path.join(source, 'metadata/library/private-poster.jpg'), 'image bytes');
   const reader = path.join(source, 'config/users', exchangeId(3).replaceAll('-', ''));
   await mkdir(reader, { recursive: true });
   const playbackSettings = '<UserConfiguration><AudioLanguagePreference>fr,zh-CN</AudioLanguagePreference>' +
@@ -293,7 +315,14 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   for (const folder of [source, '../other'])
     assert.deepEqual((await control.request(setup, { ...review, source: folder })).body, { problem: 'source' });
   const start = (await control.request(setup, review)).body as { id: string;
-    plan: { originalLogins: boolean; embyAccounts: unknown[]; managerAccounts: unknown[] } };
+    plan: { originalLogins: boolean; embyAccounts: unknown[]; managerAccounts: unknown[]; output: string;
+      metadataOutput: string; metadataFiles: number; metadataBytes: string; databaseBytes: string } };
+  assert.equal(start.plan.metadataFiles, 1);
+  assert.equal(start.plan.metadataBytes, '11');
+  assert.equal(start.plan.metadataOutput, path.join(start.plan.output, 'data/metadata'));
+  assert.equal(Number(start.plan.databaseBytes), (await readFile(path.join(source, 'data/library.db'))).length +
+    (await readFile(path.join(source, 'data/users.db'))).length);
+  assert.ok(!JSON.stringify(start).includes('private-poster.jpg'));
   assert.equal(start.plan.originalLogins, true);
   assert.deepEqual(start.plan.embyAccounts, []);
   assert.deepEqual(start.plan.managerAccounts, []);

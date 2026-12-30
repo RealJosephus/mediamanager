@@ -7,7 +7,8 @@ import { PostgresDatabase } from '../../src/database/postgres.js';
 import { clrTrim } from '../../src/metadata/whitespace.js';
 import { equalsIgnoreCase } from '../../src/users/native.js';
 import { localFolders, mediaFoldersUnchanged } from '../../src/migration/library-storage-plan.js';
-import { exchangeMetadataRoot } from '../../src/migration/emby/assets.js';
+import { exchangeMetadataRoot, metadataDirectory } from '../../src/migration/emby/assets.js';
+import { inspectMetadata } from './migration-metadata.ts';
 import { directory, exists, fileHash, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
 import { readExplicitPostgresSchema, readExplicitPostgresUrl } from './cli-common.ts';
 import { runEmby } from './emby.ts';
@@ -161,7 +162,12 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
     const files = [await identity(path.join(review.paths.config, 'system.xml')),
       await identity(path.join(review.paths.config, 'network.xml'))];
     if (inbound) files.push(await identity(path.join(review.paths.data, 'data/jellyfin.db')));
+    const metadataOutput = metadata === 'reuse' ? review.paths.metadata : path.join(output, 'instance/data/metadata');
+    const { revision, ...size } = await inspectMetadata(review.paths.metadata ?? path.join(review.paths.data, 'metadata'),
+      !review.paths.metadata).catch(() => reject('artwork'));
+    files.push(revision);
     return { ...review, ...base, ...manifest, source: inbound ? review.paths.data : source, template: undefined, files,
+      metadataOutput, ...size,
       metadata: review.paths.metadata, command: [...command, '--expect-server-id', review.serverId, '--stopped', 'confirmed'] };
   }
   const needsTemplate = !inbound && !await readEmbyImportManifest(source);
@@ -205,11 +211,25 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       [source, metadata, output, ...template ? [template] : []].some(root => inside(folder.root, root) || inside(root, folder.root)))
       reject('overlap');
   }
-  const files = embyRoot ? await Promise.all(['library.db', 'users.db'].map(f => identity(path.join(embyRoot, 'data', f)))) : [];
+  const databases = embyRoot ? ['library.db', 'users.db'].map(f => path.join(embyRoot, 'data', f)) : [];
+  const files = await Promise.all(databases.map(identity));
+  const databaseBytes = inbound ? (await Promise.all(databases.map(file => lstat(file, { bigint: true }))))
+    .reduce((sum, stat) => sum + stat.size, 0n).toString() : undefined;
+  const { revision, ...size } = await inspectMetadata(metadata,
+    !args['--metadata-root'] && metadata === metadataDirectory(source, inbound ? 'emby' : 'jellyfin')).catch(() => reject('artwork'));
+  files.push(revision);
+  if (template) {
+    const art = await exchangeMetadataRoot(template, 'emby', args['--template-metadata-root']);
+    if (inside(art, output) || inside(output, art)) reject('overlap');
+    const capture = await inspectMetadata(art, !args['--template-metadata-root'] && art === metadataDirectory(template, 'emby'))
+      .catch(() => reject('artwork'));
+    files.push(capture.revision);
+  }
   const serverId = inbound ? String(details!.identity) : await readServerIdentity(path.join(source, 'data/data'));
   const command = ['--source', source, '--output', output, ...pg, ...flags(['--metadata-root', '--asset-roots']),
     ...inbound ? flags(['--mount-contract']) : [], ...template ? ['--template', template, ...flags(['--template-metadata-root'])] : []];
   return { ...base, ...manifest, source, serverId, restoredServerId, template, files, storage, metadata, metadataMode: 'convert',
+    ...size, databaseBytes, metadataOutput: metadataDirectory(output, inbound ? 'jellyfin' : 'emby'),
     databaseMode: 'exchange', counts: details?.counts, command };
 }
 

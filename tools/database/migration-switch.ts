@@ -10,6 +10,7 @@ import { canonicalProductionTarget, publishProductionTarget, resolveProductionEn
 import type { ProductionEnvironment } from '../../src/production-target.js';
 import type { MigrationActivation } from '../../src/http/migration-routes.js';
 import { ReviewError } from './migration-plan.ts';
+import { inspectMetadata } from './migration-metadata.ts';
 
 type Destination = { output: string; storage?: string; verified: boolean; ready?: boolean; schema?: string; restoredServerId?: string;
   administratorIds?: readonly string[];
@@ -85,8 +86,14 @@ export async function planActivation(selector: string, env: ProductionEnvironmen
     old.postgresUrlEnvironment !== next.postgresUrlEnvironment || old.storageConfigurationPath !== (env.MEDIAMANAGER_STORAGE ?? null)) return;
   const generation = async () => Promise.all(['system.xml', 'network.xml'].map(name => path.join(output, 'config', name))
     .concat(path.join(output, 'data/data/device.txt'), ...(result.storage ? [result.storage] : [])).map(privateFile));
-  const captured = await generation();
+  const files = await generation();
   const settings = await inspectInstanceConfiguration(output);
+  const artwork = async () => {
+    const { revision } = await inspectMetadata(settings.metadataPath, settings.metadataPath === path.join(output, 'data/metadata'))
+      .catch(() => { throw new ReviewError('changed'); });
+    return revision;
+  };
+  const captured = [...files, await artwork()];
   if (result.restoredServerId && (owner || result.restoredServerId !== settings.serverId)) return;
   if (startup && settings.configuration.IsStartupWizardCompleted !== true) throw new ReviewError('original-login');
   const verifyAccounts = async () => startup || owner || result.restoredServerId
@@ -102,7 +109,8 @@ export async function planActivation(selector: string, env: ProductionEnvironmen
   // Catch a disconnected mount while the current server is still online.
   // Check again after it drains in case the files changed in the meantime.
   const verify = async () => {
-    if (await privateFile(selector) !== selected || (await generation()).some((hash, i) => hash !== captured[i]))
+    if (await privateFile(selector) !== selected || (await generation()).some((hash, i) => hash !== captured[i])
+      || await artwork() !== captured[files.length])
       throw new ReviewError('changed');
     if (JSON.stringify(await verifyAccounts()) !== JSON.stringify(accounts)) throw new ReviewError('changed');
     if (!await mediaFoldersUnchanged(media)) throw new ReviewError('mounts');

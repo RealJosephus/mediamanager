@@ -1,0 +1,43 @@
+import { createHash } from 'node:crypto';
+import type { BigIntStats } from 'node:fs';
+import { lstat, readdir } from 'node:fs/promises';
+import path from 'node:path';
+import { directory, exists } from '../../src/migration/emby/files.js';
+
+function stamp(state: BigIntStats) {
+  return [state.dev, state.ino, state.size, state.mtimeNs, state.ctimeNs].join('/');
+}
+
+// Review the directory that the database actually refers to. File contents
+// are verified during capture. Review and activation need only detect changes,
+// without making a second copy or reading every byte of a large artwork tree.
+export async function inspectMetadata(root: string, optional = false) {
+  if (!path.isAbsolute(root)) throw new Error('An absolute metadata directory is required.');
+  if (optional && !await exists(root)) return { revision: 'absent', metadataFiles: 0, metadataBytes: '0' };
+  const resolved = await directory(root);
+  const digest = createHash('sha256');
+  let bytes = 0n, metadataFiles = 0;
+  const stat = (file: string) => lstat(file, { bigint: true });
+  async function visit(folder: string, expected: BigIntStats) {
+    if (!expected.isDirectory() || expected.isSymbolicLink()) throw new Error('Invalid metadata directory.');
+    const names = (await readdir(folder)).sort();
+    for (let index = 0; index < names.length; index += 24) {
+      const entries = await Promise.all(names.slice(index, index + 24).map(async name => {
+        const file = path.join(folder, name);
+        return { file, state: await stat(file) };
+      }));
+      for (const { file, state } of entries) {
+        if (state.isDirectory()) await visit(file, state);
+        else if (state.isFile()) {
+          bytes += state.size;
+          metadataFiles++;
+          digest.update(JSON.stringify(['file', path.relative(resolved, file), stamp(state)]));
+        } else throw new Error('Metadata contains a symbolic link or special file.');
+      }
+    }
+    if (stamp(await stat(folder)) !== stamp(expected)) throw new Error('Metadata changed during review.');
+    digest.update(JSON.stringify(['directory', path.relative(resolved, folder), stamp(expected)]));
+  }
+  await visit(resolved, await stat(resolved));
+  return { revision: digest.digest('hex'), metadataFiles, metadataBytes: bytes.toString() };
+}
