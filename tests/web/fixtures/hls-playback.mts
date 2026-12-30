@@ -33,9 +33,11 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
   session.on('Debugger.paused', async ({ callFrames, hitBreakpoints }) => {
     try {
       if (!breakpoint || !hitBreakpoints?.includes(breakpoint)) return;
-      const frame = callFrames.find(({ location }) =>
-        /\/node_modules\.hls\.js\.[a-f0-9]+\.chunk\.js$/u.test(scripts.get(location.scriptId) ?? '')
-        && location.lineNumber === 0);
+      const frame = callFrames.find(({ location }) => {
+        const url = scripts.get(location.scriptId);
+        return url && location.lineNumber === 0
+          && /\/node_modules\.hls\.js\.[a-f0-9]+\.chunk\.js$/u.test(new URL(url).pathname);
+      });
       if (!frame) {
         t.diagnostic('The console event did not originate in the HLS chunk');
         return;
@@ -66,7 +68,9 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
     }
   });
   await session.send('Debugger.enable');
-  const main = [...scripts].find(([, url]) => url.endsWith('/main.jellyfin.bundle.js'));
+  // The distributed index appends the build hash as a query. Keep the
+  // entire URL for matching the actual console entry after verification.
+  const main = [...scripts].find(([, url]) => new URL(url).pathname.endsWith('/main.jellyfin.bundle.js'));
   if (main) {
     const { scriptSource } = await session.send('Debugger.getScriptSource', { scriptId: main[0] });
     const offset = scriptSource.indexOf('console.error("HLS Error: Type: "');
@@ -82,7 +86,8 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
   return async () => {
     await session.detach();
     if (!errors.length) return;
-    t.diagnostic(JSON.stringify({ errors: errors.length, verified, segment, probe: !!breakpoint }));
+    t.diagnostic(JSON.stringify({ errors: errors.length, verified, segment, main: !!main, probe: !!breakpoint,
+      sourceMatches: errors[0].location().url === main?.[1] }));
     if (verified === 1 && errors.length === 1 && segment && errors[0].location().url === main?.[1]) {
       recovered.add(errors[0]);
       t.diagnostic('Jellyfin Web recovered from its isolated HLS worker bootstrap error using inline demuxing');
