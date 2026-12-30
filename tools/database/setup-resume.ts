@@ -49,18 +49,24 @@ export function setupResume(env: ProductionEnvironment, selector: string | undef
   }
   function bindRetry(task: MigrationResult, retry: Awaited<ReturnType<typeof reopenStorage>>, result: Destination,
     owner: string | undefined, startup: boolean) {
-    const visible = task.result.receipt as { mediaReview?: string[] };
+    const visible = task.result.receipt as { mediaReview?: string[]; mediaIssues?: { index: number; status: string }[] };
     const check = { storage: retry.check, owner, administratorIds: result.administratorIds, loginAccountIds: result.loginAccountIds };
     task.recheck = Object.assign(async () => {
       const storage = await retry();
-      if (!storage) return false;
+      if (!storage.storage) {
+        visible.mediaIssues = storage.issues;
+        return false;
+      }
       delete visible.mediaReview;
+      delete visible.mediaIssues;
       Object.assign(visible, { ready: true, storage: storage.storage });
       if (selector) task.activation = await planActivation(selector, env, { ...result, ready: true, storage: storage.storage },
         workspace, owner, storage.folders, startup).catch(() => undefined);
       task.recheck = undefined;
       return true;
-    }, { check, verify: retry.verify });
+    }, { check, async verify() {
+      visible.mediaIssues = (await retry(true)).issues;
+    } });
   }
   async function reopen(record: RecordOnDisk, args: MigrationOptions, task: MigrationResult) {
     if (record.mountCheck) {

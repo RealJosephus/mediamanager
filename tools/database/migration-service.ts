@@ -133,6 +133,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
       if (!retry) return;
       visible.mediaReview = plan.storage.folders.map(folder => folder.root);
       resume.bindRetry(active, retry, receipt, ownerId, startup);
+      await active.recheck?.verify().catch(() => undefined);
     } else if (selector) {
       active.activation = await planActivation(selector, env, receipt, args['--workspace'], ownerId,
         plan.storage?.folders, startup).catch(() => undefined);
@@ -238,7 +239,10 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           return problem('confirm');
         busy = true;
         try {
-          if (!await active.recheck()) return problem('mounts');
+          if (!await active.recheck()) {
+            const { mediaIssues } = active.result.receipt as { mediaIssues?: unknown };
+            return { body: { problem: 'mounts', mediaIssues } };
+          }
           await remember(active);
           return { body: { id: active.id, direction: active.direction, activation: active.activation?.summary,
             ...active.resumable && { resumable: true }, ...active.result } };

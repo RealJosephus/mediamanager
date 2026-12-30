@@ -432,24 +432,37 @@ type StoragePlan = { output: string; schema: string; storage?: { ready: boolean;
 export type StorageCheck = { plan: StoragePlan; paths: Record<string, string>; generationId: string };
 type Guard = () => Promise<unknown>;
 
+// Return indexes into the approved list. Newly discovered paths and
+// physical directory IDs must never be disclosed by a recheck.
+function mediaIssues(expected: StorageFolder[], observed: StorageFolder[], retry: boolean) {
+  const current = new Map(observed.map(folder => [folder.identityRoot, folder]));
+  return expected.flatMap((before, index) => {
+    const folder = current.get(before.identityRoot);
+    if (!folder || before.root !== folder.root || before.rcloneMount && before.rcloneMount !== folder.rcloneMount)
+      return [{ index, status: 'changed' }];
+    if (!folder.ready) return [{ index, status: folder.status === 'readable' ? 'changed' : folder.status }];
+    if (folder.status === 'empty' && (before.status !== 'empty' || !before.ready)) return [{ index, status: 'empty' }];
+    if (!folder.directoryId || !['readable', 'empty'].includes(folder.status) ||
+      before.status === 'empty' && before.ready && before.directoryId !== folder.directoryId ||
+      !retry && before.ready && (before.directoryId !== folder.directoryId || before.status !== folder.status))
+      return [{ index, status: 'changed' }];
+    return [];
+  });
+}
+
 // Check the newly imported database against the exact folders approved in
 // the review. A remount may change the filesystem ID only on explicit retry.
 async function publishStorage(args: MigrationOptions, original: Input, plan: StoragePlan, output: string,
-  env: NodeJS.ProcessEnv, retry: boolean) {
+  env: NodeJS.ProcessEnv, mode: 'publish' | 'retry' | 'inspect') {
   const expected = plan.storage?.folders ?? [];
-  const byIdentity = new Map(expected.map(folder => [folder.identityRoot, folder]));
   const storage = await planStorage(['--instance', output, '--schema', plan.schema, '--postgres-url-env', pgVariable,
     ...['--paths', '--rclone-mounts'].flatMap(k => args[k] ? [k, args[k]] : []),
     '--output', plan.output + '.storage.json'], env, mappings(original), {
-    accept: folders => folders.length === expected.length && folders.every(folder => {
-      const before = byIdentity.get(folder.identityRoot);
-      return before !== undefined && before.root === folder.root && (!before.rcloneMount || before.rcloneMount === folder.rcloneMount) &&
-        (folder.status === 'readable' || folder.status === 'empty' && before.status === 'empty' && before.ready &&
-          !!before.directoryId && before.directoryId === folder.directoryId) &&
-        (retry || before.directoryId === folder.directoryId && before.status === folder.status);
-    }),
+    accept: folders => mode !== 'inspect' && folders.length === expected.length &&
+      !mediaIssues(expected, folders, mode === 'retry').length,
   });
-  return storage.output ? { storage: storage.output, folders: storage.folders } : undefined;
+  if (storage.unsupported || storage.folders.length !== expected.length) reject('changed');
+  return { storage: storage.output, folders: storage.folders, issues: mediaIssues(expected, storage.folders, mode === 'retry') };
 }
 
 export async function storageRecovery(args: MigrationOptions, original: Input, plan: Plan, output: string, env: NodeJS.ProcessEnv,
@@ -494,9 +507,9 @@ async function storageRetry(args: MigrationOptions, output: string, env: NodeJS.
     if (await instanceGeneration() !== saved || await exists(plan.output + '.storage.json')) reject('changed');
   };
   const check: StorageCheck = { plan, paths, generationId: saved };
-  return Object.assign(async () => {
+  return Object.assign(async (inspect = false) => {
     await verify();
-    return publishStorage(args, { paths }, plan, output, env, true);
+    return publishStorage(args, { paths }, plan, output, env, inspect ? 'inspect' : 'retry');
   }, { check, verify });
 }
 
@@ -590,8 +603,8 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
   if (direction.startsWith('from-') && plan.storage?.folders.length) {
     try {
       if (!plan.storage.ready || !await mediaFoldersUnchanged(plan.storage.folders)) return { ...receipt, ready: false };
-      const result = await publishStorage(args, original, plan, receipt.output, env, false);
-      if (!result) return { ...receipt, ready: false };
+      const result = await publishStorage(args, original, plan, receipt.output, env, 'publish');
+      if (!result.storage) return { ...receipt, ready: false };
       return { ...receipt, storage: result.storage, ready: true };
     } catch { return { ...receipt, ready: false }; }
   }
