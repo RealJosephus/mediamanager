@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type { TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { inspectInstanceConfiguration } from '../../src/configuration.js';
+import { PostgresDatabase } from '../../src/database/postgres.js';
+import { startProductionInstance } from '../../src/main.js';
+import { exists, fileHash, inventory } from '../../src/migration/emby/files.js';
+import { cloneStoppedInstance } from '../../src/migration/instance-copy.js';
+import { discoverInstanceState } from '../../src/migration/instance-state.js';
+import { resolveNativeTools } from '../../tools/compat/native-process-inputs.ts';
+import { migrateInstance } from '../../tools/database/migrate-instance.ts';
+import { planStorage } from '../../tools/database/plan-storage.ts';
+import { nativeInstanceInputs } from '../../tools/validation/native-instance-inputs.ts';
+import { dropPostgresTestDatabase, postgresTestConnectionString } from '../database/postgres-fixture.ts';
+import { startNative, type ReferenceLaunch } from './helpers/running-jellyfin.ts';
+
+type Volumes = { movies: string; artwork: string };
+export type HandoffDeployment = {
+  reference?: (volumes: Volumes) => ReferenceLaunch;
+  manager?: (volumes: Volumes, environment: NodeJS.ProcessEnv, port: number) => Promise<{ close(): Promise<void> }>;
+};
+
+export async function nativeHandoff(t: TestContext, deployment: HandoffDeployment = {}) {
+  const { initialization } = await nativeInstanceInputs();
+  const { ffmpeg } = await resolveNativeTools();
+  const work = await realpath(await mkdtemp(path.join(tmpdir(), 'mm-native-return-')));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const original = path.join(work, 'original');
+  await cloneStoppedInstance({ instanceState: await discoverInstanceState({ instanceRoot: initialization.root }), destination: original });
+  const db = (instance: string) => path.join(instance, 'data/data/jellyfin.db');
+  const setup = new DatabaseSync(db(original), { readOnly: true });
+  let token: string;
+  try {
+    const account = setup.prepare('SELECT AccessToken FROM Devices WHERE AccessToken IS NOT NULL AND UserId IS NOT NULL LIMIT 1').get();
+    assert.ok(account && typeof account.AccessToken === 'string' && account.AccessToken.length > 0);
+    token = account.AccessToken;
+  } finally { setup.close(); }
+  const { networkConfiguration, metadataPath: artwork, serverId } = await inspectInstanceConfiguration(original);
+  const port = Number(networkConfiguration!.InternalHttpPort);
+  const movies = path.join(work, 'Movies'), folder = path.join(movies, 'Winter (2026)');
+  await mkdir(folder, { recursive: true });
+  const movie = path.join(folder, 'Winter (2026).mkv');
+  const generate = (...args: string[]) => execFileSync(ffmpeg, ['-loglevel', 'error', '-f', 'lavfi', ...args]);
+  generate('-i', 'testsrc2=size=160x90:rate=3', '-t', '360', '-c:v', 'mpeg4', '-threads', '1', movie);
+  const poster = (color: string) => generate('-i', 'color=' + color + ':size=120x180', '-frames:v', '1',
+    '-threads', '1', '-c:v', 'png', '-f', 'image2pipe', 'pipe:1');
+  const nfo = path.join(folder, 'movie.nfo');
+  await writeFile(nfo, '\ufeff<movie><title>Winter</title><plot>Crête &amp; Soleil</plot><lockdata>true</lockdata><custom>untouched</custom></movie>\r\n');
+  await writeFile(path.join(folder, 'Winter (2026).en.srt'), '1\r\n00:02:00,000 --> 00:02:12,000\r\nAbove the lake.\r\n');
+  const files = await inventory(movies);
+  const headers = { Authorization: 'MediaBrowser Token="' + token + '"' };
+  const base = 'http://127.0.0.1:' + port;
+  const call = async (route: string, data?: object) => {
+    const upload = Buffer.isBuffer(data);
+    const response = await fetch(base + '/' + route, { headers: { ...headers,
+      ...data && { 'Content-Type': upload ? 'image/png' : 'application/json' } }, signal: AbortSignal.timeout(15000),
+      method: data ? 'POST' : 'GET', body: upload ? data.toString('base64') : JSON.stringify(data) });
+    assert.ok(response.ok, route + ' returned ' + response.status);
+    return response;
+  };
+  const find = async () => {
+    const items = (await (await call('Items?Recursive=true&IncludeItemTypes=Movie&Fields=Path,MediaStreams,Overview&EnableUserData=true')).json()).Items;
+    return items.find((item: { Path: string }) => item.Path === movie);
+  };
+  const write = async (id: string, seconds: number, favorite: boolean, color: string) => {
+    await (await call('Items/' + id + '/Images/Primary', poster(color))).arrayBuffer();
+    await (await call('UserItems/' + id + '/UserData', { IsFavorite: favorite, Played: false,
+      PlaybackPositionTicks: seconds * 10000000 })).arrayBuffer();
+  };
+  const check = async (id: string, seconds: number, favorite: boolean, red: boolean) => {
+    assert.equal((await (await call('System/Info/Public')).json()).Id, serverId);
+    const film = await find();
+    assert.equal(film.Id, id);
+    assert.equal(film.Overview, 'Crête & Soleil');
+    assert.ok(film.MediaStreams.some((s: { IsExternal?: boolean; Type: string }) => s.IsExternal && s.Type === 'Subtitle'));
+    assert.equal(film.UserData.PlaybackPositionTicks, seconds * 10000000);
+    assert.equal(film.UserData.IsFavorite, favorite);
+    const image = await (await call('Items/' + id + '/Images/Primary')).arrayBuffer();
+    const rgb = execFileSync(ffmpeg, ['-loglevel', 'error', '-i', 'pipe:0', '-vf', 'scale=1:1',
+      '-frames:v', '1', '-threads', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], { input: Buffer.from(image) });
+    assert.ok(red ? rgb[0] > 200 && rgb[2] < 40 : rgb[2] > 200 && rgb[0] < 40);
+    const stream = await fetch(base + '/Videos/' + id + '/stream?Static=true&MediaSourceId=' + id, {
+      headers: { ...headers, Range: 'bytes=1024-2047' }, signal: AbortSignal.timeout(15000) });
+    assert.equal(stream.status, 206);
+    assert.deepEqual(Buffer.from(await stream.arrayBuffer()), (await readFile(movie)).subarray(1024, 2048));
+  };
+  const volumes = { movies, artwork };
+  const launch = deployment.reference?.(volumes);
+  const native = await startNative(original, port, token, { evidenceDirectory: work, launch });
+  let id: string;
+  try {
+    await call('Library/VirtualFolders?name=Movies&collectionType=movies&refreshLibrary=false', {
+      LibraryOptions: { PathInfos: [{ Path: movies }], EnableRealtimeMonitor: false, EnableInternetProviders: false,
+        SaveLocalMetadata: false, TypeOptions: [{ Type: 'Movie', MetadataFetchers: [], ImageFetchers: [] }] },
+    });
+    await call('Library/Refresh', {});
+    let item;
+    for (let i = 0; i < 100; i++) {
+      item = await find();
+      if (item?.MediaStreams?.length && item.Overview) break;
+      await delay(400);
+    }
+    assert.ok(item?.Id);
+    id = item.Id;
+    await write(id, 120, false, 'red');
+    await check(id, 120, false, true);
+  } finally { await native.stop(); }
+  await native.assertStopped();
+  assert.ok(Object.keys((await inventory(artwork)).members).some(file => /\.(png|jpe?g|webp)$/iu.test(file)));
+  const originalDigest = await fileHash(db(original));
+  const schemas = new Set<string>();
+  const env = { ...process.env, MEDIAMANAGER_POSTGRES: postgresTestConnectionString! };
+  const pg = (schema: string) => ['--schema', schema, '--postgres-url-env', 'MEDIAMANAGER_POSTGRES'];
+  const handoff = ['--stopped', 'confirmed', '--metadata', 'reuse'];
+  t.after(async () => {
+    for (const schema of schemas) await dropPostgresTestDatabase(await PostgresDatabase.open({ connectionString: postgresTestConnectionString!, schema }));
+  });
+  async function visit(source: string, again: boolean) {
+    const schema = 'handoff_' + randomUUID().replaceAll('-', '');
+    const result = await migrateInstance(['--jellyfin', source, '--mode', 'compact', ...handoff,
+      '--output', path.join(work, again ? 'Reinstalled' : 'Manager'), ...pg(schema)], env);
+    if (result.reviewOnly) throw new Error('No PostgreSQL installation');
+    schemas.add(schema);
+    const instance = result.instancePath;
+    assert.equal((await inspectInstanceConfiguration(instance)).metadataPath, artwork);
+    assert.equal(await exists(db(instance)), false);
+    assert.equal(await exists(path.join(instance, 'data/metadata')), false);
+    const storage = await planStorage(['--instance', instance, ...pg(schema), '--output', instance + '.storage.json'], env);
+    assert.ok(storage.output);
+    const environment = { ...env, MEDIAMANAGER_POSTGRES_SCHEMA: schema, MEDIAMANAGER_STORAGE: storage.output,
+      MEDIAMANAGER_INSTANCE: instance };
+    const manager = deployment.manager ? await deployment.manager(volumes, environment, port)
+      : await startProductionInstance({ environment });
+    try {
+      await check(id, again ? 180 : 120, false, true);
+      if (!again) {
+        await write(id, 150, true, 'blue');
+        await check(id, 150, true, false);
+      }
+    } finally { await manager.close(); }
+    return { instance, schema, storage: storage.output };
+  }
+  const missingSubtitle = async (direction: string[], environment: NodeJS.ProcessEnv) => {
+    const subtitle = path.join(folder, 'Winter (2026).en.srt'), output = path.join(work, 'Rejected');
+    await rename(subtitle, subtitle + '.offline');
+    try {
+      await assert.rejects(migrateInstance([...direction, ...handoff, '--output', output], environment),
+        /Jellyfin external stream file: .*Winter .*\.en\.srt/u);
+      assert.equal(await exists(output), false);
+    } finally { await rename(subtitle + '.offline', subtitle); }
+  };
+  await missingSubtitle(['--jellyfin', original, '--mode', 'compact', ...pg('unpublished_' + randomUUID().replaceAll('-', '').slice(0, 20))], env);
+  const first = await visit(original, false);
+  await missingSubtitle(['--return', first.instance, ...pg(first.schema)],
+    { ...env, MEDIAMANAGER_INSTANCE: first.instance, MEDIAMANAGER_STORAGE: first.storage });
+  const returned = await migrateInstance(['--return', first.instance, ...handoff, ...pg(first.schema),
+    '--output', path.join(work, 'Returned')], { ...env, MEDIAMANAGER_INSTANCE: first.instance, MEDIAMANAGER_STORAGE: first.storage });
+  if (returned.reviewOnly) throw new Error('No native return');
+  assert.equal((await inspectInstanceConfiguration(returned.instancePath)).metadataPath, artwork);
+  assert.equal(await exists(path.join(returned.instancePath, 'data/metadata')), false);
+  const restarted = await startNative(returned.instancePath, port, token, { evidenceDirectory: work, evidenceName: 'native-return', launch });
+  try {
+    await check(id, 150, true, false);
+    await write(id, 180, false, 'red');
+    await check(id, 180, false, true);
+  } finally { await restarted.stop(); }
+  await restarted.assertStopped();
+  const digest = await fileHash(db(returned.instancePath));
+  await visit(returned.instancePath, true);
+  assert.equal(await fileHash(db(returned.instancePath)), digest);
+  assert.equal(await fileHash(db(original)), originalDigest);
+  assert.deepEqual(await inventory(movies), files);
+}

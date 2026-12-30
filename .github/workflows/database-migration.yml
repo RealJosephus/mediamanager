@@ -19,6 +19,8 @@ on:
       - 'tests/migration/emby-exchange.test.ts'
       - 'tests/migration/database-cli.test.ts'
       - 'tests/migration/jellyfin-generations.test.ts'
+      - 'tests/migration/native-handoff*.ts'
+      - 'tests/migration/helpers/running-jellyfin.ts'
       - 'tests/helpers/library-exchange-media-proxy.ts'
       - 'tools/database/**'
       - 'tools/jellyfin/EmbyChapterMarkers/**'
@@ -51,6 +53,8 @@ on:
       - 'tests/migration/emby-exchange.test.ts'
       - 'tests/migration/database-cli.test.ts'
       - 'tests/migration/jellyfin-generations.test.ts'
+      - 'tests/migration/native-handoff*.ts'
+      - 'tests/migration/helpers/running-jellyfin.ts'
       - 'tests/helpers/library-exchange-media-proxy.ts'
       - 'tools/database/**'
       - 'tools/jellyfin/EmbyChapterMarkers/**'
@@ -251,6 +255,21 @@ jobs:
           tap="$RUNNER_TEMP/results/database-cli.tap"
           node --test --test-reporter=tap tests/migration/database-cli.test.ts tests/migration/jellyfin-generations.test.ts | tee "$tap"
           grep -Eq '^ok [0-9]+ - real CLI roundtrip preserves the current native SQLite source in PostgreSQL$' "$tap"
+          grep -Fxq '# skipped 0' "$tap"
+      - name: Exchange the designated Jellyfin catalog and artwork across native and Docker services
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --quiet - > "$RUNNER_TEMP/results/container-image.txt" <<'DOCKERFILE'
+          FROM ubuntu:24.04
+          RUN apt-get update && apt-get install -y --no-install-recommends \
+            ca-certificates fonts-dejavu-core libicu74 libkrb5-3 libssl3t64 libsqlite3-0 libfontconfig1 \
+            libstdc++6 zlib1g libva2 libvdpau1 libdrm2 libx11-6 libgbm1 libgomp1
+          DOCKERFILE
+          export MEDIAMANAGER_CONTAINER_RUNTIME="$(cat "$RUNNER_TEMP/results/container-image.txt")"
+          tap="$RUNNER_TEMP/results/container-handoff.tap"
+          node --test --test-reporter=tap tools/ci/container-migration.ts | tee "$tap"
+          grep -Fxq '# pass 3' "$tap"
           grep -Fxq '# skipped 0' "$tap"
       - name: Build the previous reference and exchange stopped databases across generations
         shell: bash

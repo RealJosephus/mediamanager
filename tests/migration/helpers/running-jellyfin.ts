@@ -1,5 +1,6 @@
 import type { NativeTextCell } from '../../../src/database/native-text.js';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcessByStdio } from 'node:child_process';
+import type { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stopNativeReference } from '../../../tools/compat/native-shutdown.ts';
 import { resolveNativeTools, verifyNativeProcessInputs } from '../../../tools/compat/native-process-inputs.ts';
@@ -10,7 +11,13 @@ import path from 'node:path';
 
 const json = (value: unknown) => JSON.stringify(value, (_, entry) => typeof entry === 'bigint' ? entry.toString() : entry, 2);
 
-export async function startNative(root: string, port: number, token: string | number | bigint | true | NativeTextCell | NodeJS.NonSharedUint8Array | Buffer<ArrayBufferLike>, { evidenceDirectory, evidenceName = 'native-process' }: { evidenceDirectory?: string; evidenceName?: string } = {}) {
+export type ReferenceLaunch = (input: { root: string; dotnet: string; args: string[]; runtimeEnvironment: NodeJS.ProcessEnv }) =>
+  ChildProcessByStdio<null, Readable, Readable>;
+
+export async function startNative(root: string, port: number, token: string | number | bigint | true | NativeTextCell | NodeJS.NonSharedUint8Array | Buffer<ArrayBufferLike>,
+  { evidenceDirectory, evidenceName = 'native-process', launch }: {
+    evidenceDirectory?: string; evidenceName?: string; launch?: ReferenceLaunch;
+  } = {}) {
   root = path.resolve(root);
   if (typeof evidenceDirectory !== 'string' || !evidenceDirectory) throw new TypeError('A native evidence directory outside the instance is required');
   evidenceDirectory = path.resolve(evidenceDirectory);
@@ -24,7 +31,8 @@ export async function startNative(root: string, port: number, token: string | nu
   const { runtimeEnvironment, subtitleEditDataDirectory } = await prepareNativeApplicationData(root);
   const args = [dll, '--nowebclient', '--datadir', path.join(root, 'data'), '--configdir', path.join(root, 'config'), '--cachedir', path.join(root, 'cache'), '--logdir', path.join(root, 'log'), '--ffmpeg', ffmpeg];
   const childEnvironment = { ...process.env, ...runtimeEnvironment, MEDIAMANAGER_DOTNET: dotnet };
-  const child = spawn(validationExecutable('dotnet', childEnvironment), args, { cwd: root, env: childEnvironment,
+  const child = launch ? launch({ root, dotnet, args, runtimeEnvironment }) :
+    spawn(validationExecutable('dotnet', childEnvironment), args, { cwd: root, env: childEnvironment,
     windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const output: Uint8Array<ArrayBufferLike>[] = []; child.stdout.on('data', chunk => output.push(chunk)); child.stderr.on('data', chunk => output.push(chunk));
   let error; child.on('error', failure => error = failure);
