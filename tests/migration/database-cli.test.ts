@@ -695,8 +695,10 @@ test('a stopped Emby installation hands its one artwork tree to PostgreSQL and b
   await absent(path.join(manager, 'data/data/jellyfin.db'));
   await absent(path.join(manager, 'data/metadata'));
   assert.equal(await exchangeMetadataRoot(manager, 'jellyfin'), artwork);
-  for (const side of ['source', 'target'])
-    assert.ok(!(await readFile(path.join(manager, state, side + '-0.json'), 'utf8')).includes(originalText));
+  const receiptFiles = await readdir(path.join(manager, state));
+  assert.equal(receiptFiles.some(file => /^source-\d+\.json$/u.test(file)), false);
+  for (const name of receiptFiles.filter(file => file.endsWith('.json')))
+    assert.ok(!(await readFile(path.join(manager, state, name), 'utf8')).includes(originalText));
   const handBack = () => runEmby('export', [...flags, '--source', manager, '--template', source,
     '--output', returned, '--schema', schema]);
   await rename(artwork, artwork + '-offline');

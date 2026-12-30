@@ -26,7 +26,7 @@ import type { ExchangeDirection, PreparedPublication, PublicationInputHash } fro
 import { originCoverage } from './coverage.js';
 import { readJellyfinLibraryOptions, reconcileJellyfinLibraryRemovals, writeJellyfinLibraryOptions } from './libraries.js';
 import { activateMetadata, cloneInstance, collectAssets, exchangeMetadataRoot, libraryRoot, metadataDirectory, projectAssetRows } from './assets.js';
-import { artworkIdentity, bindArtwork, differenceRows, nativeFingerprint, omitArtwork, restoreDifference, type Handoff } from './handoff.js';
+import { artworkIdentity, bindArtwork, differenceRows, excludedArtwork, nativeFingerprint, restoreDifference, type Handoff } from './handoff.js';
 import type { AssetRoot, CollectedAssets, ReviewedLibrary } from './assets.js';
 import {
   directory,
@@ -440,7 +440,7 @@ export async function exchange({
     };
     const approvedInputs = reviewedInputs ?? await readInputs();
     if (!direct) await cloneInstance(source, captured, sourceType, metadataRoot,
-      shared ? omitArtwork(source, shared, new Set([...(rebuild ?? []), handoffDirectory])) : rebuild);
+      shared ? await excludedArtwork(source, sourceType, shared, new Set([...(rebuild ?? []), handoffDirectory])) : rebuild);
     const preparationIssues = prepareSource ? await prepareSource(captured, jellyDb(captured), work) : [];
     await assertInput(captured, sourceType);
     const sourceDb = connect(captured, sourceType, sourceType !== 'jellyfin');
@@ -494,7 +494,7 @@ export async function exchange({
       sourceId = await identity(captured, sourceType, sourceDb);
       const seed = template ?? prior?.origin;
       if (seed) await cloneInstance(seed, target, targetType, template ? templateMetadataRoot : prior?.external ?? undefined,
-        shared ? omitArtwork(seed, shared) : undefined);
+        shared ? await excludedArtwork(seed, targetType, shared) : undefined);
       else if (targetType === 'jellyfin') await createJellyfin(target, sourceId);
       else
         throw new Error(
@@ -554,16 +554,19 @@ export async function exchange({
           originalRows = sourceView.rows;
           const catalog = native ?? postgresFingerprint?.();
           if (!catalog) throw new Error('Missing handoff catalog fingerprint');
-          handoff = { kind: direct ? 'emby' : 'postgres', artwork, catalog, hasUsers: sourceView.users.size > 0 };
+          handoff = { kind: direct ? 'emby' : 'postgres', rows: 'changes', artwork, catalog, hasUsers: sourceView.users.size > 0 };
         }
         phase.publish('catalogs-read');
         if (prior) {
           // Verify every sealed chunk even when an endpoint has a different identity.
           for (const endpoint of ['target', 'source'] as const) {
+            if (prior.handoff && baseline) {
+              baseline[endpoint] = await restoreDifference(targetView.rows, prior.rows(endpoint), store,
+                endpoint === 'target' ? prior.base.aliases : undefined);
+              continue;
+            }
             const records = catalogMap<string, ExchangeRow>(store);
-            const restore = prior.handoff && restoreDifference(targetView.rows, endpoint === 'target' ? prior.base.aliases : undefined);
-            for await (const entry of prior.rows(endpoint)) {
-              const [key, previous] = restore ? restore(entry) : entry;
+            for await (const [key, previous] of prior.rows(endpoint)) {
               if (baseline) records.set(key, previous);
             }
             if (baseline) baseline[endpoint] = records;

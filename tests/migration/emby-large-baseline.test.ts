@@ -4,10 +4,38 @@ import path from 'node:path';
 import { stat, appendFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import test from 'node:test';
 import { exchange } from '../../src/migration/emby/exchange.js';
+import { CatalogStore } from '../../src/migration/emby/catalog-store.js';
+import { differenceRows, restoreDifference } from '../../src/migration/emby/handoff.js';
 import { readEmbyImportManifest, stateDirectory, verifyState } from '../../src/migration/emby/files.js';
 import type { ExchangeEntry } from '../../src/migration/emby/exchange-contracts.js';
 import { toBlob } from '../../src/migration/emby/format.js';
 import { exchangeFixture, exchangeId, stoppedEmby, withCatalog } from './emby-exchange-fixture.ts';
+
+test('the verified catalog supplies unchanged rows, aliases and large fields without duplicating them in handoff receipts', async t => {
+  const store = new CatalogStore();
+  t.after(() => store.close());
+  const original = new Map<string, ExchangeEntry[1]>();
+  const overview = 'Résumé 🎞'.repeat(65536);
+  for (let i = 0; i < 128; i++) original.set('item/' + i, { Overview: overview, Name: 'Film ' + i });
+  assert.deepEqual([...differenceRows(original, original)], []);
+  const target = new Map(original);
+  target.set('item/4', { Overview: overview, Year: 2026 });
+  target.delete('item/0');
+  target.set('item/root', original.get('item/0')!);
+  target.delete('item/5');
+  target.set('item/added', { Name: 'New' });
+  const aliases = { users: {}, items: { '0': 'root' } };
+  const changes = [...differenceRows(target, original, aliases)];
+  assert.equal(changes.length, 5);
+  assert.ok(Buffer.byteLength(JSON.stringify(changes)) < 300);
+  async function* input(entries: ExchangeEntry[]) { yield* entries; }
+  const restored = await restoreDifference(original, input(changes), store, aliases);
+  assert.deepEqual(new Map(restored), target);
+  assert.equal(restored.get('item/10'), original.get('item/10'));
+  await assert.rejects(restoreDifference(original, input([...changes, ...changes]), store, aliases), /Repeated/);
+  await assert.rejects(restoreDifference(original, input([['item/2', { set: { Streams: [null] } }]]), store), /baseline/);
+  await assert.rejects(restoreDifference(original, input([['item/404', { removed: true }]]), store), /deletion/);
+});
 
 test('a chunked Emby exchange verifies both endpoints and rejects an unsupported manifest', async t => {
   const fixture = await exchangeFixture(t);
