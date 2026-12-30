@@ -263,14 +263,27 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
       t.diagnostic(JSON.stringify({ hash, fallback: consoleErrors[index], checked }));
     }
   }
+  const encoderFailure = (entry: unknown) => {
+    const details = failureProperty(entry, 'details');
+    const diagnostic = failureProperty(details, 'diagnostic');
+    if (typeof diagnostic !== 'string' || typeof failureProperty(details, 'exitCode') !== 'number') return;
+    const lines = diagnostic.split(/\r?\n/u).filter(line =>
+      /(?:failed|invalid|unsupported|error|cannot|unable|not found|not supported)/iu.test(line) &&
+      !/(?:https?:|[?&]|authorization|token|key=|cookie)/iu.test(line) &&
+      ![...fixture.secrets].some(secret => secret && line.includes(secret)));
+    return { exit: failureProperty(details, 'exitCode'), lines: lines.slice(-8).map(line => line.slice(0, 256)) };
+  };
+  const runtimeFailures = () => preparation.runtimeErrors?.map(entry => ({
+    encoder: encoderFailure(entry),
+    phase: failureProperty(entry, 'phase'), name: failureProperty(entry, 'name'), code: failureProperty(entry, 'code'),
+    request: failureProperty(entry, 'request'), at: failureProperty(entry, 'at'),
+    frames: String(failureProperty(entry, 'stack')).split('\n').filter(line => /^\s+at /u.test(line)),
+  }));
   return { fixture, client, page, userRequest, sessionId, responses, openLogin, signIn, waitForQueryExpiry, observeRestart, observeSignOut, verifyParentalMusic,
+    runtimeFailures,
     check(details: Record<string, unknown>,
     expectedMissingResource?: string) {
-    const runtimeErrors = preparation.runtimeErrors?.map(entry => ({
-      phase: failureProperty(entry, 'phase'), name: failureProperty(entry, 'name'), code: failureProperty(entry, 'code'),
-      request: failureProperty(entry, 'request'), at: failureProperty(entry, 'at'),
-      frames: String(failureProperty(entry, 'stack')).split('\n').filter(line => /^\s+at /u.test(line)),
-    }));
+    const runtimeErrors = runtimeFailures();
     t.diagnostic(JSON.stringify({ source: web.receipt.sourceHead, browser: browser.version(),
       page: new URL(page.url()).hash, responses, runtimeErrors, ...details }));
     const remaining = [...rejectedPaths], interrupted = [...restart.offlineReads];

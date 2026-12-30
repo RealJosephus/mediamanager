@@ -22,7 +22,7 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     const deletes: string[] = [];
     const nativeEvents: string[] = [];
     t.after(() => t.diagnostic(JSON.stringify({ phase, deletes })));
-    const { fixture, client, page, userRequest, check } = await administrator(t, async server => {
+    const { fixture, client, page, userRequest, check, runtimeFailures } = await administrator(t, async server => {
       const current = await server.administratorRequest('/Users/' + server.userId);
       assert.equal(current.status, 200);
       const { Policy } = await current.json();
@@ -261,8 +261,14 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     await verifyUnmatchedSession('f'.repeat(32));
 
     phase = 'play the recording from the unmodified Web detail';
+    const playlists: Record<string, string>[] = [];
     page.on('request', request => {
       const url = new URL(request.url());
+      if (url.origin === fixture.origin && url.pathname.endsWith('/live.m3u8')) {
+        playlists.push(Object.fromEntries([...url.searchParams].filter(([key, value]) =>
+          /^(?:VideoCodec|AudioCodec|VideoBitRate|AudioBitRate|VideoStreamIndex|AudioStreamIndex|SubtitleStreamIndex|SegmentContainer|SegmentLength|MinSegments|StartTimeTicks|AllowVideoStreamCopy|AllowAudioStreamCopy|RequireAvc|TranscodeReasons)$/iu.test(key)
+          && /^[a-z0-9,._-]{1,160}$/iu.test(value))));
+      }
       if (url.origin === fixture.origin && request.method() === 'DELETE' && url.pathname !== '/Videos/ActiveEncodings') {
         deletes.push(url.pathname);
       }
@@ -289,7 +295,7 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
           time: video.currentTime, buffered: Array.from({ length: video.buffered.length },
             (_, index) => [video.buffered.start(index), video.buffered.end(index)]),
         })));
-        t.diagnostic(JSON.stringify({ clocks, runtimeErrors: fixture.errors.length }));
+        t.diagnostic(JSON.stringify({ clocks, playlists, runtimeErrors: runtimeFailures() }));
         throw error;
       }),
       detail.locator('.btnPlay:visible').first().click(),
