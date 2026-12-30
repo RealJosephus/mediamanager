@@ -196,6 +196,14 @@ function sourceKey(source: Pick<PlaybackSourcePayload, 'Id'>) {
   return sourceIdKey(requireSourceValue(source.Id, 'toLowerCase'));
 }
 
+function uniqueStaticSource(source: PlaybackSourcePayload | undefined, sources: readonly PlaybackSourcePayload[]) {
+  if (!source?.Id || source.IsInfiniteStream || source.RequiresOpening || source.RequiresClosing || source.LiveStreamId
+    || source.Type === 'Placeholder' || source.VideoType === 'Dvd' || source.VideoType === 'BluRay'
+    || recordingReader(source)) return false;
+  const key = sourceKey(source);
+  return sources.filter(other => other.Id && sourceKey(other) === key).length === 1;
+}
+
 function embyOriginal(source: PlaybackSourcePayload, item: PlaybackItem, auth: PlaybackAuth) {
   if (!source.SupportsDirectStream || source.DirectStreamUrl || !source.Id || !source.Path || source.Type === 'Placeholder'
     || source.LiveStreamId || source.RequiresOpening || source.IsInfiniteStream || item.Type === 'LiveTvChannel'
@@ -669,13 +677,8 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       const sources = await this.library.getMediaSources(item.Id, { user });
       source = sources.find(value => sourceKey(value) === selected) ?? (channel && !mediaSourceId ? sources[0] : undefined);
       if (!source && (version || channel)) throw httpError(404, 'Media source not found.');
-      if (window) {
-        const key = source && sourceKey(source);
-        if (!source || source.IsInfiniteStream || source.RequiresOpening || source.RequiresClosing || source.LiveStreamId
-          || source.Type === 'Placeholder' || source.VideoType === 'Dvd' || source.VideoType === 'BluRay'
-          || recordingReader(source) || sources.filter(other => sourceKey(other) === key).length !== 1) {
-          throw httpError(409, 'A unique static media source is required for Matroska windows.');
-        }
+      if (window && !uniqueStaticSource(source, sources)) {
+        throw httpError(409, 'A unique static media source is required for Matroska windows.');
       }
       if (version && !channel) item = await this.library.getItemRecord(source?.Id ?? undefined, { user });
     }
@@ -716,15 +719,23 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       if (!canDownloadItem(item, user)) throw httpError(400, 'Item does not support downloading');
       // An Emby edition selection must resolve through this movie's own library
       // sources. A channel provider ID is never authority to read another item.
-      if (mediaSourceId && sourceIdKey(mediaSourceId) !== idKey(item.Id)) {
+      if (mediaSourceId !== undefined) {
         const selected = sourceIdKey(mediaSourceId);
-        if (!VIDEO_TYPES.has(item.Type) || item.SourceType === 'Channel' || !/^[a-f0-9]{32}$/u.test(selected)) return notFound();
-        const sources = await this.library.getMediaSources(item.Id, { user });
-        const source = sources.find(entry => entry.Id && sourceKey(entry) === selected);
-        if (!source?.Id) return notFound();
-        item = await this.library.getItemRecord(source.Id, { user });
-        if (!VIDEO_TYPES.has(item.Type) || idKey(item.Id) !== selected) return notFound();
-        if (!canDownloadItem(item, user)) throw httpError(400, 'Item does not support downloading');
+        const alternate = selected !== idKey(item.Id);
+        if (!/^[a-f0-9]{32}$/u.test(selected) || alternate && item.SourceType === 'Channel') return notFound();
+        if (VIDEO_TYPES.has(item.Type)) {
+          // A growing recording also has a file and an item ID. Its static
+          // sources remain placeholders until the recorder finishes.
+          const sources = await this.library.getMediaSources(item.Id, { user });
+          const source = sources.find(entry => entry.Id && sourceKey(entry) === selected);
+          if (!source?.Id || !uniqueStaticSource(source, sources)) return notFound();
+          if (alternate) {
+            item = await this.library.getItemRecord(source.Id, { user });
+            if (!VIDEO_TYPES.has(item.Type) || idKey(item.Id) !== selected) return notFound();
+            if (!canDownloadItem(item, user)) throw httpError(400, 'Item does not support downloading');
+          }
+          if (item.SourceType === 'LiveTV' && this.getLiveTvMediaSources?.()?.getRecording?.(item)?.input) return notFound();
+        } else if (alternate) return notFound();
       }
     } catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
     if (user && recordActivity) {

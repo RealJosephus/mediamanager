@@ -267,7 +267,9 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
       signal: context.signal, delivery: delivery(context) }), { corsExposeHeaders: fileResponseHeaders, abortOnDisconnect: true });
     add(method, '/Items/{itemId}/Download', context => {
       const sources = context.embyClient ? [...context.query].filter(([key]) => key.toLowerCase() === 'mediasourceid') : [];
-      if (sources.length > 1) throw httpError(400, 'Only one download source can be selected.');
+      if (sources.length > 1 || sources.length && !sources[0][1].trim()) {
+        throw httpError(400, 'A download source must be a single nonempty value.');
+      }
       return playback.download(itemId(context), { user: context.auth.User, auth: context.auth,
         recordActivity: method === 'GET', mediaSourceId: sources[0]?.[1] });
     }, { policy: 'Download', corsExposeHeaders: fileResponseHeaders });

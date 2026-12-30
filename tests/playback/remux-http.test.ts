@@ -295,6 +295,12 @@ test('native progressive remux HTTP, packet hashes, shared output, multi-version
     assert.equal(ordinary.status, 200);
     assert.doesNotMatch(ordinary.headers.get('content-disposition') ?? '', /version\.mkv/u);
     const beforeDenied = fixture.requests.length;
+    for (const method of ['GET', 'HEAD']) for (const empty of ['', '%20%09']) {
+      const response = await fetch(downloadVersion.replace(alternateId, empty), { method });
+      assert.equal(response.status, 400);
+      assert.equal(response.headers.get('content-disposition'), null);
+      assert.equal(response.headers.get('content-range'), null);
+    }
     assert.equal((await fetch(downloadVersion + '&MediaSourceId=' + id)).status, 400);
     assert.equal((await fetch(downloadVersion.replace(alternateId, user.Id))).status, 404);
     await runtime.users.updatePolicy(user.Id, { ...policy, EnableContentDownloading: false });
