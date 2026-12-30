@@ -73,6 +73,66 @@ export async function bindArtwork(target: string, kind: ExchangeEndpoint, artwor
 const invert = (map: Record<string, string>) => Object.fromEntries(Object.entries(map).map(([a, b]) => [b, a]));
 const reverse = (map: IdentityMap) => ({ users: invert(map.users), items: invert(map.items) });
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const object = (entry: unknown): entry is Record<string, unknown> =>
+  entry !== null && typeof entry === 'object' && !Array.isArray(entry);
+const missing = (before: Record<string, unknown>, after: Record<string, unknown>) =>
+  Object.keys(before).filter(key => before[key] !== undefined && (!Object.hasOwn(after, key) || after[key] === undefined));
+
+// Keep list order and duplicate entries. A replaced image timestamp, track
+// language or chapter title must not replicate all the paths in the list.
+// For insertions/deletions keep the common prefix and suffix by reference.
+function listDifference(before: unknown[], after: unknown[]) {
+  let first = 0, tail = 0;
+  const limit = Math.min(before.length, after.length);
+  while (first < limit && same(before[first], after[first])) first++;
+  while (first + tail < limit && same(before[before.length - 1 - tail], after[after.length - 1 - tail])) tail++;
+  const length = after.length - first - tail;
+  const splice = [first, before.length - first - tail, after.slice(first, first + length)];
+  if (before.length !== after.length) return { splice };
+  const edits: unknown[][] = [];
+  for (let i = first; i < first + length; i++) {
+    const old = before[i], current = after[i];
+    if (same(old, current)) continue;
+    if (!object(old) || !object(current)) return { splice };
+    const set = Object.fromEntries(Object.entries(current).filter(([name, value]) => value !== undefined && !same(old[name], value)));
+    const unset = missing(old, current);
+    // The existing reconciler compares serialized projections. A change of
+    // field order needs an exact replacement even for equal property values.
+    const trial = { ...old, ...set };
+    for (const name of unset) delete trial[name];
+    if (!same(trial, current)) return { splice };
+    edits.push([i, set, unset]);
+  }
+  return JSON.stringify(edits).length < JSON.stringify(splice).length ? { edits } : { splice };
+}
+
+function restoreList(before: unknown[], patch: unknown): unknown[] {
+  if (!object(patch) || Object.keys(patch).length !== 1) throw new Error('Invalid handoff list difference');
+  if (Array.isArray(patch.splice)) {
+    const [start, count, replacements] = patch.splice as unknown[];
+    if (patch.splice.length !== 3 || typeof start !== 'number' || typeof count !== 'number' ||
+      !Number.isSafeInteger(start) || !Number.isSafeInteger(count) || start < 0 || count < 0 ||
+      start + count > before.length || !Array.isArray(replacements)) throw new Error('Invalid handoff list range');
+    return before.slice(0, start).concat(replacements, before.slice(start + count));
+  }
+  if (!Array.isArray(patch.edits) || !patch.edits.length) throw new Error('Invalid handoff list edits');
+  const result = before.slice();
+  let last = -1;
+  for (const edit of patch.edits as unknown[]) {
+    if (!Array.isArray(edit) || edit.length !== 3) throw new Error('Invalid handoff list edit');
+    const [index, set, unset] = edit as unknown[];
+    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index <= last || !object(set) ||
+      !Array.isArray(unset) || !unset.every(key => typeof key === 'string' && !Object.hasOwn(set, key)))
+      throw new Error('Invalid handoff list edit');
+    const previous = before[index];
+    if (!object(previous)) throw new Error('Missing original handoff list entry');
+    const entry = { ...previous, ...set };
+    for (const key of unset) delete entry[key];
+    result[index] = entry;
+    last = index;
+  }
+  return result;
+}
 
 // The verified, stopped source is the dictionary for BOTH sides. Missing
 // patches mean unchanged rows. Explicit tombstones distinguish deletions.
@@ -85,10 +145,23 @@ export function* differenceRows(rows: ExchangeRows, source: ExchangeRows, mappin
     const original = lookup ? translatedKey(key, lookup) : key;
     const base = source.get(original);
     if (!base) { yield [key, { set: row }]; continue; }
-    const set = Object.entries(row).filter(([field, value]) => value !== undefined && !same(value, base[field]));
-    const unset = Object.keys(base).filter(field => base[field] !== undefined && (!Object.hasOwn(row, field) || row[field] === undefined));
-    if (original !== key || set.length || unset.length)
-      yield [key, { ...set.length && { set: Object.fromEntries(set) }, ...unset.length && { unset } }];
+    const set: [string, unknown][] = [], lists: [string, unknown][] = [];
+    for (const [field, value] of Object.entries(row)) {
+      const old = base[field];
+      if (value === undefined || same(value, old)) continue;
+      if (Array.isArray(old) && Array.isArray(value)) {
+        const change = listDifference(old, value);
+        if (Buffer.byteLength(JSON.stringify(change)) < Buffer.byteLength(JSON.stringify(value))) {
+          lists.push([field, change]);
+          continue;
+        }
+      }
+      set.push([field, value]);
+    }
+    const unset = missing(base, row);
+    if (original !== key || set.length || unset.length || lists.length)
+      yield [key, { ...set.length && { set: Object.fromEntries(set) }, ...unset.length && { unset },
+        ...lists.length && { lists: Object.fromEntries(lists) } }];
   }
   for (const key of source.keys()) if (!rows.has(key)) yield [key, { removed: true }];
 }
@@ -96,14 +169,20 @@ export function* differenceRows(rows: ExchangeRows, source: ExchangeRows, mappin
 export async function restoreDifference(source: ExchangeRows, patches: AsyncIterable<ExchangeEntry>, store: CatalogStore, mapping?: IdentityMap) {
   const lookup = mapping && reverse(mapping);
   const decode = (key: string, diff: ExchangeRow): ExchangeRow => {
-    if (Object.keys(diff).some(name => name !== 'set' && name !== 'unset') ||
-      diff.set !== undefined && (!diff.set || typeof diff.set !== 'object' || Array.isArray(diff.set)) ||
+    if (Object.keys(diff).some(name => name !== 'set' && name !== 'unset' && name !== 'lists') ||
+      diff.set !== undefined && !object(diff.set) || diff.lists !== undefined && !object(diff.lists) ||
       diff.unset !== undefined && (!Array.isArray(diff.unset) || !diff.unset.every(field => typeof field === 'string')))
       throw new Error('Invalid handoff field differences');
     const base = source.get(lookup ? translatedKey(key, lookup) : key);
     if (!base && !diff.set) throw new Error('Missing original handoff row');
     const value: ExchangeRow = { ...base, ...diff.set as ExchangeRow };
     if (Array.isArray(diff.unset)) for (const field of diff.unset) delete value[field];
+    if (object(diff.lists)) for (const [field, patch] of Object.entries(diff.lists)) {
+      const list = base?.[field];
+      if (!Array.isArray(list) || value[field] !== list || !Object.hasOwn(base!, field))
+        throw new Error('Missing original handoff list');
+      value[field] = restoreList(list, patch);
+    }
     validateEntries([[key, value]]);
     return value;
   };

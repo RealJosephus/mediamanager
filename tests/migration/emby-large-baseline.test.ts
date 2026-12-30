@@ -37,6 +37,37 @@ test('the verified catalog supplies unchanged rows, aliases and large fields wit
   await assert.rejects(restoreDifference(original, input([['item/404', { removed: true }]]), store), /deletion/);
 });
 
+test('one image tick and two subtitle edits retain only their differences and preserve ordered duplicate metadata', async t => {
+  const store = new CatalogStore();
+  t.after(() => store.close());
+  const prefix = '%MetadataPath%/' + '長いフォルダー/'.repeat(100);
+  const images = Array.from({ length: 60 }, (_, i) => ({ Path: prefix + i + '.webp', ImageType: 'Backdrop',
+    DateModified: '638514387012345679', Width: 1920, Height: 1080 }));
+  const streams = Array.from({ length: 64 }, (_, StreamIndex) =>
+    ({ StreamIndex, StreamType: 2, Path: prefix + StreamIndex + '.srt', Language: 'en', Title: 'Festival' }));
+  const key = 'item/1';
+  const row = { Images: images, Streams: streams, Tags: ['A', 'B', 'B', prefix, 'C'], Chapters: [
+    { ChapterIndex: 0, Name: prefix }, { ChapterIndex: 1, Name: 'Middle' }, { ChapterIndex: 2, Name: prefix }] };
+  const source = new Map([[key, row]]);
+  const next = structuredClone(row);
+  next.Images[27].DateModified = '638514387012345680';
+  next.Streams[0].Language = 'it';
+  Reflect.deleteProperty(next.Streams[63], 'Title');
+  next.Tags.splice(2, 0, 'B');
+  next.Chapters.splice(1, 1);
+  const changes = JSON.stringify([...differenceRows(new Map([[key, next]]), source)]);
+  assert.ok(!changes.includes(prefix) && Buffer.byteLength(changes) < 500);
+  async function* input(entries: ExchangeEntry[]) { yield* entries; }
+  const restored = await restoreDifference(source, input(JSON.parse(changes)), store);
+  assert.equal(JSON.stringify(restored.get(key)), JSON.stringify(next));
+  assert.equal(images[27].DateModified, '638514387012345679');
+  assert.equal(streams[63].Title, 'Festival');
+  for (const patch of [{ splice: [1, 1000, []] }, { edits: [[0, {}, []], [0, {}, []]] },
+    { edits: [[-1, {}, []]] }, { edits: [[0, { Name: 'x' }, ['Name']]] }]) {
+    await assert.rejects(restoreDifference(source, input([[key, { lists: { Images: patch } }]]), store), /handoff list/);
+  }
+});
+
 test('a chunked Emby exchange verifies both endpoints and rejects an unsupported manifest', async t => {
   const fixture = await exchangeFixture(t);
   const overview = 'nested [ { \\ " and UTF-8 \u{1F3AC} ] } '.repeat(4000);
