@@ -16,7 +16,8 @@ Keep the old installation stopped and intact. Test the new instance in isolation
 | Avoid another local copy of jellyfin.db | Choose the compact option on a local disk with reliable file locking. The stopped database is reserved until verification finishes. PostgreSQL still needs space. Keep the whole recovery set if SQLite journal files are present. Let the original server recover and shut down cleanly. |
 | Return to Jellyfin | Use the full export to a new location. Restore the original media identities, independent configuration and any external mounts. Use the reported launch arguments. The seed database does not reflect later changes. |
 | Move to or from Emby | For a first export to a different Emby installation, create its users in Emby and stop it. Choose the detected program data folder in Client or provide a copy in the workspace. The operator can also set `MEDIAMANAGER_MIGRATION_EMBY_TEMPLATE`. Map each user once. The conversion writes a new folder. When returning to the original Emby installation, keep the exchange files with the instance to reuse the original accounts and settings. |
-| Move a database that will only fit at the destination | Use a receiver below. Both methods transfer the Jellyfin main database only. Move the matching configuration, metadata, sidecars and plugin databases separately while the source remains stopped. |
+| Move a database that will only fit at the destination | Use the database receiver or manual pipe. Move the matching configuration, metadata, sidecars and plugin databases separately while the source remains stopped. |
+| Send a Jellyfin installation directly to another computer | Use the full instance receiver. Keep the original media paths mounted on the destination. The source needs no staging space for a second main database or artwork tree. |
 | Review with an administrator login only | Review the inventory in the client. A full migration also requires access to the stopped files. An API account alone cannot establish that the database and external assets are consistent. |
 
 For a container on either side, use the paths visible inside that container and persistent volumes. The bind source lives on the Docker daemon host. Stop all writers on the old volume and give the new instance its own volume. Verify that media and rclone mounts are visible to the destination service account before starting a scan. Run `npm run instance:storage -- --help` to check mappings.
@@ -100,6 +101,28 @@ Host library-receiver
 3. Set `MEDIAMANAGER_MIGRATION_SSH_RECEIVER=library-receiver` on the sending MediaManager server. Optionally set `MEDIAMANAGER_MIGRATION_SSH_CONFIG` to the absolute path of a dedicated, operator-owned SSH config file. Keep the config, private key and known hosts outside media roots, migration workspaces and directories writable by web users. Make sure the service account can run OpenSSH noninteractively.
 4. Sign in as administrator and choose **Export to Jellyfin → Review on this server → Between computers**. Enable **Build the database on the SSH receiver**. Review the alias, absolute remote path, ID and free space. A review opens the connection and closes it without sending database contents. Approving delivery also requires confirming the private transfer and the service interruption.
 5. Check the verified receipt and stream digest. If the connection breaks after publication, keep the target intact. Check it independently or retry to a new filename. The receiver refuses existing targets and SQLite recovery files.
+
+## Full Jellyfin instance over SSH
+
+Use this route for an independent Jellyfin copy of a MediaManager installation. It includes private accounts, configuration, logs, cache, program data, artwork, plugin code and plugin databases. Only trust a sender whose files you would install. Media files stay on their volumes. Review plugins and local settings such as certificate paths before starting the destination. Stop the source before giving the new installation access to shared writable media.
+
+1. Prepare the receiver as above with its own restricted key and alias, for example `instance-receiver`. Use the same tool version at both ends. Choose an unused directory below a private local parent. Protect the entire parent from other writers. Provide enough room for the files, SQLite, its journal and filesystem overhead. Run the receiver as the owner of the future Jellyfin files.
+2. Mount every library at its original Jellyfin path. Put the complete list in a receiver-owned file outside the bundle. For example, `[{"root":"/srv/films"},{"root":"/srv/empty","allowEmpty":true}]` approves one intentionally empty mount. Use `[]` for no libraries. A missing, linked, unexpected or substituted mount blocks publication. For Docker, all these paths and the final installation path must be visible under the same names to the receiver and to Jellyfin.
+3. Use this remote command in the SSH configuration and force the same command on the receiving key.
+
+```sshconfig
+RemoteCommand /usr/bin/node /opt/mediamanager/tools/database/stream-jellyfin.ts instance-receiver --expect-server-id SERVER_ID --output /private/incoming/library --libraries /private/libraries.json
+```
+
+4. Set `MEDIAMANAGER_MIGRATION_SSH_INSTANCE_RECEIVER=instance-receiver` on MediaManager. This is separate from the database alias. In Client, select the full installation in the SSH delivery options. Review the ID, target, mount list and available space. Sending the database alone never authorizes sending files. The service pauses during delivery and resumes afterwards. Leave other writers stopped.
+5. Keep the receiver's directory intact through disconnections. A retry rechecks the approved roots, hashes completed files and requests only missing files in the same generation. It restarts an incomplete file or incomplete database. If the source has changed, preserve the old bundle and configure a fresh output. Only a verified receipt and the published `instance` directory indicate success. A replay after a lost receipt also verifies the published tree. Never start the hidden staging tree.
+6. With MediaManager stopped, test Jellyfin alone using the published `instance/data`, `instance/config`, `instance/cache` and `instance/log` directories. Verify logins, resume positions, artwork and external tracks before removing the original. Existing private databases remain in the source. Conflicting Intro Skipper edits require resolution before another transfer.
+
+For a cold transfer or retry with the service stopped and PostgreSQL running, review with the following command. Append `--output /private/incoming/library --destination REVIEW_DIGEST --stopped confirmed --private confirmed` using the exact reviewed destination digest to deliver. The sender measures and then streams the catalog under separate read-only snapshots, compares their digests and rechecks the source tree before authorizing publication. Only known plugin companions may require temporary local SQLite space.
+
+```sh
+node tools/database/stream-jellyfin.ts instance-send --instance /private/manager --receiver instance-receiver --ssh-config /private/keys/config --expect-server-id SERVER_ID --schema media --postgres-url-env MEDIAMANAGER_POSTGRES
+```
 
 ## Manual pipe
 

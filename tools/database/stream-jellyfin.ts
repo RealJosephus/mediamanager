@@ -7,12 +7,16 @@ import { sendJellyfinDatabase, receiveJellyfinDatabase } from '../../src/migrati
 import { isCliEntry } from '../cli-entry.ts';
 import { parseNamedOptions, readExplicitPostgresSchema, readExplicitPostgresUrl, runDatabaseCli, writeJsonLine } from './cli-common.ts';
 import { directory } from '../../src/migration/emby/files.js';
+import { receiveInstance } from './instance-receiver.ts';
+import { connectInstanceReceiver } from './ssh-receiver.ts';
 
 const usage = `
 Usage:
   npm --silent run db:send -- --schema <schema> --postgres-url-env <variable> --expect-server-id <id>
   npm --silent run db:receive -- --output <new-absolute-local-file> --expect-server-id <id>
   node tools/database/stream-jellyfin.ts receiver --output <new-absolute-local-file> --expect-server-id <id>
+  node tools/database/stream-jellyfin.ts instance-receiver --output <private-bundle> --libraries <approved-paths.json> --expect-server-id <id>
+  node tools/database/stream-jellyfin.ts instance-send --instance <root> --receiver <alias> [--ssh-config <file>] --expect-server-id <id> --schema <schema> --postgres-url-env <variable> [--output <remote-bundle> --destination <review-digest> --stopped confirmed --private confirmed]
 
 Send the database through a trusted byte-preserving pipe, e.g. SSH with
 a verified host key and no TTY. Leave stderr separate. Never log the pipe
@@ -23,6 +27,8 @@ restore matching configuration, metadata, private databases and mounts
 before starting Jellyfin. Existing output and recovery files are refused.
 Use receiver only as a dedicated SSH remote command. It announces the
 destination to the source before reading. An empty pipe is a review only.
+Use instance-receiver on a separate restricted key for full installations.
+Run instance-send first without the four delivery options to review.
 `;
 
 if (isCliEntry(import.meta)) {
@@ -46,6 +52,32 @@ if (isCliEntry(import.meta)) {
           process.stdout.write(chunk, error => error ? reject(error) : resolve());
         }));
         return { serverId: id, sent: true };
+      } finally { await database.close(); }
+    } });
+  } else if (action === 'instance-receiver') {
+    process.exitCode = await runDatabaseCli({ argv, usage, async operation(args) {
+      if (process.stdin.isTTY || process.stdout.isTTY) throw new Error('Use an authenticated SSH pipe without a TTY.');
+      const options = parseNamedOptions(args, { required: ['--expect-server-id', '--output', '--libraries'] });
+      return receiveInstance({ serverId: options['--expect-server-id'], output: options['--output'],
+        libraries: options['--libraries'] }, process.stdin, process.stdout);
+    } });
+  } else if (action === 'instance-send') {
+    process.exitCode = await runDatabaseCli({ argv, usage, async operation(args) {
+      const options = parseNamedOptions(args, { required: ['--expect-server-id', '--instance', '--receiver', '--schema', '--postgres-url-env'],
+        optional: ['--ssh-config', '--output', '--destination', '--stopped', '--private'] });
+      const { '--expect-server-id': id, '--receiver': alias, '--ssh-config': config,
+        '--output': output, '--destination': destination } = options;
+      if (!isServerIdentity(id) || !path.isAbsolute(options['--instance'])) throw new Error(usage);
+      const source = await directory(options['--instance']);
+      const schema = readExplicitPostgresSchema(options);
+      const connectionString = readExplicitPostgresUrl(options, process.env);
+      if (!output && !destination && !options['--stopped'] && !options['--private'])
+        return { review: true, ...await connectInstanceReceiver(alias, id, source, config) };
+      if (!output || !destination || options['--stopped'] !== 'confirmed' || options['--private'] !== 'confirmed')
+        throw new Error(usage);
+      const database = await PostgresDatabase.open({ connectionString, schema, deferRuntimeSchemaInitialization: true });
+      try {
+        return { verified: true, ...await connectInstanceReceiver(alias, id, source, config, { output, destination, database }) };
       } finally { await database.close(); }
     } });
   } else if (action === 'receive' || action === 'receiver') {

@@ -21,7 +21,7 @@ import { migrateInstance } from './migrate-instance.ts';
 import { planStorage } from './plan-storage.ts';
 import { inspectInstanceConfiguration } from '../../src/configuration.js';
 import { prepareInstance } from './prepare-instance.ts';
-import { connectReceiver, ReceiverError } from './ssh-receiver.ts';
+import { connectInstanceReceiver, connectReceiver, ReceiverError } from './ssh-receiver.ts';
 
 export type MigrationOptions = Record<string, string | undefined>;
 export type Input = Record<string, unknown>;
@@ -129,8 +129,9 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
   if (direction !== 'to-emby' && input.templateFolder !== undefined) reject('template');
   const workspace = await directory(args['--workspace'] ?? homedir());
   if (input.metadataFolder !== undefined && (!inbound || args['--metadata-root'])) reject('artwork');
-  if (input.receiver === true) {
-    const alias = args['--ssh-receiver'], instance = args['--instance'];
+  if (input.receiver === true || input.receiver === 'instance') {
+    const wholeInstance = input.receiver === 'instance';
+    const alias = args[wholeInstance ? '--ssh-instance-receiver' : '--ssh-receiver'], instance = args['--instance'];
     const schema = readExplicitPostgresSchema({ '--schema': field(input.schema) });
     if (direction !== 'to-jellyfin' || !alias || !instance || input.source || input.reuse || input.compact ||
       schema !== env.MEDIAMANAGER_POSTGRES_SCHEMA) throw new ReceiverError();
@@ -138,13 +139,20 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
     const serverId = await readServerIdentity(path.join(source, 'data/data'));
     const storage = await planStorage(['--instance', source, '--schema', schema, '--postgres-url-env', pgVariable], env,
       undefined, { returningToJellyfin: true });
-    const receiver = await connectReceiver(alias, serverId, env.MEDIAMANAGER_MIGRATION_SSH_CONFIG);
+    const remote = wholeInstance
+      ? await connectInstanceReceiver(alias, serverId, source, env.MEDIAMANAGER_MIGRATION_SSH_CONFIG)
+      : undefined;
+    const receiver = remote ?? await connectReceiver(alias, serverId, env.MEDIAMANAGER_MIGRATION_SSH_CONFIG);
+    const files = [await identity(path.join(source, 'data/data/device.txt'))];
+    if (remote) {
+      files.push(remote.destination, remote.partial ?? '', await identity(path.join(source, 'config/system.xml')),
+        await identity(path.join(source, 'config/network.xml')));
+    }
     return { direction, source, schema, serverId, output: receiver.output, availableBytes: receiver.availableBytes,
       workspaceId: undefined, artworkId: undefined,
-      pendingLogins: storage.pendingLogins,
-      receiver: alias, storage, metadata: undefined, template: undefined, metadataMode: '', databaseMode: 'stream',
-      embyAccounts: [] as Accounts, managerAccounts: [] as Accounts, command: [] as string[],
-      files: [await identity(path.join(source, 'data/data/device.txt'))] };
+      pendingLogins: storage.pendingLogins, wholeInstance, resuming: !!remote?.partial,
+      receiver: alias, storage, metadata: undefined, template: undefined, metadataMode: wholeInstance ? 'copy' : '', databaseMode: 'stream',
+      embyAccounts: [] as Accounts, managerAccounts: [] as Accounts, command: [] as string[], files };
   }
   const name = field(input.name);
   if (!/^[\p{Letter}\p{Number}](?:[\p{Letter}\p{Number} _-]{0,62}[\p{Letter}\p{Number}_-])?$/u.test(name)
@@ -320,7 +328,13 @@ type Plan = Awaited<ReturnType<typeof planMigration>>;
 
 // No writes or PostgreSQL shutdown here. Repeat the full inventory when the
 // service is cold, before sealing the writer or touching the destination.
-export async function verifyMigrationDestination(plan: Plan) {
+export async function verifyMigrationDestination(plan: Plan, env = process.env) {
+  if ('receiver' in plan && plan.wholeInstance) {
+    const target = await connectInstanceReceiver(plan.receiver, plan.serverId, plan.source, env.MEDIAMANAGER_MIGRATION_SSH_CONFIG);
+    if (target.output !== plan.output || target.destination !== plan.files[1] ||
+      (target.partial ?? '') !== plan.files[2]) reject('changed');
+    return;
+  }
   if (plan.workspaceId === undefined) return; // A remote receiver owns its output.
   const required = 'databaseBytes' in plan && plan.databaseMode === 'independent-copy' && plan.databaseBytes
     ? BigInt(plan.databaseBytes) : 0n;
@@ -503,10 +517,17 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
     .map(({ identityRoot, root, status, rcloneMount, returnAction }) => ({ identityRoot, root, status, rcloneMount, returnAction })) : undefined;
   const mounts = returnFolders?.length ? { returnFolders } : {};
   if ('receiver' in plan && plan.receiver) {
-    if (input.transfer !== true) reject('confirm');
+    if (plan.wholeInstance ? input.transferInstance !== true : input.transfer !== true) reject('confirm');
     const connectionString = readExplicitPostgresUrl({ '--postgres-url-env': pgVariable }, env);
     const database = await PostgresDatabase.open({ connectionString, schema: plan.schema, deferRuntimeSchemaInitialization: true });
     try {
+      if (plan.wholeInstance) {
+        const sent = await connectInstanceReceiver(plan.receiver, plan.serverId, plan.source, env.MEDIAMANAGER_MIGRATION_SSH_CONFIG,
+          { output: plan.output, destination: plan.files[1], database });
+        return { serverId: plan.serverId, receiver: plan.receiver, output: sent.output, streamSha256: sent.streamSha256,
+          generation: sent.generation, sent: sent.sent, reused: sent.reused, pendingLogins: sent.pendingLogins,
+          verified: true, wholeInstance: true };
+      }
       const sent = await connectReceiver(plan.receiver, plan.serverId, env.MEDIAMANAGER_MIGRATION_SSH_CONFIG,
         { output: plan.output, database });
       return { serverId: plan.serverId, receiver: plan.receiver, output: sent.output, streamSha256: sent.streamSha256,

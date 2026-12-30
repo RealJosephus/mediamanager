@@ -183,7 +183,7 @@ function timestampSeconds(micros: string | bigint) {
   const fraction = Number(BigInt(micros) - BigInt(whole) * 1000000n);
   return (value - whole) * 1e6 < fraction ? (Number(micros) + 0.5) / 1e6 : value;
 }
-function setMetadataTimes(target: string, atimeNs: bigint, mtimeUs: string | bigint) {
+export function setMetadataTimes(target: string, atimeNs: bigint, mtimeUs: string | bigint) {
   if (process.platform === 'win32') return setHostFileTimes(undefined, target, BigInt(mtimeUs) * 1000n, atimeNs);
   return utimes(target, Number(atimeNs) / 1e9, timestampSeconds(mtimeUs));
 }

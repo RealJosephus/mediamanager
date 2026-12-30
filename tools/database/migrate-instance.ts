@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, rename, statfs, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { bindMetadataVolume, metadataVolumeIdentity, metadataVolumeMarker, verifyMetadataVolume } from '../../src/migration/metadata-volume.js';
+import { bindMetadataVolume, metadataVolumeIdentity, verifyMetadataVolume } from '../../src/migration/metadata-volume.js';
 import { inspectMetadata } from '../../src/migration/metadata-inventory.js';
 import { verifyJellyfinAssets, verifyPostgresAssets } from '../../src/migration/jellyfin-assets.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
@@ -14,7 +14,7 @@ import { inspectStoppedSqlite, parseNamedOptions, readExplicitPostgresSchema, re
   runDatabaseCli } from './cli-common.ts';
 import { exportJellyfinSqlite } from './export-jellyfin.ts';
 import { reconcileSkipperCopies } from './intro-skipper-data.ts';
-import { checkUnusedMetadata, jellyfinLayout } from './jellyfin-layout.ts';
+import { checkUnusedMetadata, jellyfinLayout, jellyfinSections } from './jellyfin-layout.ts';
 import { planStorage } from './plan-storage.ts';
 import { importPreparedDatabase } from './prepare-instance.ts';
 
@@ -111,20 +111,7 @@ export async function migrateInstance(argv: readonly string[], environment = pro
     targetInstanceStatePaths: { programData: path.join(target, 'data'),
       metadata: metadataMode === 'reuse' ? paths.metadata! : path.join(target, 'data/metadata') },
   };
-  const sections = Object.entries(paths).map(([name, root]) => {
-    const destination = path.join(stage, name === 'metadata' ? 'data/metadata' : name);
-    const exclude = new Set(roots.filter(other => root && other !== root && inside(root, other))
-      .map(other => path.relative(root!, other).split(path.sep).join('/')));
-    // A verified, independent copy must not depend on the old volume.
-    // For reuse the staged configuration receives a fresh binding.
-    if (name === 'config' || name === 'data' && layout.parent === root) exclude.add(metadataVolumeMarker);
-    if (name === 'data') {
-      if (layout.unusedMetadata) exclude.add('metadata');
-      for (const suffix of ['', '-wal', '-journal', '-shm'])
-        exclude.add('data/jellyfin.db' + suffix);
-    }
-    return { name, root, destination, exclude };
-  });
+  const sections = jellyfinSections(layout).map(section => ({ ...section, destination: path.join(stage, section.relative) }));
   // Hash before SQLite acquires its POSIX locks. Recheck the file generation
   // through lstat from acquisition to close, without another ordinary open.
   const sqliteDigest = database && await fileHash(sqlite);

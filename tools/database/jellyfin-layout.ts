@@ -5,6 +5,7 @@ import { readConfigurationFile } from '../../src/core/configuration-file.js';
 import { readServerIdentity } from '../../src/core/server-identity.js';
 import { directory, exists, inside } from '../../src/migration/emby/files.js';
 import { rebaseSystemConfiguration } from '../../src/migration/instance-system-configuration.js';
+import { metadataVolumeMarker } from '../../src/migration/metadata-volume.js';
 
 const db = path.join('data', 'jellyfin.db');
 const physical = (value: string) => {
@@ -135,4 +136,20 @@ export async function jellyfinLayout(source: string, returning: boolean, args: R
   // database references still use the name in the original configuration.
   const metadataIdentity = initialMetadata ?? metadata ?? fallback;
   return { paths, sqlite, serverId, roots, metadataMode, metadataIdentity, xml, parent, unusedMetadata };
+}
+
+// Local and remote installations use the same physical roots and exclude
+// the same transient SQLite files. Never transfer an old volume binding.
+export function jellyfinSections(layout: Awaited<ReturnType<typeof jellyfinLayout>>) {
+  return Object.entries(layout.paths).map(([name, root]) => {
+    const relative = name === 'metadata' ? 'data/metadata' : name;
+    const exclude = new Set(layout.roots.filter(other => root && other !== root && inside(root, other))
+      .map(other => path.relative(root!, other).split(path.sep).join('/')));
+    if (name === 'config' || name === 'data' && layout.parent === root) exclude.add(metadataVolumeMarker);
+    if (name === 'data') {
+      if (layout.unusedMetadata) exclude.add('metadata');
+      for (const suffix of ['', '-wal', '-journal', '-shm']) exclude.add('data/jellyfin.db' + suffix);
+    }
+    return { name, root, relative, exclude };
+  });
 }

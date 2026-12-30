@@ -13,7 +13,7 @@ import { acquirePostgresWriteLock, releasePostgresWriteLock } from '../database/
 import { canonicalNativeSqliteSchema } from '../database/sqlite-schema.js';
 import { encodeValue } from '../database/values.js';
 import { assertPinnedJellyfinEnvelope, buildReceivedSqlite, getNativeEnvelope } from './database-transfer.js';
-import type { TableDigest } from './database-transfer.js';
+import type { InstanceRelocation, TableDigest } from './database-transfer.js';
 import { createSqliteExportPathProjector } from './sqlite-export-paths.js';
 
 // Private pipe between a trusted sender and receiver (e.g. SSH with no
@@ -38,7 +38,9 @@ export async function pendingJellyfinLogins(db: Pick<PostgresDatabase, 'client' 
 
 /** One PostgreSQL snapshot. Hold the writer barrier only until the snapshot
  * and live sequence positions have been captured. Await every downstream write. */
-export async function sendJellyfinDatabase(source: PostgresDatabase, serverId: string, send: Send) {
+export async function sendJellyfinDatabase(source: PostgresDatabase, serverId: string, send: Send, options: {
+  relocation?: InstanceRelocation; capture?(snapshot: PostgresDatabase): Promise<void>;
+} = {}) {
   if (!isServerIdentity(serverId)) throw new Error('The expected server ID is required.');
   const digest = createHash('sha256');
   let pending = '', bytes = 0;
@@ -72,7 +74,8 @@ export async function sendJellyfinDatabase(source: PostgresDatabase, serverId: s
       });
       const envelope = assertPinnedJellyfinEnvelope(await getNativeEnvelope(session));
       await unlock();
-      const projector = createSqliteExportPathProjector({ sourceContract: portableMountContract });
+      await options.capture?.(session);
+      const projector = createSqliteExportPathProjector({ sourceContract: portableMountContract, ...options.relocation });
       const sequences = envelope.sqliteSequence.map(entry => [entry.name, String(entry.seq)]);
       append([format, serverId, envelope.fingerprint, envelope.history, sequences]);
       await flush();

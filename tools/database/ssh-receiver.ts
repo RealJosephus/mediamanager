@@ -4,6 +4,9 @@ import path from 'node:path';
 import { nativeModel } from '../../src/database/model.js';
 import { sendJellyfinDatabase } from '../../src/migration/jellyfin-stream.js';
 import type { PostgresDatabase } from '../../src/database/postgres.js';
+import { pathApi } from '../../src/migration/mounted-asset.js';
+import { digestPattern, Input, instanceFormat, type InstanceGreeting } from './instance-channel.ts';
+import { reviewInstanceSource, sendInstance } from './instance-sender.ts';
 
 export type Receiver = { alias: string; output: string; availableBytes: string; serverId: string };
 type Delivery = { output: string; database: PostgresDatabase };
@@ -17,17 +20,87 @@ export function receiverName(name?: string) {
 
 // Only the service operator can select the SSH configuration, identity,
 // known hosts and fixed RemoteCommand. No shell or client-supplied arguments.
-export function connectReceiver(alias: string, serverId: string, config?: string, delivery?: Delivery) {
+function openReceiver(alias: string, config?: string) {
   if (!receiverName(alias) || config !== undefined && (!path.isAbsolute(config) || /[\r\n\0]/.test(config) ||
     path.resolve(config).startsWith('\\\\'))) throw new ReceiverError();
   const env: NodeJS.ProcessEnv = {};
   for (const name of ['PATH', 'SystemRoot', 'WINDIR', 'USERPROFILE', 'HOME', 'TEMP', 'TMP', 'LANG'])
     if (process.env[name]) env[name] = process.env[name];
-  const ssh = spawn('ssh', [...config ? ['-F', config] : [], '-a', '-x', '-T', '-o', 'BatchMode=yes', '-o', 'ClearAllForwardings=yes',
+  return spawn('ssh', [...config ? ['-F', config] : [], '-a', '-x', '-T', '-o', 'BatchMode=yes', '-o', 'ClearAllForwardings=yes',
     '-o', 'PermitLocalCommand=no', '-o', 'StrictHostKeyChecking=yes', '-o', 'ControlPath=none',
     '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', alias],
   { env, windowsHide: true, shell: false });
-  return exchangeWithReceiver(ssh, alias, serverId, delivery);
+}
+
+export function connectReceiver(alias: string, serverId: string, config?: string, delivery?: Delivery) {
+  return exchangeWithReceiver(openReceiver(alias, config), alias, serverId, delivery);
+}
+
+function announcement(hello: Record<string, unknown>, serverId: string): InstanceGreeting {
+  const { receiver, programData, destination, output, availableBytes, libraries, partial } = hello;
+  if (receiver !== instanceFormat || hello.serverId !== serverId || typeof output !== 'string' ||
+    !output || output.length > 2048 || /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(output) ||
+    !pathApi(output).isAbsolute(output) || programData !== pathApi(output).join(output, 'instance', 'data') ||
+    typeof destination !== 'string' || !digestPattern.test(destination) ||
+    typeof availableBytes !== 'string' || !/^[1-9]\d{0,30}$/u.test(availableBytes) ||
+    !Array.isArray(libraries) || libraries.some(value => typeof value !== 'string') ||
+    partial !== undefined && (typeof partial !== 'string' || !digestPattern.test(partial))) throw new ReceiverError();
+  return { receiver, serverId, programData, destination, output, availableBytes, libraries, partial };
+}
+
+// Use a separate protocol and SSH alias for private files and plugin code.
+// The receiver chooses all target paths. Review never sends a manifest.
+export async function connectInstanceReceiver(alias: string, serverId: string, source: string, config?: string,
+  delivery?: Delivery & { destination: string }) {
+  const child = openReceiver(alias, config);
+  const closed = Promise.withResolvers<boolean>();
+  let failed = false, ended = false;
+  const fail = () => {
+    if (failed) return;
+    failed = true;
+    child.stdin.destroy();
+    child.stdout.destroy();
+    if (!ended) child.kill();
+  };
+  const deadline = setTimeout(fail, 30000);
+  child.once('error', fail);
+  child.stdin.on('error', fail);
+  child.stdout.on('error', fail);
+  child.stderr.on('error', fail);
+  child.stderr.resume();
+  child.once('close', code => {
+    ended = true;
+    closed.resolve(code === 0);
+  });
+  try {
+    const input = new Input(child.stdout);
+    const greeting = announcement(await input.record(), serverId);
+    const { output, destination, availableBytes, partial } = greeting;
+    if (failed || ended || delivery && (delivery.output !== output || delivery.destination !== destination)) throw new ReceiverError();
+    let sent: Awaited<ReturnType<typeof sendInstance>> | undefined;
+    if (delivery) {
+      clearTimeout(deadline);
+      sent = await sendInstance(greeting, source, delivery.database, input, child.stdin);
+    } else await reviewInstanceSource(source, greeting);
+    child.stdin.end();
+    const result = await input.record();
+    if (!await input.eof() || !await closed.promise || failed) throw new ReceiverError();
+    let pendingLogins: number | undefined;
+    if (sent) {
+      if (result.verified !== true || result.serverId !== serverId || result.output !== output ||
+        result.generation !== sent.generation || result.streamSha256 !== sent.streamSha256 ||
+        result.tables !== nativeModel.tables.length || typeof result.pendingLogins !== 'number' ||
+        !Number.isSafeInteger(result.pendingLogins) || result.pendingLogins < 0) throw new ReceiverError();
+      pendingLogins = result.pendingLogins;
+    } else if (result.review !== true) throw new ReceiverError();
+    return { alias, serverId, output, destination, availableBytes, partial, ...sent, pendingLogins };
+  } catch {
+    throw new ReceiverError();
+  } finally {
+    clearTimeout(deadline);
+    if (!ended) fail();
+    await closed.promise;
+  }
 }
 
 function parse(line: string) {

@@ -78,6 +78,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
     '--paths': env.MEDIAMANAGER_MIGRATION_PATHS,
     '--asset-roots': env.MEDIAMANAGER_MIGRATION_ASSETS,
     '--ssh-receiver': receiverName(env.MEDIAMANAGER_MIGRATION_SSH_RECEIVER),
+    '--ssh-instance-receiver': receiverName(env.MEDIAMANAGER_MIGRATION_SSH_INSTANCE_RECEIVER),
   };
   if (!path.isAbsolute(args['--workspace'])) throw new Error('An absolute migration workspace is required.');
   let busy = false, pending: Review | undefined, task: Task | undefined;
@@ -221,7 +222,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
             ...(['from-jellyfin', 'to-jellyfin'].includes(String(input.direction)) ||
               (input.direction === 'from-emby' || original) && !args['--asset-roots']) && { canHandoff: true },
             ...original && { originalCatalog: true },
-            ...!setup && { schema, instance, receiver: args['--ssh-receiver'] },
+            ...!setup && { schema, instance, receiver: args['--ssh-receiver'], instanceReceiver: args['--ssh-instance-receiver'] },
             ...['from-jellyfin', 'from-emby'].includes(String(input.direction)) && {
               canMapMetadata: !args['--metadata-root'], metadataPath: args['--metadata-root'],
             },
@@ -362,7 +363,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           if (!outbound && target === schema) return problem('schema');
           const root = await directory(args['--workspace']);
           if (root === path.parse(root).root || root.startsWith('\\\\')) return problem('source');
-          if (input.receiver !== undefined && typeof input.receiver !== 'boolean') return problem('receiver');
+          if (input.receiver !== undefined && typeof input.receiver !== 'boolean' && input.receiver !== 'instance') return problem('receiver');
           const fields = { direction, name, source, schema: target, compact, reuse, stopped, port, metadataFolder: input.metadataFolder,
             receiver: input.receiver, installation: input.installation, templateFolder: input.templateFolder };
           return reviewed(owner, fields, await planMigration(args, fields, env), localOwner);
@@ -381,7 +382,8 @@ export function createMigrationService(environment: ProductionEnvironment, selec
         const handoff = plan.direction.startsWith('to-') && plan.metadataMode === 'reuse';
         if (input.action !== 'execute' || input.confirm !== true || handoff && !session ||
           input.maintenance !== true || plan.metadataMode === 'reuse' && input.exclusive !== true ||
-          original.receiver === true && input.transfer !== true) return problem('confirm');
+          original.receiver === true && input.transfer !== true ||
+          original.receiver === 'instance' && input.transferInstance !== true) return problem('confirm');
         if (setup && plan.direction === 'from-emby' && plan.embyAccounts.length) {
           // All supported administrators retain their original identities.
           // The converter needs one of them to initialize the new instance.
@@ -395,7 +397,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
         if (keepOwner && (!localOwner || !input.owner || matchingOwner(plan, localOwner) !== input.owner)) return problem('owner');
         reviewEmptyFolders(plan, input);
         reviewAccounts(plan, input, keepOwner);
-        await verifyMigrationDestination(plan);
+        await verifyMigrationDestination(plan, env);
         const verifier = keepOwner ? localOwner?.verifier : undefined;
         pending = undefined;
         const active: Task = { id, owner, direction: plan.direction, result: { state: 'running' }, expires: Infinity };

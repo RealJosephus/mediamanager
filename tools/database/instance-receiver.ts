@@ -1,0 +1,230 @@
+import { createHash } from 'node:crypto';
+import { constants } from 'node:fs';
+import { access, chmod, lstat, mkdir, open, readFile, readdir, rename, rm, statfs, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import type { Writable } from 'node:stream';
+import { inspectInstanceConfiguration } from '../../src/configuration.js';
+import { isServerIdentity } from '../../src/core/server-identity.js';
+import { nativeModel } from '../../src/database/model.js';
+import { directory, exists, fileHash, inside, inventory, setMetadataTimes } from '../../src/migration/emby/files.js';
+import { discoverInstanceState } from '../../src/migration/instance-state.js';
+import { verifyJellyfinAssets } from '../../src/migration/jellyfin-assets.js';
+import { receiveJellyfinDatabase } from '../../src/migration/jellyfin-stream.js';
+import { nativeLibraryRoots, reviewMediaDirectory } from '../../src/migration/library-storage-plan.js';
+import { acquireOperationLease } from '../../src/migration/operation-lease.js';
+import { digestPattern, Input, instanceFormat, invalid, inventoryDigest, line, mainCatalog, maxEntries, member, send,
+  type InstanceGreeting, type Member, type Offer } from './instance-channel.ts';
+
+type Settings = { output: string; serverId: string; libraries: string };
+const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const catalogFile = 'catalog.json';
+const stateFile = 'transfer.json';
+const temporary = '.incoming';
+const staging = '.receiving';
+
+async function regular(filename: string) {
+  const info = await lstat(filename, { bigint: true });
+  if (!info.isFile() || info.nlink !== 1n) invalid();
+  return info;
+}
+
+async function control(filename: string): Promise<Record<string, unknown>> {
+  if ((await regular(filename)).size > 65536n) invalid();
+  const value = JSON.parse(await readFile(filename, 'utf8'));
+  if (!value || Array.isArray(value) || typeof value !== 'object') invalid();
+  return value;
+}
+
+async function space(parent: string) {
+  const fs = await statfs(parent, { bigint: true });
+  return fs.bavail * fs.bsize;
+}
+
+// Only operator-selected local paths may cause reads on the receiving host.
+// The sender cannot add mounts by sending a different library definition.
+async function destination({ output, serverId, libraries }: Settings) {
+  if (!isServerIdentity(serverId) || !path.isAbsolute(output) || path.resolve(output) !== output ||
+    output === path.parse(output).root || /^(?:\\\\|\/\/)/u.test(output) || !path.isAbsolute(libraries) ||
+    inside(output, libraries) || (await regular(libraries)).size > 65536n) invalid();
+  const parent = await directory(path.dirname(output));
+  await access(parent, constants.W_OK | constants.X_OK);
+  const stat = await lstat(parent, { bigint: true });
+  const rows: unknown = JSON.parse(await readFile(libraries, 'utf8'));
+  if (!Array.isArray(rows) || rows.length > 1024) invalid();
+  const folders: (Awaited<ReturnType<typeof reviewMediaDirectory>> & { identityRoot: string })[] = [];
+  for (const row of rows) {
+    const root = row?.root;
+    if (typeof root !== 'string' || path.resolve(root) !== root || !path.isAbsolute(root) ||
+      /^(?:\\\\|\/\/)/u.test(root) || inside(root, output) || inside(output, root) ||
+      folders.some(entry => entry.root === root)) invalid();
+    const folder = await reviewMediaDirectory(root);
+    if (!folder.directoryId || folder.status === 'empty' && row.allowEmpty !== true) invalid();
+    folders.push({ ...folder, identityRoot: root });
+  }
+  const identity = hash([instanceFormat, serverId, output, String(stat.dev), String(stat.ino), folders]);
+  return { identity, folders, parent };
+}
+
+async function readOffer(input: Input, greeting: InstanceGreeting) {
+  const { count, databaseBytes, streamSha256, generation, destination, serverId } = await input.record();
+  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1 || count > maxEntries ||
+    typeof databaseBytes !== 'number' || !Number.isSafeInteger(databaseBytes) || databaseBytes < 1 ||
+    typeof streamSha256 !== 'string' || !digestPattern.test(streamSha256) ||
+    typeof generation !== 'string' || !digestPattern.test(generation) ||
+    greeting.partial && greeting.partial !== generation || destination !== greeting.destination || serverId !== greeting.serverId) invalid();
+  const offer: Offer = { serverId, destination, databaseBytes, streamSha256, count, generation };
+  const entries: Member[] = [];
+  for (let i = 0; i < count; i++) entries.push(member(await input.record()));
+  if (inventoryDigest(offer, entries) !== generation) invalid();
+  return { offer, entries };
+}
+
+async function checkTree(root: string, entries: Member[], catalog?: string, complete = false) {
+  const saved = new Set<string>();
+  const expected = new Map(entries.map(entry => [entry.name, entry.sha256]));
+  if (catalog) expected.set(mainCatalog, catalog);
+  if (await exists(root)) {
+    const contents = await inventory(await directory(root));
+    for (const name of contents.directories) {
+      if (expected.get(name) !== null) invalid();
+      saved.add(name);
+    }
+    for (const [name, digest] of Object.entries(contents.members)) {
+      if (expected.get(name) !== digest) invalid();
+      await regular(path.join(root, name));
+      saved.add(name);
+    }
+  }
+  if (complete && saved.size !== expected.size) invalid();
+  return saved;
+}
+
+async function receiveFile(input: Input, entry: Member, partial: string, file: string) {
+  const digest = createHash('sha256');
+  const handle = await open(partial, 'wx', 0o600);
+  try {
+    for await (const chunk of input.read(entry.bytes)) {
+      digest.update(chunk);
+      await handle.writeFile(chunk);
+    }
+    await handle.sync();
+  } finally { await handle.close(); }
+  if (digest.digest('hex') !== entry.sha256 || await exists(file)) invalid();
+  await rename(partial, file);
+}
+
+async function assertInstance(root: string, greeting: InstanceGreeting, folders: Awaited<ReturnType<typeof destination>>['folders']) {
+  const programData = path.join(root, 'data'), metadata = path.join(programData, 'metadata');
+  const settings = await inspectInstanceConfiguration(root);
+  if (settings.serverId !== greeting.serverId || path.relative(settings.metadataPath, metadata) ||
+    settings.configuration.MetadataPath || settings.configuration.CachePath) invalid();
+  const library = await nativeLibraryRoots(programData);
+  if (library.unsupported || library.mounts.length !== folders.length ||
+    library.mounts.some(row => !folders.some(folder => folder.root === row.identityRoot))) invalid();
+  const state = await discoverInstanceState({ instanceRoot: root });
+  if (state.identity.serverId !== greeting.serverId) invalid();
+  await verifyJellyfinAssets(path.join(root, mainCatalog), { programData, metadata, folders,
+    programDataIdentity: greeting.programData, metadataIdentity: path.join(greeting.programData, 'metadata') });
+}
+
+// The disk selected by the operator owns the only new tree. Completed
+// members are reused only after hashing. Interrupted bytes never have the
+// final member name, even if the SSH transport dies during a write.
+export async function receiveInstance(settings: Settings, source: AsyncIterable<Uint8Array>, out: Writable) {
+  const { output, serverId } = settings;
+  const reviewed = await destination(settings);
+  const lease = await acquireOperationLease(output, { label: 'Instance receipt' });
+  try {
+    const target = path.join(output, 'instance'), stage = path.join(output, staging);
+    const state = path.join(output, stateFile), catalog = path.join(output, catalogFile);
+    const part = path.join(output, temporary);
+    let partial: string | undefined;
+    if (await exists(output)) {
+      await directory(output);
+      const saved = await control(state);
+      const root = await lstat(output, { bigint: true });
+      if (saved.destination !== reviewed.identity || saved.root !== [root.dev, root.ino].join('/') ||
+        typeof saved.generation !== 'string' || !digestPattern.test(saved.generation) ||
+        (await readdir(output)).some(name => ![stateFile, catalogFile, staging, temporary, 'instance'].includes(name))) invalid();
+      partial = saved.generation;
+      if (await exists(target) && (await exists(stage) || !await exists(catalog))) invalid();
+    }
+    const greeting: InstanceGreeting = { receiver: instanceFormat, serverId, output, programData: path.join(target, 'data'),
+      destination: reviewed.identity, libraries: reviewed.folders.map(folder => folder.root),
+      availableBytes: String(await space(reviewed.parent)), partial };
+    await line(out, greeting);
+    const input = new Input(source);
+    if (await input.eof()) return { review: true };
+    const { offer, entries } = await readOffer(input, greeting);
+    const published = !!partial && await exists(target);
+    const root = published ? target : stage;
+    const previous = partial && await exists(catalog) ? await control(catalog) : undefined;
+    const savedHash = previous?.sha256;
+    if (previous && (previous.generation !== offer.generation || typeof savedHash !== 'string' || !digestPattern.test(savedHash))) invalid();
+    let catalogHash = typeof savedHash === 'string' ? savedHash : undefined;
+    let pendingLogins = previous?.pendingLogins;
+    const saved = await checkTree(root, entries, catalogHash);
+    if (published && (saved.size !== entries.length + 1 || !catalogHash)) invalid();
+    const wanted = Buffer.from(entries.map(entry => entry.sha256 && !saved.has(entry.name) ? 1 : 0));
+    const needed = entries.reduce((sum, entry, index) => sum + (wanted[index] ? BigInt(entry.bytes) : 0n),
+      catalogHash ? 0n : BigInt(offer.databaseBytes));
+    if (needed >= await space(reviewed.parent)) throw new Error('Insufficient receiver space for the remaining transfer.');
+    lease.assertHeld();
+    if (!partial) {
+      await mkdir(output, { mode: 0o700 });
+      const info = await lstat(output, { bigint: true });
+      await writeFile(state, JSON.stringify({ generation: offer.generation, destination: reviewed.identity,
+        root: [info.dev, info.ino].join('/') }), { flag: 'wx', mode: 0o600, flush: true });
+    }
+    if (catalogHash && !saved.has(mainCatalog)) {
+      // The process may have stopped between saving the verified database
+      // receipt and renaming the file. Only that exact database can resume.
+      await regular(part);
+      if (saved.size !== entries.length || await fileHash(part) !== catalogHash) invalid();
+      await rename(part, path.join(root, mainCatalog));
+    } else if (await exists(part)) {
+      if (catalogHash) invalid();
+      await regular(part);
+      await rm(part);
+    }
+    if (!await exists(root)) await mkdir(root, { mode: 0o700 });
+    for (const entry of entries) if (!entry.sha256 && !saved.has(entry.name))
+      await mkdir(path.join(root, entry.name), { mode: 0o700 });
+    await line(out, { generation: offer.generation, database: !catalogHash });
+    await send(out, wanted);
+    for (const [i, entry] of entries.entries()) {
+      if (!wanted[i]) continue;
+      const file = path.join(root, entry.name);
+      await directory(path.dirname(file));
+      await receiveFile(input, entry, part, file);
+    }
+    if (!catalogHash) {
+      const db = await receiveJellyfinDatabase(input.read(offer.databaseBytes), part, serverId);
+      if (db.streamSha256 !== offer.streamSha256 || db.tables.length !== nativeModel.tables.length) invalid();
+      catalogHash = await fileHash(part);
+      pendingLogins = db.pendingLogins;
+      await writeFile(catalog, JSON.stringify({ generation: offer.generation, sha256: catalogHash, pendingLogins }),
+        { flag: 'wx', mode: 0o600, flush: true });
+      await rename(part, path.join(root, mainCatalog));
+    }
+    if ((await input.record()).seal !== offer.generation || !await input.eof() ||
+      typeof pendingLogins !== 'number' || !Number.isSafeInteger(pendingLogins) || pendingLogins < 0) invalid();
+    await checkTree(root, entries, catalogHash, true);
+    await assertInstance(root, greeting, reviewed.folders);
+    if ((await destination(settings)).identity !== reviewed.identity) invalid();
+    if (!published) {
+      for (const entry of [...entries].reverse()) {
+        const file = path.join(root, entry.name);
+        const current = await lstat(file, { bigint: true });
+        if (current.isSymbolicLink()) invalid();
+        await setMetadataTimes(file, current.atimeNs, entry.mtimeUs);
+        await chmod(file, entry.mode);
+      }
+      lease.assertHeld();
+      if (await exists(target)) invalid();
+      await rename(stage, target);
+    }
+    return { verified: true, serverId, output, generation: offer.generation, streamSha256: offer.streamSha256,
+      tables: nativeModel.tables.length, pendingLogins };
+  } finally { await lease.release(); }
+}
