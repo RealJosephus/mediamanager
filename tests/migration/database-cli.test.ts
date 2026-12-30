@@ -757,7 +757,8 @@ test('a stopped Emby installation hands its one artwork tree to PostgreSQL and b
     db.exec("UPDATE MediaItems SET Name='Returning' WHERE Id=1");
   });
   const inbound = [...flags, '--source', returned, '--output', next, '--schema', other];
-  const { previousHandoff, handoffDigest, rememberHandoff } = await import('../../tools/database/handoff-schema.ts');
+  const { previousHandoff, handoffDigest, rememberHandoff, rememberEmbySource, rememberedEmbySource } =
+    await import('../../tools/database/handoff-schema.ts');
   const connection = process.env.MEDIAMANAGER_TEST_POSTGRES!;
   const digest = await handoffDigest(returned);
   assert.equal(await previousHandoff(connection, digest), undefined);
@@ -789,6 +790,13 @@ test('a stopped Emby installation hands its one artwork tree to PostgreSQL and b
   await runEmby('import', resume);
   assert.equal((await client.query(`SELECT "Name" FROM ${q(other)}."BaseItems" WHERE "Name"='Returning'`)).rowCount, 1);
   assert.equal(await exchangeMetadataRoot(next, 'jellyfin'), artwork);
+  await rememberEmbySource(connection, other, next, dir, returned);
+  assert.equal(await rememberedEmbySource(connection, other, next, dir), returned);
+  assert.equal(await rememberedEmbySource(connection, other, manager, dir), undefined);
+  const { installationChoices } = await import('../../tools/database/migration-plan.ts');
+  assert.deepEqual(await installationChoices({ '--instance': next, '--workspace': dir }, 'to-emby', {
+    MEDIAMANAGER_POSTGRES: connection, MEDIAMANAGER_POSTGRES_SCHEMA: other,
+  }), [returned]);
   assert.equal(await readFile(poster, 'utf8'), 'new image');
   assert.match(await readFile(subtitle, 'utf8'), /Above the lake/);
   await absent(path.join(artwork, 'migration-assets'));

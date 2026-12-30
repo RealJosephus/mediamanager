@@ -14,7 +14,7 @@ import { ChangedExchangeInput } from '../../src/migration/metadata-inventory.js'
 import { BlockedHandoff } from '../../src/migration/emby/exchange.js';
 import { EmbyRecoveryRequired } from '../../src/migration/emby/handoff.js';
 import { beginHandoff } from '../../src/migration/offline-handoff.js';
-import { rememberHandoff } from './handoff-schema.ts';
+import { rememberEmbySource, rememberHandoff } from './handoff-schema.ts';
 import { describePlan, executeMigration, installationChoices, planMigration, ReviewError, reviewAccounts, reviewEmptyFolders, reviewFolders, storageRecovery } from './migration-plan.ts';
 import type { Input, Job } from './migration-plan.ts';
 import { executeRecovery, reviewRecovery, reviewRecoveryFolders, recoveryLocation, recoverySummary, type RecoveryPlan } from './recover-backup.ts';
@@ -418,6 +418,12 @@ export function createMigrationService(environment: ProductionEnvironment, selec
               try {
                 if (handoff) fence = await beginHandoff(instance);
                 const receipt = await executeMigration(args, original, plan, input, env, verifier, setup);
+                if (plan.direction === 'from-emby' && plan.metadataMode === 'reuse') {
+                  // An unavailable hint only requires manual folder selection.
+                  // It must never invalidate an already published installation.
+                  await rememberEmbySource(env.MEDIAMANAGER_POSTGRES!, plan.schema, receipt.output, args['--workspace'],
+                    plan.source).catch(() => undefined);
+                }
                 if (fence && session) {
                   const reconnect = plan.direction === 'to-emby' && !await rememberHandoff(env.MEDIAMANAGER_POSTGRES!,
                     plan.schema, receipt.output).then(() => true, () => false);

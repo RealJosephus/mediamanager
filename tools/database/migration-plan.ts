@@ -13,7 +13,7 @@ import { directory, exists, fileHash, inside, readEmbyExportManifest, readEmbyIm
 import { artworkIdentity, assertStoppedEmby, nativeFingerprint } from '../../src/migration/emby/handoff.js';
 import { readExplicitPostgresSchema, readExplicitPostgresUrl } from './cli-common.ts';
 import { runEmby } from './emby.ts';
-import { handoffDigest, previousHandoff, retainedPostgresBytes } from './handoff-schema.ts';
+import { handoffDigest, previousHandoff, rememberedEmbySource, retainedPostgresBytes } from './handoff-schema.ts';
 import { checkUnusedMetadata, jellyfinInstallations } from './jellyfin-layout.ts';
 import { migrateInstance } from './migrate-instance.ts';
 import { planStorage } from './plan-storage.ts';
@@ -48,7 +48,15 @@ async function embyInstallations(environment: NodeJS.ProcessEnv) {
 // Only inspect server-defined locations. Selection of a discovered folder
 // is checked again on review and after shutdown, without opening a live DB.
 export async function installationChoices(args: MigrationOptions, direction: unknown, env: NodeJS.ProcessEnv) {
-  if (direction === 'to-emby' && !args['--template']) return embyInstallations(env);
+  if (direction === 'to-emby' && !args['--template']) {
+    const instance = args['--instance'], workspace = args['--workspace'];
+    const schema = env.MEDIAMANAGER_POSTGRES_SCHEMA, connection = env.MEDIAMANAGER_POSTGRES;
+    if (instance && workspace && schema && connection && (await readEmbyImportManifest(instance))?.handoff?.kind === 'emby') {
+      const source = await rememberedEmbySource(connection, schema, instance, workspace).catch(() => undefined);
+      if (source) return [source];
+    }
+    return embyInstallations(env);
+  }
   if (direction !== 'from-emby' && direction !== 'from-jellyfin') return [];
   const emby = direction === 'from-emby';
   const configured = args[emby ? '--emby' : '--jellyfin'];

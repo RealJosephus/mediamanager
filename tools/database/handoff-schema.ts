@@ -28,6 +28,34 @@ export async function handoffDigest(root: string) {
   return fileHash(path.join(state, 'manifest.json'));
 }
 
+export function validFolder(value: unknown): value is string {
+  return typeof value === 'string' && /^[\p{Letter}\p{Number}](?:[\p{Letter}\p{Number} _-]{0,62}[\p{Letter}\p{Number}_-])?$/u.test(value);
+}
+
+// Keep this convenience hint on the installation that actually imported
+// the catalog. It grants no access to additional files or database schemas.
+export async function rememberEmbySource(connectionString: string, schema: string, instance: string,
+  workspace: string, source: string) {
+  const folder = path.relative(workspace, source);
+  if (!validFolder(folder)) return;
+  const digest = await handoffDigest(instance);
+  const database = await PostgresDatabase.open({ connectionString, schema, deferRuntimeSchemaInitialization: true });
+  try { await database.setState('embySource', JSON.stringify({ folder, digest })); }
+  finally { await database.close(); }
+}
+
+export async function rememberedEmbySource(connectionString: string, schema: string, instance: string, workspace: string) {
+  const digest = await handoffDigest(instance);
+  const database = await PostgresDatabase.open({ connectionString, schema, deferRuntimeSchemaInitialization: true });
+  try {
+    const raw = await database.getState('embySource');
+    if (!raw || raw.length > 1024) return;
+    const hint = JSON.parse(raw);
+    if (!validFolder(hint?.folder) || hint.digest !== digest) return;
+    return await directory(path.join(await directory(workspace), hint.folder));
+  } finally { await database.close(); }
+}
+
 export async function rememberHandoff(connectionString: string, schema: string, root: string) {
   const digest = await handoffDigest(root);
   // The control schema itself is fingerprinted. Registration is data

@@ -8,6 +8,7 @@ import { handoffDirectory, offlineHandoff } from '../../src/migration/offline-ha
 import { publishProductionTarget, resolveProductionEnvironment } from '../../src/production-target.js';
 import type { ProductionEnvironment } from '../../src/production-target.js';
 import { prepareInstance } from './prepare-instance.ts';
+import { validFolder } from './handoff-schema.ts';
 
 function applicationData(env: ProductionEnvironment) {
   if (env.MEDIAMANAGER_DATA_DIR !== undefined) return env.MEDIAMANAGER_DATA_DIR;
@@ -43,10 +44,6 @@ async function setupSelection(env: ProductionEnvironment, base: string, target: 
   const workspace = selected.MEDIAMANAGER_MIGRATION_WORKSPACE || base;
   const source = path.join(workspace, folder, ...emby ? [] : ['instance']);
   return { ...selected, [name]: source };
-}
-
-function validFolder(value: unknown): value is string {
-  return typeof value === 'string' && /^[\p{Letter}\p{Number}](?:[\p{Letter}\p{Number} _-]{0,62}[\p{Letter}\p{Number}_-])?$/u.test(value);
 }
 
 // Check the local HTTP port before creating a database or instance. The
