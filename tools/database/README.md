@@ -27,6 +27,16 @@ An empty media directory may be a disconnected mount. Restore it and review agai
 
 If the database import finishes while a media volume is offline, restore the original mount at the reviewed path. Select **Recheck media folders** on the result page. This only checks the approved paths and creates missing read-only storage settings. The imported database stays in place. Switching still requires your approval. The operation is available in the same setup flow or to the same signed-in administrator while the result is open, for 30 minutes after the last check. For a different mapping or a closed result, use `instance:storage` on the imported instance.
 
+## Keeping artwork with the catalog
+
+Stop the source before review. For Emby, keep `data/library.db`, `data/users.db`, the configuration and the corresponding metadata tree together. The default tree is `metadata` under the program data folder. A custom Emby `MetadataPath` names its parent. In Jellyfin the same setting names the tree itself.
+
+If the artwork lives on its own volume, mount it alongside the stopped installation in the migration workspace. Choose **My metadata is in a separate folder** and enter its relative path. For example, with `/transfer` as the workspace and the artwork mounted at `/transfer/artwork`, enter `artwork`. Select the tree containing the images, including the original directory layout. Never select a media library as the metadata folder.
+
+An operator can fix the incoming artwork location with `MEDIAMANAGER_MIGRATION_METADATA`. For a separate Emby export template, use `MEDIAMANAGER_MIGRATION_EMBY_TEMPLATE_METADATA`. The current MediaManager instance supplies the artwork on return. The review shows logical source sizes. Allow additional room on the PostgreSQL volume for tables, indexes and transaction logs. Keep the private exchange folder with the new instance for a later return. A clean converted SQLite catalog stays in the work area until publication succeeds.
+
+Check the source and destination under **Server details**. Restore missing mounts before switching. If you reuse a Jellyfin metadata folder, only the new server may write to it. Later edits can invalidate an old database and artwork pair. Keep an independent consistent snapshot if you need to roll back.
+
 ## Reviewing Emby results
 
 First setup automatically keeps eligible local Emby administrator logins. If none can be transferred, set a local password for an active administrator in Emby before trying again. For an import from **Manage server** or the CLI, you can select an active Emby administrator. A new password cannot promote an ordinary user or unlock a disabled account. If an old catalog has no role information and no known active administrator, select an owner explicitly and assign a new password.

@@ -346,7 +346,10 @@ export async function storageRecovery(args: MigrationOptions, original: Input, p
       await directory(path.dirname(file));
       return [await identity(file), await fileHash(file)];
     }));
-    return JSON.stringify([[root.dev, root.ino].join('/'), files]);
+    const { metadataPath } = await inspectInstanceConfiguration(output);
+    const { revision } = await inspectMetadata(metadataPath, metadataPath === path.join(output, 'data/metadata'))
+      .catch(() => reject('changed'));
+    return JSON.stringify([[root.dev, root.ino].join('/'), files, metadataPath, revision]);
   };
   const saved = await instanceGeneration();
   return async () => {

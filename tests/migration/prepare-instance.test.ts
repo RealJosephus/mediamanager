@@ -25,6 +25,7 @@ import { pendingJellyfinLogins, receiveJellyfinDatabase } from '../../src/migrat
 import { fileURLToPath } from 'node:url';
 import { reserveStoppedSqlite } from '../../tools/database/cli-common.ts';
 import { migrateInstance } from '../../tools/database/migrate-instance.ts';
+import { planMigration, storageRecovery } from '../../tools/database/migration-plan.ts';
 import { runEmby } from '../../tools/database/emby.ts';
 import { exportJellyfinSqlite } from '../../tools/database/export-jellyfin.ts';
 import { prepareInstance } from '../../tools/database/prepare-instance.ts';
@@ -239,6 +240,20 @@ test('migration review is bound to the operator and refuses replay, disconnectio
   assert.equal(state.problem, 'changed');
   assert.equal(await exists(plan.output), false);
   await request({ action: 'acknowledge', id: retry.id });
+  const options = { '--workspace': workspace, '--jellyfin': root };
+  const fields = { ...review, stopped: true };
+  const recoveryPlan = await planMigration(options, fields, environment);
+  const pending = path.join(workspace, 'offline-import');
+  await createInstanceSeed(pending, randomUUID().replaceAll('-', ''));
+  await writeInitialSettings(pending, 8096, false);
+  const pendingArt = path.join(pending, 'data/metadata/library');
+  await mkdir(pendingArt, { recursive: true });
+  await writeFile(path.join(pendingArt, 'poster.jpg'), 'approved');
+  const recover = await storageRecovery(options, fields, recoveryPlan, pending, environment);
+  assert.ok(recover);
+  await writeFile(path.join(pendingArt, 'poster.jpg'), 'changed while the volume was offline');
+  await assert.rejects(recover(), /changed/);
+  assert.equal(await exists(recoveryPlan.output + '.storage.json'), false);
   const source = path.join(root, 'data/data/jellyfin.db');
   const fixture = new DatabaseSync(source);
   try { fixture.exec('CREATE TABLE FutureSchema (Key TEXT PRIMARY KEY)'); }

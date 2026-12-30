@@ -131,5 +131,8 @@ export async function jellyfinLayout(source: string, returning: boolean, args: R
   const systemFile = path.join(config, 'system.xml');
   const xml = Object.keys(changes).length
     ? rebaseSystemConfiguration(await readFile(systemFile), changes, { allowNewMetadataPath: true }) : undefined;
-  return { paths, sqlite, serverId, roots, metadataMode, xml, parent, unusedMetadata };
+  // An operator may mount a stopped container's artwork elsewhere. Absolute
+  // database references still use the name in the original configuration.
+  const metadataIdentity = initialMetadata ?? metadata ?? fallback;
+  return { paths, sqlite, serverId, roots, metadataMode, metadataIdentity, xml, parent, unusedMetadata };
 }

@@ -100,7 +100,7 @@ export async function migrateInstance(argv: readonly string[], environment = pro
   // Jellyfin keeps library definitions under the program data root. Both
   // directions must use the final name, never the temporary staging path.
   const relocation = {
-    instanceStatePaths: { programData: paths.data, metadata: paths.metadata ?? path.join(paths.data, 'metadata') },
+    instanceStatePaths: { programData: paths.data, metadata: layout.metadataIdentity },
     targetInstanceStatePaths: { programData: path.join(target, 'data'),
       metadata: metadataMode === 'reuse' ? paths.metadata! : path.join(target, 'data/metadata') },
   };

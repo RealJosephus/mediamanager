@@ -326,7 +326,7 @@ export async function collectAssets({ instance, original, type, stage, override,
   return {
     directory: extra ? stage : standard,
     extra,
-    identities: [settings.identity, metadataDirectory(original, type)].filter(text),
+    identities: [...new Set([settings.identity, metadataDirectory(original, type), override].filter(text))],
     roots,
     captured,
   };
