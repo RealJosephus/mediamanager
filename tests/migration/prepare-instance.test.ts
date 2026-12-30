@@ -103,6 +103,8 @@ test('first start prepares one server, keeps credentials out of its selector and
   assert.equal(explicit.MEDIAMANAGER_POSTGRES_SCHEMA, undefined);
   assert.equal(await exists(path.join(root, 'server')), false);
   const first = await serverSelection(env);
+  await assert.rejects(serverSelection(env, true), /completed offline handoff/);
+  await assert.rejects(serverSelection(first, true), /managed installation/);
   const schema = first.MEDIAMANAGER_POSTGRES_SCHEMA!;
   t.after(async () => dropPostgresTestDatabase(await PostgresDatabase.open({ connectionString: env.MEDIAMANAGER_POSTGRES, schema })));
   assert.equal(first.MEDIAMANAGER_INSTANCE, path.join(root, 'server'));
@@ -153,7 +155,24 @@ test('first start prepares one server, keeps credentials out of its selector and
   await accepted.commit();
   assert.equal((await serverSelection(env)).MEDIAMANAGER_POSTGRES_SCHEMA, second);
   assert.deepEqual(JSON.parse(await readFile(approved.summary.previous, 'utf8')), JSON.parse(content));
+  const outbound = await readFile(selector, 'utf8');
+  const stopped = await beginHandoff(output);
+  await assert.rejects(serverSelection(env, true), /interrupted/);
+  await stopped.seal({ session: 'f'.repeat(64), expires: Date.now() - 1, status: {
+    id: randomUUID(), direction: 'to-jellyfin', state: 'done', receipt: { handedOff: true } } });
+  assert.equal((await serverSelection(env)).MEDIAMANAGER_POSTGRES_SCHEMA, second);
+  await assert.rejects(startProductionInstance({ environment: await serverSelection(env) }), /handed off/);
+  const clean = await serverSelection(env, true);
+  const fresh = clean.MEDIAMANAGER_POSTGRES_SCHEMA!;
+  t.after(async () => dropPostgresTestDatabase(await PostgresDatabase.open({ connectionString: env.MEDIAMANAGER_POSTGRES, schema: fresh })));
+  assert.notEqual(fresh, second);
+  assert.equal(path.dirname(clean.MEDIAMANAGER_INSTANCE!), root);
+  assert.equal((await serverSelection(env)).MEDIAMANAGER_POSTGRES_SCHEMA, fresh);
+  await assert.rejects(serverSelection(env, true), /completed offline handoff/);
+  assert.equal(await readFile(path.join(output, '.mediamanager-handoff/previous-target.json'), 'utf8'), outbound);
+  assert.ok(await offlineHandoff(output));
   await rm(selector);
+  await assert.rejects(serverSelection(env, true), /No managed handoff/);
   await assert.rejects(serverSelection(env), /without current.json/);
 });
 

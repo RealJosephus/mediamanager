@@ -739,12 +739,30 @@ test('a stopped Emby installation hands its one artwork tree to PostgreSQL and b
   assert.equal(await previousHandoff(connection, digest), schema);
   assert.equal(await previousHandoff(connection, '0'.repeat(64)), undefined);
   await assert.rejects(runEmby('import', inbound), /retained PostgreSQL catalog/);
-  await runEmby('import', [...inbound, '--previous-schema', schema]);
+  // An old managed installation was accidentally started while Emby was
+  // active. Even one changed field must block the next import.
+  const resume = [...inbound, '--previous-schema', schema];
+  assert.equal((await client.query(`UPDATE ${q(schema)}."BaseItems" SET "Name"='Stale' WHERE "Name"='New title'`)).rowCount, 1);
+  await assert.rejects(runEmby('import', resume), /retained PostgreSQL catalog/);
+  await absent(next);
+  assert.equal((await client.query('SELECT 1 FROM pg_namespace WHERE nspname=$1', [other])).rowCount, 0);
+  await client.query(`UPDATE ${q(schema)}."BaseItems" SET "Name"='New title' WHERE "Name"='Stale'`);
+  // Simulate process loss after the transaction, before the instance
+  // rename. The prepared SQLite file belongs to this job only.
+  await assert.rejects(runEmby('import', resume, process.env, {
+    afterDatabaseCommit() { throw new Error('simulated outage'); },
+  }), /simulated outage/);
+  await absent(next);
+  assert.equal((await client.query(`SELECT "Name" FROM ${q(other)}."BaseItems" WHERE "Name"='Returning'`)).rowCount, 1);
+  await runEmby('import', resume);
   assert.equal((await client.query(`SELECT "Name" FROM ${q(other)}."BaseItems" WHERE "Name"='Returning'`)).rowCount, 1);
   assert.equal(await exchangeMetadataRoot(next, 'jellyfin'), artwork);
   assert.equal(await readFile(poster, 'utf8'), 'new image');
   assert.deepEqual(await readFile(path.join(source, 'data/library.db')), before);
   await absent(path.join(next, state, 'origin'));
+  await absent(path.join(next, 'data/data/jellyfin.db'));
+  await absent(path.join(next, 'data/metadata'));
+  assert.equal((await readdir(dir)).some(name => /^\.mm-exchange-[0-9a-f]+$/u.test(name)), false);
 });
 
 test('Emby import resumes its own empty schema after creation committed before the data receipt', {

@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, realpath } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { directory, exists } from '../../src/migration/emby/files.js';
+import { handoffDirectory, offlineHandoff } from '../../src/migration/offline-handoff.js';
 import { publishProductionTarget, resolveProductionEnvironment } from '../../src/production-target.js';
 import type { ProductionEnvironment } from '../../src/production-target.js';
 import { prepareInstance } from './prepare-instance.ts';
@@ -38,7 +39,8 @@ async function checkPort(port: number) {
 
 // Only the command-line application owns first use. A caller selecting
 // an instance or target always gets the normal strict production checks.
-export async function serverSelection(input: ProductionEnvironment) {
+export async function serverSelection(input: ProductionEnvironment, afterHandoff = false) {
+  if (afterHandoff && !managedSelector(input)) throw new Error('Setup after handoff requires a managed installation.');
   const env = await resolveProductionEnvironment(input);
   if (['MEDIAMANAGER_INSTANCE', 'MEDIAMANAGER_POSTGRES_SCHEMA', 'MEDIAMANAGER_STORAGE']
     .some(name => env[name] !== undefined)) return env;
@@ -51,22 +53,44 @@ export async function serverSelection(input: ProductionEnvironment) {
   await mkdir(location, { recursive: true, mode: 0o700 });
   const base = await directory(location);
   const target = path.join(base, 'current.json');
+  let instance = path.join(base, 'server');
+  let old: string | undefined, previous: string | undefined;
   if (await exists(target)) {
     if (!(await lstat(target)).isFile() || await realpath(target) !== target) throw new Error('Invalid MediaManager target file.');
+    if (!afterHandoff) return resolveProductionEnvironment({ ...env, MEDIAMANAGER_TARGET: target });
+    // This is an explicit, local installer action. An ordinary restart must
+    // never expose a fresh unclaimed wizard or open the stopped database.
+    old = await readFile(target, 'utf8');
+    const selected = await resolveProductionEnvironment({ ...env, MEDIAMANAGER_TARGET: target });
+    const source = await directory(selected.MEDIAMANAGER_INSTANCE!);
+    const saved = await offlineHandoff(source);
+    if (!saved || typeof saved.status.id !== 'string' || !saved.status.id ||
+      (saved.status.receipt as { handedOff?: unknown })?.handedOff !== true || old !== await readFile(target, 'utf8'))
+      throw new Error('A completed offline handoff is required before reopening setup.');
+    previous = path.join(source, handoffDirectory, 'previous-target.json');
+    // Concurrent callers of this same receipt must compete for one mkdir.
+    const key = createHash('sha256').update(saved.status.id).digest('hex').slice(0, 24);
+    instance = path.join(base, 'setup-' + key);
+    if (await exists(instance) || await exists(previous))
+      throw new Error('Setup after handoff already started. Inspect the previous target and setup folder before proceeding.');
   } else {
+    if (afterHandoff) throw new Error('No managed handoff found. Start normally for a new installation.');
     // An exclusive mkdir in prepareInstance prevents two concurrent first
     // starts from initializing the same data. Never adopt partial state.
-    const instance = path.join(base, 'server');
     if (await exists(instance)) throw new Error('Found server data without current.json. Keep the server folder and database together. Restore the matching current.json or set MEDIAMANAGER_DATA_DIR to a separate empty directory for a new installation.');
-    if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535)
-      throw new Error('Invalid MEDIAMANAGER_HTTP_PORT. Choose a free port from 1 to 65535. The default is 8096.');
-    await checkPort(Number(port));
-    const schema = 'media_' + randomUUID().replaceAll('-', '');
-    const result = await prepareInstance(['--new', instance, '--port', port,
-      '--schema', schema, '--postgres-url-env', 'MEDIAMANAGER_POSTGRES'], env);
-    if (!result.verified || result.schema !== schema || result.instancePath !== instance) throw new Error('First start failed verification.');
-    await publishProductionTarget(target, { instancePath: instance, postgresSchema: schema,
-      storageConfigurationPath: null, postgresUrlEnvironment: 'MEDIAMANAGER_POSTGRES' }, { environment: env });
   }
+  if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535)
+    throw new Error('Invalid MEDIAMANAGER_HTTP_PORT. Choose a free port from 1 to 65535. The default is 8096.');
+  await checkPort(Number(port));
+  const schema = 'media_' + randomUUID().replaceAll('-', '');
+  const result = await prepareInstance(['--new', instance, '--port', port,
+    '--schema', schema, '--postgres-url-env', 'MEDIAMANAGER_POSTGRES'], env);
+  if (!result.verified || result.schema !== schema || result.instancePath !== instance) throw new Error('First start failed verification.');
+  if (previous && old) {
+    if (old !== await readFile(target, 'utf8')) throw new Error('The active server changed during setup.');
+    await writeFile(previous, old, { mode: 0o600, flag: 'wx', flush: true });
+  }
+  await publishProductionTarget(target, { instancePath: instance, postgresSchema: schema,
+    storageConfigurationPath: null, postgresUrlEnvironment: 'MEDIAMANAGER_POSTGRES' }, { environment: env });
   return resolveProductionEnvironment({ ...env, MEDIAMANAGER_TARGET: target });
 }

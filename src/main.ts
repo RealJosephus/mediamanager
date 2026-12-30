@@ -159,13 +159,13 @@ export async function startProductionInstance({ environment = process.env, args 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   // Ordinary restarts retain the process selection. An explicitly approved
   // import may switch only a target managed by the first-start installer.
-  const startup: { serverSelection(env: ProductionEnvironment): Promise<ProductionEnvironment>;
+  const startup: { serverSelection(env: ProductionEnvironment, afterHandoff: boolean): Promise<ProductionEnvironment>;
     managedSelector(env: ProductionEnvironment): string | undefined } =
     await import(new URL('../tools/database/first-start.ts', import.meta.url).href);
   const selector = startup.managedSelector(process.env);
   const tools: { createMigrationService(env: ProductionEnvironment, selector?: string): MigrationControl } =
     await import(new URL('../tools/database/migration-service.ts', import.meta.url).href);
-  let environment = startup.serverSelection(process.env);
+  let environment = startup.serverSelection(process.env, process.argv.slice(2).includes('--setup-after-handoff'));
   let migration: MigrationControl | undefined;
   const lifecycle = new SystemLifecycle<Pick<RunningProductionInstance, 'networkHost' | 'close'>>({
     async start(ownership) {
@@ -178,6 +178,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         const receipt = await offlineHandoff(selected.MEDIAMANAGER_INSTANCE);
         if (receipt) {
           console.log('Offline handoff complete. Only the receipt is available. Stop MediaManager before starting the destination.');
+          if (selector) console.log('To reinstall later, stop the native server and start MediaManager once with --setup-after-handoff.');
           return serveHandoff(selected.MEDIAMANAGER_INSTANCE, receipt);
         }
       }
