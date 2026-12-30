@@ -7,6 +7,7 @@ import { buildPostgresItemPageQuery, queryPostgresItemPage } from '../../src/dat
 import { postgresRuntimeIndexNames } from '../../src/database/postgres-runtime-schema.js';
 import { resolvePostgresSearchCollation } from '../../src/library/postgres-search-provider.js';
 import { queryPostgresMovieSimilarRows } from '../../src/library/postgres-similar-items-query.js';
+import { ranking } from '../../plugins/local-similarity/index.js';
 import { createPostgresTestDatabase, postgresTestConnectionString } from './postgres-fixture.ts';
 
 export const requiredValidationServices = ['postgres'];
@@ -336,6 +337,7 @@ test('CI-09 PERF-1 & PERF-4: visibility-constrained queries, similar items, and 
     })).rows[0]['QUERY PLAN'];
 
     const similar = await queryPostgresMovieSimilarRows(database, {
+      ranking,
       sourceId: id(baseOffset + 2),
       userId,
       visibility,
