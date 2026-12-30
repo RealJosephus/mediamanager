@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, chmod, lstat, mkdir, open, readFile, readdir, rename, rm, statfs, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -6,6 +6,7 @@ import type { Writable } from 'node:stream';
 import { inspectInstanceConfiguration } from '../../src/configuration.js';
 import { isServerIdentity } from '../../src/core/server-identity.js';
 import { nativeModel } from '../../src/database/model.js';
+import { receivedSqliteFiles, recoverReceivedSqlite } from '../../src/migration/database-transfer.js';
 import { directory, exists, fileHash, inside, inventory, setMetadataTimes } from '../../src/migration/emby/files.js';
 import { discoverInstanceState } from '../../src/migration/instance-state.js';
 import { verifyJellyfinAssets } from '../../src/migration/jellyfin-assets.js';
@@ -38,6 +39,27 @@ async function control(filename: string): Promise<Record<string, unknown>> {
 async function space(parent: string) {
   const fs = await statfs(parent, { bigint: true });
   return fs.bavail * fs.bsize;
+}
+
+async function ownership(output: string, destination: string) {
+  await directory(output);
+  const saved = await control(path.join(output, stateFile));
+  const root = await lstat(output, { bigint: true });
+  const { generation, sql } = saved;
+  if (saved.destination !== destination || saved.root !== [root.dev, root.ino].join('/') ||
+    typeof generation !== 'string' || !digestPattern.test(generation) ||
+    sql !== undefined && typeof sql !== 'string') invalid();
+  const live = await exists(path.join(output, 'instance'));
+  const complete = await exists(path.join(output, catalogFile));
+  const allowed = [stateFile, catalogFile, live ? 'instance' : staging];
+  if (live && !complete) invalid();
+  if (!live) allowed.push(temporary);
+  if (sql !== undefined) {
+    const files = receivedSqliteFiles(sql);
+    if (!complete) allowed.push(...files, '.catalog-' + sql);
+  }
+  if ((await readdir(output)).some(name => !allowed.includes(name))) invalid();
+  return { generation, sql, root: saved.root };
 }
 
 // Only operator-selected local paths may cause reads on the receiving host.
@@ -138,17 +160,9 @@ export async function receiveInstance(settings: Settings, source: AsyncIterable<
     const target = path.join(output, 'instance'), stage = path.join(output, staging);
     const state = path.join(output, stateFile), catalog = path.join(output, catalogFile);
     const part = path.join(output, temporary);
-    let partial: string | undefined;
-    if (await exists(output)) {
-      await directory(output);
-      const saved = await control(state);
-      const root = await lstat(output, { bigint: true });
-      if (saved.destination !== reviewed.identity || saved.root !== [root.dev, root.ino].join('/') ||
-        typeof saved.generation !== 'string' || !digestPattern.test(saved.generation) ||
-        (await readdir(output)).some(name => ![stateFile, catalogFile, staging, temporary, 'instance'].includes(name))) invalid();
-      partial = saved.generation;
-      if (await exists(target) && (await exists(stage) || !await exists(catalog))) invalid();
-    }
+    let owner = await exists(output) ? await ownership(output, reviewed.identity) : undefined;
+    const partial = owner?.generation;
+    const sql = owner ? owner.sql : randomUUID();
     const greeting: InstanceGreeting = { receiver: instanceFormat, serverId, output, programData: path.join(target, 'data'),
       destination: reviewed.identity, libraries: reviewed.folders.map(folder => folder.root),
       availableBytes: String(await space(reviewed.parent)), partial };
@@ -156,6 +170,7 @@ export async function receiveInstance(settings: Settings, source: AsyncIterable<
     const input = new Input(source);
     if (await input.eof()) return { review: true };
     const { offer, entries } = await readOffer(input, greeting);
+    if (owner && hash(await ownership(output, reviewed.identity)) !== hash(owner)) invalid();
     const published = !!partial && await exists(target);
     const root = published ? target : stage;
     const previous = partial && await exists(catalog) ? await control(catalog) : undefined;
@@ -166,15 +181,26 @@ export async function receiveInstance(settings: Settings, source: AsyncIterable<
     const saved = await checkTree(root, entries, catalogHash);
     if (published && (saved.size !== entries.length + 1 || !catalogHash)) invalid();
     const wanted = Buffer.from(entries.map(entry => entry.sha256 && !saved.has(entry.name) ? 1 : 0));
+    lease.assertHeld();
+    const draft = sql ? path.join(output, '.catalog-' + sql) : undefined;
+    if (owner && !catalogHash) {
+      // Reclaim interrupted bytes before measuring the remaining requirement.
+      // Neither a review nor a different generation may remove these files.
+      if (sql) await recoverReceivedSqlite(part, sql);
+      for (const file of [part, draft]) if (file && await exists(file)) {
+        await regular(file);
+        await rm(file);
+      }
+    }
     const needed = entries.reduce((sum, entry, index) => sum + (wanted[index] ? BigInt(entry.bytes) : 0n),
       catalogHash ? 0n : BigInt(offer.databaseBytes));
     if (needed >= await space(reviewed.parent)) throw new Error('Insufficient receiver space for the remaining transfer.');
     lease.assertHeld();
-    if (!partial) {
+    if (!owner) {
       await mkdir(output, { mode: 0o700 });
       const info = await lstat(output, { bigint: true });
-      await writeFile(state, JSON.stringify({ generation: offer.generation, destination: reviewed.identity,
-        root: [info.dev, info.ino].join('/') }), { flag: 'wx', mode: 0o600, flush: true });
+      owner = { generation: offer.generation, sql, root: [info.dev, info.ino].join('/') };
+      await writeFile(state, JSON.stringify({ ...owner, destination: reviewed.identity }), { flag: 'wx', mode: 0o600, flush: true });
     }
     if (catalogHash && !saved.has(mainCatalog)) {
       // The process may have stopped between saving the verified database
@@ -182,11 +208,7 @@ export async function receiveInstance(settings: Settings, source: AsyncIterable<
       await regular(part);
       if (saved.size !== entries.length || await fileHash(part) !== catalogHash) invalid();
       await rename(part, path.join(root, mainCatalog));
-    } else if (await exists(part)) {
-      if (catalogHash) invalid();
-      await regular(part);
-      await rm(part);
-    }
+    } else if (await exists(part)) invalid();
     if (!await exists(root)) await mkdir(root, { mode: 0o700 });
     for (const entry of entries) if (!entry.sha256 && !saved.has(entry.name))
       await mkdir(path.join(root, entry.name), { mode: 0o700 });
@@ -199,19 +221,24 @@ export async function receiveInstance(settings: Settings, source: AsyncIterable<
       await receiveFile(input, entry, part, file);
     }
     if (!catalogHash) {
-      const db = await receiveJellyfinDatabase(input.read(offer.databaseBytes), part, serverId);
+      const db = await receiveJellyfinDatabase(input.read(offer.databaseBytes), part, serverId, sql);
       if (db.streamSha256 !== offer.streamSha256 || db.tables.length !== nativeModel.tables.length) invalid();
       catalogHash = await fileHash(part);
       pendingLogins = db.pendingLogins;
-      await writeFile(catalog, JSON.stringify({ generation: offer.generation, sha256: catalogHash, pendingLogins }),
+      await writeFile(draft ?? catalog, JSON.stringify({ generation: offer.generation, sha256: catalogHash, pendingLogins }),
         { flag: 'wx', mode: 0o600, flush: true });
+      if (draft) {
+        if (await exists(catalog)) invalid();
+        await rename(draft, catalog);
+      }
       await rename(part, path.join(root, mainCatalog));
     }
     if ((await input.record()).seal !== offer.generation || !await input.eof() ||
       typeof pendingLogins !== 'number' || !Number.isSafeInteger(pendingLogins) || pendingLogins < 0) invalid();
     await checkTree(root, entries, catalogHash, true);
     await assertInstance(root, greeting, reviewed.folders);
-    if ((await destination(settings)).identity !== reviewed.identity) invalid();
+    if ((await destination(settings)).identity !== reviewed.identity ||
+      hash(await ownership(output, reviewed.identity)) !== hash(owner)) invalid();
     if (!published) {
       for (const entry of [...entries].reverse()) {
         const file = path.join(root, entry.name);

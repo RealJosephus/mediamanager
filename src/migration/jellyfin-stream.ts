@@ -159,7 +159,7 @@ function decodeRow(table: NativeTable, cells: unknown[]) {
 
 /** Assemble the only database copy on the receiving volume. The receiver
  * selects all SQL, table names and column order from its own native model. */
-export async function receiveJellyfinDatabase(source: AsyncIterable<Uint8Array>, filename: string, expected: string) {
+export async function receiveJellyfinDatabase(source: AsyncIterable<Uint8Array>, filename: string, expected: string, stagingId?: string) {
   if (!isServerIdentity(expected)) throw new Error('The expected server ID is required.');
   const input = lines(source);
   const digest = createHash('sha256');
@@ -213,7 +213,7 @@ export async function receiveJellyfinDatabase(source: AsyncIterable<Uint8Array>,
       streamSha256 = digest.digest('hex');
       if (await next(false) !== streamSha256 || !(await input.next()).done) invalid();
       return tables;
-    });
+    }, stagingId);
     return { ...result, streamSha256, pendingLogins };
   } finally { await input.return(undefined); }
 }

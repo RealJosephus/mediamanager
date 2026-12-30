@@ -955,17 +955,44 @@ async function exportCurrentSqliteOwned(source: TransferDatabase, filename: stri
   });
 }
 
-/** A receiver owns only the private staging file it created. Never adopt a
- * prior transfer or touch an existing destination, including recovery files. */
+/** Only this receiver-generated ID and its SQLite companions belong to the job. */
+export function receivedSqliteFiles(stagingId: string) {
+  if (!/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/u.test(stagingId))
+    throw new TypeError('Invalid private SQLite staging identifier.');
+  return sqliteCompanionSuffixes.map(suffix => '.mediamanager-' + stagingId + '.db' + suffix);
+}
+
+// Only an instance receiver with the original private receipt can identify
+// these files after process termination. The pipe-only receiver never adopts them.
+export async function recoverReceivedSqlite(filename: string, stagingId: string) {
+  const files = receivedSqliteFiles(stagingId).map(name => path.join(path.dirname(filename), name));
+  const lease = await acquireOperationLease(await prospectivePhysicalPath(filename), { label: 'SQLite receipt' });
+  return withCleanup(async () => {
+    const staged = await optionalRegularFile(files[0], 'Migration staging file');
+    const target = await optionalRegularFile(filename, 'Migration target');
+    const links = staged && target && sameFile(staged, target) ? 2n : 1n;
+    if (staged && staged.nlink !== links || target && target.nlink !== links)
+      throw new Error('Unexpected link to a private SQLite receipt.');
+    for (const file of files.slice(1)) {
+      const current = await optionalRegularFile(file, 'Migration staging companion');
+      if (current && current.nlink !== 1n) throw new Error('Unexpected link to a private SQLite companion.');
+    }
+    lease.assertHeld();
+    await recoverPrivateSqliteStaging(files[0], filename);
+  }, [() => lease.release()], 'SQLite receipt recovery and lease release failed');
+}
+
+/** Create a fresh database. Refuse an existing destination or recovery file. */
 export async function buildReceivedSqlite(filename: string, input: NativeEnvelope,
-  receive: (target: Pick<SqliteDatabase, 'insertBatch'>) => Promise<TableDigest[]>) {
+  receive: (target: Pick<SqliteDatabase, 'insertBatch'>) => Promise<TableDigest[]>, stagingId: string = randomUUID()) {
   const envelope = assertPinnedJellyfinEnvelope(input);
   if (!path.isAbsolute(filename)) throw new TypeError('An absolute SQLite destination is required.');
   filename = path.resolve(filename);
-  const staging = path.join(path.dirname(filename), '.mediamanager-' + randomUUID() + '.db');
+  const staging = path.join(path.dirname(filename), receivedSqliteFiles(stagingId)[0]);
   const lease = await acquireOperationLease(await prospectivePhysicalPath(filename), { label: 'SQLite export' });
   return withCleanup(async () => {
     await assertNewSqliteDestination(filename);
+    await assertNewSqliteDestination(staging);
     return publishSqlite(filename, staging, envelope, {}, lease, async target => {
       target.database.exec('BEGIN IMMEDIATE; PRAGMA defer_foreign_keys = ON');
       try {

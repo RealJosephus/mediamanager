@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -6,10 +7,12 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { PassThrough, Writable } from 'node:stream';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { exists, fileHash } from '../../src/migration/emby/files.js';
 import { bindMetadataVolume, metadataVolumeIdentity, metadataVolumeMarker } from '../../src/migration/metadata-volume.js';
-import { Input, inventoryDigest, line, mainCatalog, member, type InstanceGreeting } from '../../tools/database/instance-channel.ts';
+import { Input, inventoryDigest, line, mainCatalog, member, send, type InstanceGreeting } from '../../tools/database/instance-channel.ts';
 import { receiveInstance } from '../../tools/database/instance-receiver.ts';
 import { sendInstance } from '../../tools/database/instance-sender.ts';
 import { prepareInstance } from '../../tools/database/prepare-instance.ts';
@@ -105,12 +108,58 @@ test('Jellyfin instance delivery resumes verified files and the catalog, and nev
   await assert.rejects(attempt(), /instance transfer/);
   assert.deepEqual(await readFile(saved), Buffer.alloc(original.length, 48));
   await writeFile(saved, original);
+
+  // Kill the actual receiver after it has consumed the SQL header. Keep the
+  // pipe open so a graceful rollback cannot clean its staging files for us.
+  const command = fileURLToPath(new URL('../../tools/database/stream-jellyfin.ts', import.meta.url));
+  const child = spawn(process.execPath, [command, 'instance-receiver', '--expect-server-id', serverId,
+    '--libraries', libraries, '--output', output], { windowsHide: true, timeout: 45000, killSignal: 'SIGKILL' });
+  const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
+  child.stderr.resume();
+  child.stdin.on('error', () => {});
+  const input = new Input(child.stdout);
+  const state = JSON.parse(await readFile(path.join(output, 'transfer.json'), 'utf8'));
+  const building = path.join(output, '.mediamanager-' + state.sql + '.db');
+  try {
+    const greeting = await input.record() as InstanceGreeting;
+    const writer = new Writable({ write(bytes: Buffer, _encoding, done) {
+      void send(child.stdin, bytes).then(async () => {
+        if (!bytes.toString('utf8', 0, 40).startsWith('["MediaManager Jellyfin SQLite"')) return;
+        const deadline = Date.now() + 20000;
+        while (!await exists(building) || (await lstat(building)).size === 0) {
+          if (Date.now() >= deadline || child.exitCode !== null) throw new Error('No private SQLite build.');
+          await delay(20);
+        }
+        assert.ok(child.kill('SIGKILL'));
+        await closed;
+        throw new Error('interrupted receiver process');
+      }).then(() => done(), done);
+    } });
+    writer.on('error', () => {});
+    await assert.rejects(sendInstance(greeting, source, database, input, writer), /interrupted receiver process/);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await closed;
+  }
+  assert.ok(await exists(building));
+  assert.equal(await exists(target), false);
+  const unrelated = path.join(output, '.mediamanager-' + randomUUID() + '.db');
+  await writeFile(unrelated, 'not a transfer file');
+  await assert.rejects(attempt(), /instance transfer/);
+  assert.equal(await readFile(unrelated, 'utf8'), 'not a transfer file');
+  assert.ok(await exists(building));
+  await rm(unrelated);
+  const review = new PassThrough();
+  review.end();
+  assert.deepEqual(await receiveInstance(settings, review, new PassThrough()), { review: true });
+  assert.ok(await exists(building));
   // Lose the final seal after the remote database has been independently
   // verified. The receiver can finish from that catalog on the next try.
   await assert.rejects(attempt(async bytes => {
     if (bytes.toString('utf8', 0, 9).startsWith('{"seal":')) throw new Error('seal lost');
   }), /seal lost/);
   assert.equal(await exists(target), false);
+  assert.equal(await exists(building), false);
   const catalog = path.join(stage, mainCatalog);
   const digest = await fileHash(catalog);
   await rename(catalog, path.join(output, '.incoming'));

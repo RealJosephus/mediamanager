@@ -40,7 +40,7 @@ function announcement(hello: Record<string, unknown>, serverId: string): Instanc
   const { receiver, programData, destination, output, availableBytes, libraries, partial } = hello;
   if (receiver !== instanceFormat || hello.serverId !== serverId || typeof output !== 'string' ||
     !output || output.length > 2048 || /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(output) ||
-    !pathApi(output).isAbsolute(output) || programData !== pathApi(output).join(output, 'instance', 'data') ||
+    !pathApi(output).isAbsolute(output) || typeof programData !== 'string' || programData !== pathApi(output).join(output, 'instance', 'data') ||
     typeof destination !== 'string' || !digestPattern.test(destination) ||
     typeof availableBytes !== 'string' || !/^[1-9]\d{0,30}$/u.test(availableBytes) ||
     !Array.isArray(libraries) || libraries.some(value => typeof value !== 'string') ||
