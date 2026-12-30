@@ -721,13 +721,18 @@ test('a stopped Emby installation hands its one artwork tree to PostgreSQL and b
     assert.ok(!(await readFile(path.join(manager, state, name), 'utf8')).includes(originalText));
   const handBack = () => runEmby('export', [...flags, '--source', manager, '--template', source,
     '--output', returned, '--schema', schema]);
-  await rename(artwork, artwork + '-offline');
+  // A detached volume must not appear as a new directory in the retained
+  // installation. Its fingerprint is checked independently of the mount.
+  const detached = path.join(dir, 'detached-metadata');
+  await rename(artwork, detached);
   await mkdir(artwork);
   await assert.rejects(handBack(), /metadata volume/);
+  await absent(returned);
   await rm(artwork, { recursive: true });
-  await rename(artwork + '-offline', artwork);
+  await rename(detached, artwork);
   await writeFile(path.join(source, 'data/device.txt'), 'unrelated server');
   await assert.rejects(handBack(), /unchanged, stopped original/);
+  await absent(returned);
   await writeFile(path.join(source, 'data/device.txt'), 'catalog-test');
   await rename(poster, poster + '-missing');
   await assert.rejects(handBack(), /prevent a lossless handoff/);
