@@ -2,12 +2,15 @@ import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { directory, exists } from '../../src/migration/emby/files.js';
+import { directory, exists } from './emby/files.js';
+import { exchangeMetadataRoot, metadataDirectory } from './emby/assets.js';
+import type { ExchangeEndpoint } from './emby/exchange-contracts.js';
 
 // Only known extensions may enter an unclaimed server's review. Arbitrary
 // suffixes, file names and paths stay private, including on an empty library.
 const formats = new Set(['JPG', 'JPEG', 'PNG', 'WEBP', 'GIF', 'BMP', 'TIF', 'TIFF', 'AVIF', 'HEIC', 'NFO', 'XML',
   'BIF', 'TRICKPLAY', 'LRC', 'SRT', 'VTT', 'SSA', 'ASS', 'SUB', 'IDX', 'SUP']);
+export class ChangedExchangeInput extends Error {}
 
 function stamp(state: BigIntStats) {
   return [state.dev, state.ino, state.size, state.mtimeNs, state.ctimeNs].join('/');
@@ -44,9 +47,32 @@ export async function inspectMetadata(root: string, optional = false) {
         } else throw new Error('Metadata contains a symbolic link or special file.');
       }
     }
-    if (stamp(await stat(folder)) !== stamp(expected)) throw new Error('Metadata changed during review.');
+    if (stamp(await stat(folder)) !== stamp(expected)) throw new ChangedExchangeInput('Metadata changed during review.');
     digest.update(JSON.stringify(['directory', path.relative(resolved, folder), stamp(expected)]));
   }
   await visit(resolved, await stat(resolved));
   return { revision: digest.digest('hex'), metadataFiles, metadataBytes: bytes.toString(), metadataFormats };
+}
+
+// The database and a detached artwork volume may be copied at different
+// times. Pin the stopped catalogs, their recovery files and the configuration
+// which selects the artwork directory until the conversion is sealed.
+export async function inspectExchangeInput(root: string, type: ExchangeEndpoint, override?: string, postgres = false) {
+  const databases = type === 'emby' ? ['data/library.db', 'data/users.db'] : postgres ? [] : ['data/data/jellyfin.db'];
+  const members = [...databases.flatMap(file => [file, file + '-wal', file + '-journal']),
+    'config/system.xml', 'config/network.xml', 'device.txt', type === 'emby' ? 'data/device.txt' : 'data/data/device.txt'];
+  const identities = () => Promise.all(members.map(async name => {
+    const file = path.join(root, name);
+    if (!databases.includes(name) && !await exists(file)) return null;
+    const state = await lstat(file, { bigint: true });
+    if (!state.isFile()) throw new Error('Expected an ordinary exchange input file.');
+    return { stamp: stamp(state), bytes: databases.includes(name) ? state.size.toString() : '0' };
+  }));
+  const before = await identities();
+  const metadata = await exchangeMetadataRoot(root, type, override);
+  const { revision: artwork, ...size } = await inspectMetadata(metadata, !override && metadata === metadataDirectory(root, type));
+  if (JSON.stringify(before) !== JSON.stringify(await identities())) throw new ChangedExchangeInput('The stopped catalog changed during review.');
+  const revision = createHash('sha256').update(JSON.stringify([before, metadata, artwork])).digest('hex');
+  const databaseBytes = databases.length ? before.reduce((sum, file) => sum + BigInt(file?.bytes ?? 0), 0n).toString() : undefined;
+  return { metadata, revision, databaseBytes, ...size };
 }

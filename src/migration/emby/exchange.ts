@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { createInstanceSeed, writeInitialSettings, type StartupPreferences } from '../instance-seed.js';
+import { ChangedExchangeInput, inspectExchangeInput } from '../metadata-inventory.js';
 import { decodeConfigurationXml } from '../../core/configuration-xml.js';
 import { readXml } from '../../core/xml.js';
 import { equalsIgnoreCase, nativeGuid } from '../../users/native.js';
@@ -70,6 +71,7 @@ interface ExchangeOptions {
   identityMap?: Partial<IdentityMap>;
   assetRoots?: readonly AssetRoot[];
   reviewedLibraries?: readonly ReviewedLibrary[];
+  reviewedInputs?: readonly string[];
   metadataRoot?: string;
   templateMetadataRoot?: string;
   prepareSource?(root: string, database: string, work: string): MaybePromise<ExchangeIssue[] | null | undefined>;
@@ -327,6 +329,7 @@ export async function exchange({
   identityMap,
   assetRoots = [],
   reviewedLibraries,
+  reviewedInputs,
   metadataRoot,
   templateMetadataRoot,
   prepareSource,
@@ -393,6 +396,12 @@ export async function exchange({
     // instance. Do not copy a stale SQLite seed only to discard it.
     const rebuild = sourceType === 'jellyfin' && prepareSource
       ? new Set(['', '-wal', '-shm', '-journal'].map(suffix => 'data/data/jellyfin.db' + suffix)) : undefined;
+    const readInputs = async () => {
+      const inputs = [(await inspectExchangeInput(source, sourceType, metadataRoot, !!rebuild)).revision];
+      if (template) inputs.push((await inspectExchangeInput(template, targetType, templateMetadataRoot)).revision);
+      return inputs;
+    };
+    const approvedInputs = reviewedInputs ?? await readInputs();
     await cloneInstance(source, captured, sourceType, metadataRoot, rebuild);
     const preparationIssues = prepareSource ? await prepareSource(captured, jellyDb(captured), work) : [];
     await assertInput(captured, sourceType);
@@ -769,6 +778,11 @@ export async function exchange({
       playbackNotes,
       report: path.join(output, stateDirectory, 'report.json'),
     };
+    const finalInputs = await readInputs().catch((cause: unknown) => {
+      throw new ChangedExchangeInput('The stopped catalog or metadata is no longer available.', { cause });
+    });
+    if (JSON.stringify(approvedInputs) !== JSON.stringify(finalInputs))
+      throw new ChangedExchangeInput('The stopped database or its metadata changed during conversion. Review the source again.');
     const pending = await publication.ready(result, inputHash, createdAdminId);
     phase.publish('publication-ready');
     return await publish(pending, false);

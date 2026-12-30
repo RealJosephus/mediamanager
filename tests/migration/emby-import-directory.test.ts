@@ -104,6 +104,29 @@ async function checkResumedPublication(t: test.TestContext, checkVersion: boolea
   assert.equal(await readFile(path.join(output, relative), 'utf8'), 'ordinary poster');
 }
 
+test('a late edit to detached artwork or the stopped catalog blocks publication before PostgreSQL writes', async t => {
+  const fixture = await exchangeFixture(t);
+  const source = await stoppedEmby(fixture);
+  const metadataRoot = path.join(fixture.directory, 'detached'), output = path.join(fixture.directory, 'new');
+  await mkdir(metadataRoot);
+  const poster = path.join(metadataRoot, 'poster.jpg');
+  await writeFile(poster, 'original');
+  let published = false;
+  for (const edit of [() => writeFile(poster, 'changed during import'), async () => {
+    const changed = new Date('2024-02-01T10:00:00Z');
+    await utimes(path.join(source, 'data/users.db'), changed, changed);
+  }]) {
+    await assert.rejects(exchange({ direction: 'import', source, output, metadataRoot,
+      async prepareTarget() { await edit(); return null; },
+      finishTarget() { published = true; },
+    }), /changed during conversion/);
+    assert.equal(published, false);
+    await assert.rejects(stat(output), { code: 'ENOENT' });
+  }
+  await exchange({ direction: 'import', source, output, metadataRoot });
+  assert.equal(await readFile(path.join(output, 'data/metadata/poster.jpg'), 'utf8'), 'changed during import');
+});
+
 test('resumed Emby publication protects the timestamp of already sealed metadata', t => checkResumedPublication(t, false));
 test('a resumed exchange rejects an unknown publication seal before publishing', t => checkResumedPublication(t, true));
 

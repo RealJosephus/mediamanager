@@ -9,6 +9,7 @@ import { ReceiverError, receiverName } from './ssh-receiver.ts';
 import { SchemaCompatibilityError } from '../../src/database/sqlite-schema.js';
 import type { ProductionEnvironment } from '../../src/production-target.js';
 import { directory, exists, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
+import { ChangedExchangeInput } from '../../src/migration/metadata-inventory.js';
 import { describePlan, executeMigration, installationChoices, planMigration, ReviewError, reviewAccounts, reviewEmptyFolders, reviewFolders, storageRecovery } from './migration-plan.ts';
 import type { Input, Job } from './migration-plan.ts';
 import { executeRecovery, reviewRecovery, reviewRecoveryFolders, recoveryLocation, recoverySummary, type RecoveryPlan } from './recover-backup.ts';
@@ -42,6 +43,7 @@ async function suggestFolder(workspace: string, direction: unknown) {
   }
 }
 const issue = (error: unknown) => error instanceof ReviewError ? error.message
+  : error instanceof ChangedExchangeInput ? 'changed'
   : error instanceof ReceiverError ? 'receiver'
   : error instanceof SqliteRecoveryRequired ? 'recovery'
   : error instanceof MetadataConflict ? 'metadata'

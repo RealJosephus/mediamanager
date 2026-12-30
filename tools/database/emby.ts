@@ -42,7 +42,7 @@ const usage = [
   'When --accounts list shows restoredServerId, omit the administrator options. The previous MediaManager logins will be restored.',
 ].join('\n');
 type ExchangeHooks = Pick<Parameters<typeof exchange>[0], 'afterDatabaseCommit' | 'adminVerifier' | 'reviewedAdministrators' |
-  'reviewedLibraries' | 'initialHttpPort'>;
+  'reviewedLibraries' | 'reviewedInputs' | 'initialHttpPort'>;
 type Inspection = Awaited<ReturnType<typeof inspectEmby>> & { managerAccounts?: { id: string; name: string }[] };
 
 async function inspectAccounts(argv: readonly string[], environment: NodeJS.ProcessEnv): Promise<Inspection> {
@@ -76,7 +76,7 @@ export function runEmby(command: 'import' | 'export', argv: readonly string[], e
 export function runEmby(command: string | undefined, argv: readonly string[], environment?: NodeJS.ProcessEnv, hooks?: ExchangeHooks):
   Promise<Inspection | Awaited<ReturnType<typeof exchange>>>;
 export async function runEmby(command: string | undefined, argv: readonly string[], environment = process.env,
-  { afterDatabaseCommit, adminVerifier, reviewedAdministrators, reviewedLibraries, initialHttpPort }: ExchangeHooks = {}) {
+  { afterDatabaseCommit, adminVerifier, reviewedAdministrators, reviewedLibraries, reviewedInputs, initialHttpPort }: ExchangeHooks = {}) {
   if (command === 'inspect') return inspectAccounts(argv, environment);
   if (command !== 'import' && command !== 'export') throw new Error(usage);
   const args = parseNamedOptions(argv, {
@@ -129,6 +129,7 @@ export async function runEmby(command: string | undefined, argv: readonly string
     },
     afterDatabaseCommit,
     reviewedLibraries,
+    reviewedInputs,
     direction: command,
     source: args['--source'],
     output: args['--output'],

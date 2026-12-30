@@ -8,7 +8,7 @@ import { clrTrim } from '../../src/metadata/whitespace.js';
 import { equalsIgnoreCase } from '../../src/users/native.js';
 import { localFolders, mediaFoldersUnchanged } from '../../src/migration/library-storage-plan.js';
 import { exchangeMetadataRoot, metadataDirectory } from '../../src/migration/emby/assets.js';
-import { inspectMetadata } from './migration-metadata.ts';
+import { inspectExchangeInput, inspectMetadata } from '../../src/migration/metadata-inventory.js';
 import { directory, exists, fileHash, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
 import { readExplicitPostgresSchema, readExplicitPostgresUrl } from './cli-common.ts';
 import { runEmby } from './emby.ts';
@@ -218,7 +218,8 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
     manifest.managerAccounts = details.managerAccounts ?? [];
     if (manifest.managerAccounts.length > manifest.embyAccounts.length) reject('accounts');
   }
-  const metadata = await exchangeMetadataRoot(source, inbound ? 'emby' : 'jellyfin', artwork);
+  const { metadata, revision, ...size } = await inspectExchangeInput(source, inbound ? 'emby' : 'jellyfin', artwork, !inbound)
+    .catch(() => reject('artwork'));
   if (input.metadataFolder !== undefined) {
     const original = await exchangeMetadataRoot(source, 'emby');
     if (inside(source, original) && original !== metadata && await exists(original)) await checkUnusedMetadata(original);
@@ -231,25 +232,18 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       [source, metadata, output, ...template ? [template] : []].some(root => inside(folder.root, root) || inside(root, folder.root)))
       reject('overlap');
   }
-  const databases = embyRoot ? ['library.db', 'users.db'].map(f => path.join(embyRoot, 'data', f)) : [];
-  const files = await Promise.all(databases.map(identity));
-  const databaseBytes = inbound ? (await Promise.all(databases.map(file => lstat(file, { bigint: true }))))
-    .reduce((sum, stat) => sum + stat.size, 0n).toString() : undefined;
-  const { revision, ...size } = await inspectMetadata(metadata,
-    !artwork && metadata === metadataDirectory(source, inbound ? 'emby' : 'jellyfin')).catch(() => reject('artwork'));
-  files.push(revision);
+  const files = [revision];
   if (template) {
-    const art = await exchangeMetadataRoot(template, 'emby', args['--template-metadata-root']);
-    if (inside(art, output) || inside(output, art)) reject('overlap');
-    const capture = await inspectMetadata(art, !args['--template-metadata-root'] && art === metadataDirectory(template, 'emby'))
+    const capture = await inspectExchangeInput(template, 'emby', args['--template-metadata-root'])
       .catch(() => reject('artwork'));
+    if (inside(capture.metadata, output) || inside(output, capture.metadata)) reject('overlap');
     files.push(capture.revision);
   }
   const serverId = inbound ? String(details!.identity) : await readServerIdentity(path.join(source, 'data/data'));
   const command = ['--source', source, '--output', output, ...pg, ...artworkFlags, ...flags(['--asset-roots']),
     ...inbound ? flags(['--mount-contract']) : [], ...template ? ['--template', template, ...flags(['--template-metadata-root'])] : []];
   return { ...base, ...manifest, source, serverId, restoredServerId, template, files, storage, metadata, metadataMode: 'convert',
-    ...size, databaseBytes, metadataOutput: metadataDirectory(output, inbound ? 'jellyfin' : 'emby'),
+    ...size, metadataOutput: metadataDirectory(output, inbound ? 'jellyfin' : 'emby'),
     databaseMode: 'exchange', counts: details?.counts, command };
 }
 
@@ -419,7 +413,8 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
         .map(({ identityRoot, root }) => ({ identityRoot, root }))
         .sort((a, b) => b.identityRoot.length - a.identityRoot.length);
       const result = await runEmby(direction === 'from-emby' ? 'import' : 'export', command, variables,
-        { adminVerifier, reviewedAdministrators, initialHttpPort, reviewedLibraries: mounts?.length ? mounts : undefined });
+        { adminVerifier, reviewedAdministrators, initialHttpPort, reviewedInputs: plan.files,
+          reviewedLibraries: mounts?.length ? mounts : undefined });
       receipt = { output: result.output, report: result.report, issues: result.issues, conflicts: result.conflicts,
         administratorIds: reviewedAdministrators?.map(a => a.id),
         ...'restoredServerId' in plan && plan.restoredServerId && { restoredServerId: plan.restoredServerId },

@@ -10,7 +10,7 @@ import { canonicalProductionTarget, publishProductionTarget, resolveProductionEn
 import type { ProductionEnvironment } from '../../src/production-target.js';
 import type { MigrationActivation } from '../../src/http/migration-routes.js';
 import { ReviewError } from './migration-plan.ts';
-import { inspectMetadata } from './migration-metadata.ts';
+import { inspectMetadata } from '../../src/migration/metadata-inventory.js';
 
 type Destination = { output: string; storage?: string; verified: boolean; ready?: boolean; schema?: string; restoredServerId?: string;
   administratorIds?: readonly string[];
