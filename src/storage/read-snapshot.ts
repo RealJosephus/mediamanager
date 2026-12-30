@@ -44,7 +44,7 @@ const maxSpoolPosition = BigInt(Number.MAX_SAFE_INTEGER);
 const spoolFull = () => new StorageError('unavailable', 'The playback snapshot exceeds the available spool space.');
 
 function snapshotRanges(input: PinnedInput | SpoolingInput): ReadSnapshot {
-  return { get size() { return input.size; }, version: '"' + randomUUID() + '"', close: input.close,
+  return { get size() { return input.size; }, version: '"' + randomUUID() + '"', close: () => input.close(),
     async openRead(requested, signal) {
       await input.verify?.();
       let size = input.size;
@@ -87,8 +87,24 @@ function readerWasCancelled(error: unknown, signal: AbortSignal): boolean {
 
 const defaultMaxStagingBytes = 4n * 1024n * 1024n * 1024n;
 
-// Pin a local descriptor when possible. For an unversioned remote object copy
-// one GET into a seekable spool while FFmpeg consumes the bytes already copied.
+// A descriptor can serve the entire input without staging the media file.
+// Callers that cannot afford an unbounded copy can decline the fallback.
+export async function pinReadSnapshot(
+  vfs: Pick<StorageAdapter, 'openReadSnapshot'>,
+  sourcePath: string,
+  info: { readonly version?: string | null },
+  signal?: AbortSignal
+): Promise<ReadSnapshot | undefined> {
+  const local = await vfs.openReadSnapshot?.(sourcePath, { signal });
+  if (!local) return;
+  if (info.version != null && local.version !== info.version) {
+    return withCleanup(() => { throw changed(); }, [() => local.close()], 'Playback snapshot changed before opening.');
+  }
+  return snapshotRanges(local);
+}
+
+// For an unversioned remote object copy one GET into a seekable spool
+// while FFmpeg consumes the bytes already copied.
 export async function stageReadSnapshot(
   vfs: Pick<StorageAdapter, 'openReadSnapshot' | 'openRead'>,
   sourcePath: string,
@@ -96,13 +112,8 @@ export async function stageReadSnapshot(
   directory: string,
   signal?: AbortSignal
 ): Promise<ReadSnapshot> {
-  const local = await vfs.openReadSnapshot?.(sourcePath, { signal });
-  if (local) {
-    if (info.version != null && local.version !== info.version) {
-      return withCleanup(() => { throw changed(); }, [local.close], 'Playback snapshot changed before opening.');
-    }
-    return snapshotRanges(local);
-  }
+  const pinned = await pinReadSnapshot(vfs, sourcePath, info, signal);
+  if (pinned) return pinned;
   const filename = path.join(directory, 'audio-input-' + randomUUID());
   const file = await open(filename, 'wx+', 0o600);
   const controller = new AbortController();

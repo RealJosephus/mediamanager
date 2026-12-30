@@ -7,13 +7,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, writeFile, rm, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { HlsService, hlsPlan, hlsArguments, masterPlaylist } from '../../src/playback/hls.js';
 import { remuxArguments, remuxPlan } from '../../src/playback/remux.js';
 import { TranscodeJobs, transcodingInfo } from '../../src/playback/transcode-jobs.js';
+import { StorageRegistry, VirtualFileSystem } from '../../src/storage/index.js';
+import { LocalAdapter } from '../../plugins/local/adapter.js';
 import { negotiateSource } from '../../src/playback/profile.js';
 import { createTestPlaybackService } from '../helpers/playback-service.ts';
 import { defaultConfiguration } from '../../src/core/configuration-xml.js';
@@ -255,7 +257,73 @@ test('real HLS network input sharing, version isolation, concurrency, cancellati
   }
 });
 
-test('weak-version HLS output is shared only by overlapping readers and discarded after their response group', async t => {
+test('a pinned video input serves init, repeated startup and the next fragment on one viewer timeline', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'mediamanager-hls-pinned-'));
+  const cache = path.join(root, 'cache'), file = path.join(root, 'library', 'source.mkv');
+  const registry = new StorageRegistry(), vfs = new VirtualFileSystem(registry);
+  const encoding = { ...defaultConfiguration('encoding'), EnableThrottling: false };
+  const starts: string[][] = [], errors: unknown[] = [];
+  const hls = new HlsService({ vfs, mediaEncoder: await createTestMediaEncoder(t, { configuration: encoding }),
+    getCacheDirectory: () => cache, getEncodingOptions: () => encoding,
+    onProcess: ({ args }) => starts.push(args), onError: error => errors.push(error) });
+  const options = { SegmentContainer: 'mp4', SegmentLength: 3, VideoCodec: 'h264', AllowVideoStreamCopy: false,
+    PlaySessionId: 'film', DeviceId: 'browser' };
+  const length = hls.plan(reference.source, options).playlistSegmentTicks;
+  const server = http.createServer(async (request, response) => {
+    const url = new URL(request.url!, 'http://localhost'), index = Number(url.pathname.slice(1));
+    try {
+      await hls.segment(reference.source, '/library/source.mkv', { ...options, PlaybackUserId: url.searchParams.get('viewer'),
+        CurrentRuntimeTicks: BigInt(Math.max(0, index)) * length }, index, request, response);
+    } catch (error) {
+      errors.push(error);
+      if (!response.headersSent) response.writeHead(503).end();
+      else response.destroy();
+    }
+  });
+  t.after(async () => {
+    await hls.close(); server.closeAllConnections();
+    if (server.listening) await new Promise<Error | undefined>(resolve => server.close(resolve));
+    await registry.close();
+    assert.equal(path.dirname(root), tmpdir()); await rm(root, { recursive: true, force: true });
+  });
+  await mkdir(cache); await mkdir(path.dirname(file)); await writeFile(file, Buffer.from(reference.media, 'base64'));
+  registry.registerType('disk', options => LocalAdapter.open(options));
+  await registry.createInstance('first', 'disk', { root });
+  vfs.mount({ path: '/', instanceId: 'first', capabilities: {} });
+  assert.equal(vfs.capabilities('/library/source.mkv').reliableVersion, false);
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const read = async (index: number, viewer = 'reader') => {
+    const response = await fetch('http://127.0.0.1:' + listeningPort(server) + '/' + index + '?viewer=' + viewer);
+    assert.deepEqual(errors, []);
+    assert.equal(response.status, 200);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    assert.ok(bytes.length > 0);
+    return bytes;
+  };
+  assert.ok((await read(-1)).includes(Buffer.from('moov')));
+  const first = await read(0);
+  assert.ok(first.includes(Buffer.from('moof')));
+  assert.ok((await read(0)).equals(first));
+  assert.ok(!(await read(1)).equals(first));
+  assert.equal(starts.length, 1);
+  await read(0, 'guest');
+  assert.equal(starts.length, 2);
+  await hls.stop('browser', 'film', { userId: 'guest' });
+  assert.ok(hls.jobs.hasJob('film', { userId: 'reader' }));
+  await utimes(file, 100, 100);
+  await read(0);
+  assert.equal(starts.length, 3, 'A changed source requires another encoder.');
+  await registry.createInstance('replacement', 'disk', { root });
+  vfs.mount({ path: '/library', root: '/library', instanceId: 'replacement', capabilities: {} });
+  await read(0);
+  assert.equal(starts.length, 4, 'A different mount cannot inherit output from the same file.');
+  await hls.stop('browser', 'film', { userId: 'reader' });
+  assert.equal(hls.hasJob('film'), false);
+  assert.deepEqual(await readdir(cache), []);
+  assert.deepEqual(errors, []);
+});
+
+test('weak-version HLS output without a pinned input is discarded after overlapping readers finish', async t => {
   const encoding = defaultConfiguration('encoding'), mediaEncoder = await createTestMediaEncoder(t, { configuration: encoding });
   const bytes = Buffer.from(reference.media, 'base64'), fixture = await extractionFixture({ '/source.mkv': bytes }, { reliableVersion: false, advisoryVersion: true, delayMs: 200 });
   const directory = await mkdtemp(path.join(tmpdir(), 'mediamanager-hls-unversioned-')), processes: Array<string[]> = [];
@@ -263,7 +331,7 @@ test('weak-version HLS output is shared only by overlapping readers and discarde
   const server = http.createServer(async (request, response) => {
     const controller = new AbortController(), abort = () => { if (!response.writableFinished) controller.abort(); };
     request.once('aborted', abort); response.once('close', abort);
-    try { await hls.segment(reference.source, '/source.mkv', { SegmentContainer: 'ts', DeviceId: 'unversioned-device', PlaySessionId: 'unversioned-session', CurrentRuntimeTicks: 0n }, 0, request, response, { signal: controller.signal }); }
+    try { await hls.segment(reference.source, '/source.mkv', { SegmentContainer: 'ts', DeviceId: 'unversioned-device', PlaySessionId: 'unversioned-session', PlaybackUserId: 'viewer', CurrentRuntimeTicks: 0n }, 0, request, response, { signal: controller.signal }); }
     catch (error) { if (!response.headersSent && !controller.signal.aborted) { response.statusCode = 503; response.end(); } else response.destroy(); }
     finally { request.removeListener('aborted', abort); response.removeListener('close', abort); }
   });

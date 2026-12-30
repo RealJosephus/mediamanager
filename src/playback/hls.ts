@@ -731,6 +731,7 @@ interface HlsJob extends HlsJobInput, TranscodeJob {
   isPaused?: boolean;
   sessionBound?: boolean;
   sessionAudio?: boolean;
+  videoInput?: { version: string; mount: NonNullable<ProbeLeaseOptions['snapshotMount']> };
   initializationReady?: boolean;
   exited?: boolean;
   served?: boolean;
@@ -1118,8 +1119,19 @@ export class HlsService {
     const independentCopy = weakAudioTimeline && !plan.externalAudio && plan.audioOutput?.encoder === 'copy';
     const sessionAudio = Boolean(weakAudioTimeline && !independentCopy && options.PlaySessionId?.trim());
     const throttleSession = Boolean(configuration.EnableThrottling && options.PlaySessionId?.trim() && canThrottleHls(source, plan));
-    const snapshotUser = version == null && (sessionAudio || throttleSession) ? options.PlaybackUserId : undefined;
-    const timelineKey = createHash('sha256').update(json([cacheDirectory, virtualPath, version ?? (throttleSession ? before?.version : null), disc ? undefined : this.#versionOwner(virtualPath, version), request.headers['user-agent'], options.DeviceId, options.PlaySessionId, snapshotUser, cachePlan(plan), timelineOffset])).digest('hex');
+    // A weak file version alone cannot authorize cache reuse. Only retain a
+    // named viewer's canonical VOD timeline if the adapter actually pins it.
+    // A changed file or remount must also invalidate a completed session.
+    const mount = version == null && before?.version && plan.video && !options.LiveInput && !plan.live
+      && !plan.burnSubtitle && !plan.externalAudio && capabilities?.randomRead && timelineOffset === 0n
+      && canonicalStart < plan.runtime && options.PlaySessionId?.trim() && options.PlaybackUserId?.trim()
+      ? this.vfs.resolve?.(virtualPath) : undefined;
+    const videoInput = mount?.adapter.openReadSnapshot && before?.version ? { version: before.version, mount } : undefined;
+    const snapshotUser = version == null && (sessionAudio || throttleSession || videoInput) ? options.PlaybackUserId : undefined;
+    const selection = version ?? videoInput?.version ?? (throttleSession ? before?.version : null);
+    const timelineKey = createHash('sha256').update(json([cacheDirectory, virtualPath, selection,
+      disc ? undefined : this.#versionOwner(virtualPath, selection), request.headers['user-agent'], options.DeviceId,
+      options.PlaySessionId, snapshotUser, cachePlan(plan), timelineOffset])).digest('hex');
     if (independentCopy) plan.normalizeAudioTimeline = true;
     if (independentCopy && index > 0 && await this.#audioInputCanSeek(virtualPath, capabilities?.randomRead, signal)) {
       const remaining = plan.runtime - canonicalStart;
@@ -1157,6 +1169,7 @@ export class HlsService {
     }
     job ??= this.#createJob({ key, plan, options, source, virtualPath, version, cacheDirectory, disc,
       audioTimeline: independentCopy ? timelineKey : undefined });
+    if (videoInput) job.videoInput = videoInput;
     if (sessionAudio) job.sessionAudio = true;
     if (sessionAudio || throttleSession) job.sessionBound = true;
     job.readers++;
@@ -1226,9 +1239,9 @@ export class HlsService {
       unlock(); job.readers--; job.pendingReaders.delete(finished); finishReader();
       const remaining = (job.activeSegments.get(index) ?? 1) - 1;
       if (remaining <= 0) job.activeSegments.delete(index); else job.activeSegments.set(index, remaining);
-      // Session-bound audio reads one encoding from its original input lease.
-      // Other unversioned output is shared only between overlapping readers.
-      if (!job.readers && (job.version == null && (!job.sessionBound || job.error && !(job.sessionAudio && job.served)) || !job.done)) {
+      // Do not retain a pinned encoder abandoned before the first response.
+      if (!job.readers && (job.version == null && (!job.sessionBound || job.videoInput && !job.served
+        || job.error && !(job.sessionAudio && job.served)) || !job.done)) {
         if (job.version == null && job.served && !job.controller.signal.aborted && !this.#closed) this.#retainActivity(job);
         await this.#remove(job);
       }
@@ -1309,7 +1322,13 @@ export class HlsService {
         this.#liveBridge ??= new LiveStreamReadBridge();
         lease = await this.#liveBridge.lease(job.openRead, { signal });
       } else if (job.disc) lease = await leaseDiscInput(this.remux.bridge, job.disc, this.mediaEncoder, lifetime);
-      else lease = await this.remux.bridge.lease(requireVirtualMediaPath(job.virtualPath), { ...lifetime, version: job.version });
+      else {
+        const input = await this.remux.bridge.lease(requireVirtualMediaPath(job.virtualPath), {
+          ...lifetime, version: job.videoInput?.version ?? job.version, snapshotMount: job.videoInput?.mount,
+        });
+        lease = input;
+        if (job.videoInput) job.sessionBound = input.consistency === 'snapshot';
+      }
       const inputUrl = lease?.url;
       if (!inputUrl) throw failure('invalid-response', 'The HLS source has no readable input.');
       subtitles = await stageSubtitleBurn(this.remux.subtitleBurn, job.source, job.plan.burnSubtitle, job.virtualPath, signal);

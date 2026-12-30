@@ -5,7 +5,7 @@ import { StorageError } from './errors.js';
 import { normalizePath, baseName, parentPath } from './paths.js';
 import { conditionalReadVersion } from './read-version.js';
 import { readProperty } from './property.js';
-import { stageReadSnapshot } from './read-snapshot.js';
+import { pinReadSnapshot, stageReadSnapshot } from './read-snapshot.js';
 import { withCleanup } from '../core/operation-failure.js';
 import { captureOutboundScope } from '../network/outbound-dispatcher.js';
 import type { StorageAdapter, StorageCapabilities, StorageReadHandle } from './contracts.js';
@@ -32,6 +32,8 @@ export interface ProbeLeaseOptions extends ProbeLeaseLifetime {
   extensionHint?: string;
   beforeRead?(signal: AbortSignal): unknown;
   snapshotDirectory?: string;
+  /** Try the selected mount's snapshot handle without spooling a copy. */
+  snapshotMount?: ProbeMount;
 }
 
 interface OpenProbeLease extends ProbeLeaseOptions {
@@ -145,7 +147,7 @@ export class ProbeReadBridge {
   }
 
   async lease(path: string, {
-    signal, expiresInMs = 60000, version, relatedPaths = [], vobSub, extensionHint = '', beforeRead, snapshotDirectory
+    signal, expiresInMs = 60000, version, relatedPaths = [], vobSub, extensionHint = '', beforeRead, snapshotDirectory, snapshotMount
   }: ProbeLeaseOptions = {}): Promise<ProbeLease> {
     checkLifetime(signal, expiresInMs);
     path = normalizePath(path);
@@ -163,7 +165,7 @@ export class ProbeReadBridge {
     this.#acquiring.set(controller, completion.promise);
     try {
       const acquisitionSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-      return await this.#openLease(path, { signal, acquisitionSignal, expiresInMs, version, relatedPaths, vobSub, extensionHint, beforeRead, snapshotDirectory });
+      return await this.#openLease(path, { signal, acquisitionSignal, expiresInMs, version, relatedPaths, vobSub, extensionHint, beforeRead, snapshotDirectory, snapshotMount });
     } finally {
       this.#acquiring.delete(controller);
       completion.resolve();
@@ -183,7 +185,7 @@ export class ProbeReadBridge {
     if (this.#closed) throw new StorageError('closed', 'The probe bridge is closed.');
   }
 
-  #checkMount({ path, resolvedMount }: LeaseFile): void {
+  #checkMount({ path, resolvedMount }: Pick<LeaseFile, 'path' | 'resolvedMount'>): void {
     if (!resolvedMount) return;
     const current = this.#vfs.resolve?.(path);
     if (!current || current.adapter !== resolvedMount.adapter || current.path !== resolvedMount.path) {
@@ -192,11 +194,12 @@ export class ProbeReadBridge {
   }
 
   async #openLease(path: string, {
-    signal, acquisitionSignal, expiresInMs, version, relatedPaths, vobSub, extensionHint, beforeRead, snapshotDirectory
+    signal, acquisitionSignal, expiresInMs, version, relatedPaths, vobSub, extensionHint, beforeRead, snapshotDirectory, snapshotMount
   }: OpenProbeLease): Promise<ProbeLease> {
     await this.start();
     this.#checkAcquisition(signal);
-    const resolvedMount = this.#vfs.resolve?.(path);
+    const resolvedMount = snapshotMount ?? this.#vfs.resolve?.(path);
+    if (snapshotMount) this.#checkMount({ path, resolvedMount });
     const info = await this.#vfs.stat(path, { signal: acquisitionSignal });
     this.#checkAcquisition(signal);
     if (info.kind !== 'file') throw new StorageError('is-directory', 'A probe lease requires a file.');
@@ -221,12 +224,14 @@ export class ProbeReadBridge {
       });
     }
     for (const object of objects.values()) this.#checkMount(object);
-    if (snapshotDirectory) {
+    if (snapshotDirectory || snapshotMount) {
       try {
         for (const object of objects.values()) {
-          object.snapshot = await stageReadSnapshot(this.#vfs, object.path, object, snapshotDirectory, acquisitionSignal);
+          object.snapshot = snapshotDirectory
+            ? await stageReadSnapshot(this.#vfs, object.path, object, snapshotDirectory, acquisitionSignal)
+            : await pinReadSnapshot(this.#vfs, object.path, object, acquisitionSignal);
           this.#checkMount(object);
-          object.version = object.snapshot.version;
+          if (object.snapshot) object.version = object.snapshot.version;
         }
         this.#checkAcquisition(signal);
         return await this.#registerLease(objects, { signal, expiresInMs, extensionHint, filename, beforeRead });
