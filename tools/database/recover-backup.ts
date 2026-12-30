@@ -5,7 +5,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { inspectInstanceConfiguration } from '../../src/configuration.js';
 import { failureProperty } from '../../src/core/operation-failure.js';
-import { isServerIdentity } from '../../src/core/server-identity.js';
+import { defaultServerVersion, isServerIdentity } from '../../src/core/server-identity.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { databaseDigest } from '../../src/migration/database-transfer.js';
 import { directory, fileHash, inside } from '../../src/migration/emby/files.js';
@@ -19,7 +19,7 @@ import { backupFormat, payloadPath, publicManifest, stageBackupArchive, withBack
   type BackupArchive, type BackupFile } from '../../src/system/backup-archive.js';
 import { recoverBackupDatabase } from '../../src/system/backup-database.js';
 import { backupDestination, backupRoots, storageDefinitionKey } from '../../src/system/backup-files.js';
-import { backupEngineVersion } from '../../src/system/backups.js';
+import { checkBackupVersions } from '../../src/system/backups.js';
 import { ReviewError } from './migration-plan.ts';
 import { checkImportedLogin } from './migration-switch.ts';
 
@@ -88,9 +88,11 @@ export async function reviewRecovery(env: ProductionEnvironment, workspace: stri
   const network = path.join(current, 'config/network.xml'), listener = await fileHash(network);
   return withBackupArchive(source, async archive => {
     const manifest = publicManifest(source, archive.json('manifest.json')), descriptor = archive.json('mediamanager.json');
+    try { checkBackupVersions(manifest, defaultServerVersion); }
+    catch { throw invalid(); }
     if (!manifest.Options.Database) throw new ReviewError('backup-database');
     const serverId = failureProperty(descriptor, 'serverId'), metadata = failureProperty(descriptor, 'metadataPath');
-    if (failureProperty(descriptor, 'format') !== backupFormat || manifest.BackupEngineVersion !== backupEngineVersion ||
+    if (failureProperty(descriptor, 'format') !== backupFormat ||
       !isServerIdentity(serverId) || typeof metadata !== 'string' || !metadata) throw invalid();
     const api = /^[A-Za-z]:|^\\/u.test(metadata) ? path.win32 : path.posix;
     const programData = failureProperty(descriptor, 'programDataPath') ??
@@ -98,12 +100,21 @@ export async function reviewRecovery(env: ProductionEnvironment, workspace: stri
     if (typeof programData !== 'string' || !programData) throw invalid();
     const roots = backupRoots({ programDataPath, dataPath, metadataPath, defaultMetadataPath: metadataPath,
       configurationDirectoryPath }, manifest.Options);
+    // Merge the archive's former fallback directory with the new default.
+    // Inventory rejects any two entries that would land on the same file.
+    const metadataRoot = roots.find(row => row.prefix === 'Data/metadata');
+    if (metadataRoot) roots.push({ ...metadataRoot, prefix: 'Data/metadata-default' });
     const { files, bytes } = inventory(archive, descriptor, roots);
     const space = await statfs(root, { bigint: true });
     if (2n * BigInt(bytes) > space.bavail * space.bsize) throw new ReviewError('space');
     const replacement = env.MEDIAMANAGER_RECOVERY_STORAGE;
     if (replacement && (!path.isAbsolute(replacement) || !(await lstat(replacement)).isFile())) throw new ReviewError('mounts');
-    const definition = connections(replacement ? JSON.parse(await readFile(replacement, 'utf8')) : archive.json(storageDefinitionKey));
+    const archived = connections(archive.json(storageDefinitionKey));
+    const definition = replacement ? connections(JSON.parse(await readFile(replacement, 'utf8'))) : archived;
+    if (replacement && archived.prefixes.some(old => !definition.prefixes.some(next =>
+      (old.purpose ?? 'library') === (next.purpose ?? 'library') && old.identityRoot === next.identityRoot &&
+      (old.style ?? 'posix') === (next.style ?? 'posix') && (old.caseSensitive ?? true) === (next.caseSensitive ?? true))))
+      throw new ReviewError('mounts');
     const encrypted = [...definition.instances, ...definition.streamProxies ?? []].some(row => row.credentials &&
       Object.keys(row.credentials).length);
     const key = encrypted ? await privateKey(env.MEDIAMANAGER_RECOVERY_KEY ||

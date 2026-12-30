@@ -58,6 +58,21 @@ function stagedPath({ payloads }: Pick<BackupPlan, 'payloads'>, key: string): st
   return filename;
 }
 
+export function checkBackupVersions(manifest: BackupManifest, serverVersion: string) {
+  const archived = parseConfigurationVersion(manifest.ServerVersion)?.split('.').map(Number);
+  const running = parseConfigurationVersion(serverVersion)?.split('.').map(Number);
+  if (!archived || !running) throw new BackupRejection('invalid_version', 'Invalid backup or server version.');
+  for (const [index, part] of archived.entries()) {
+    // System.Version orders an omitted build or revision before zero.
+    const current = running[index] ?? -1;
+    if (part > current) throw new BackupRejection('newer_server_required', 'This backup requires a newer server version.');
+    if (part < current) break;
+  }
+  if (parseConfigurationVersion(manifest.BackupEngineVersion) !== backupEngineVersion) {
+    throw new BackupRejection('unsupported_engine', 'Unsupported backup engine version.');
+  }
+}
+
 export class BackupRestored extends Error {}
 
 export class SystemBackups {
@@ -156,23 +171,8 @@ export class SystemBackups {
     }
   }
 
-  #checkVersions(manifest: BackupManifest) {
-    const archived = parseConfigurationVersion(manifest.ServerVersion)?.split('.').map(Number);
-    const running = parseConfigurationVersion(this.serverVersion)?.split('.').map(Number);
-    if (!archived || !running) throw new BackupRejection('invalid_version', 'Invalid backup or server version.');
-    for (const [index, part] of archived.entries()) {
-      // System.Version orders an omitted build or revision before zero.
-      const current = running[index] ?? -1;
-      if (part > current) throw new BackupRejection('newer_server_required', 'This backup requires a newer server version.');
-      if (part < current) break;
-    }
-    if (parseConfigurationVersion(manifest.BackupEngineVersion) !== backupEngineVersion) {
-      throw new BackupRejection('unsupported_engine', 'Unsupported backup engine version.');
-    }
-  }
-
   #plan(stage: string, manifest: BackupManifest, descriptor: unknown): BackupPlan {
-    this.#checkVersions(manifest);
+    checkBackupVersions(manifest, this.serverVersion);
     const options = manifest.Options;
     const format = failureProperty(descriptor, 'format'), rawFiles = failureProperty(descriptor, 'files');
     if (format !== backupFormat
@@ -281,7 +281,7 @@ export class SystemBackups {
     const checkRevision = (actual: string) => {
       if (revision !== actual) throw failure(412, 'The selected backup archive changed.');
     };
-    this.#checkVersions(manifest);
+    checkBackupVersions(manifest, this.serverVersion);
     if (!lifecycle) throw failure(503, 'The application has no lifecycle owner.');
     const reservation = lifecycle.admit('restart');
     let stage: string | null | undefined;

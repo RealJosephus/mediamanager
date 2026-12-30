@@ -1,5 +1,6 @@
 import { configuredTunerOrigins } from './core/live-tv-configuration-store.js';
 import { availableParallelism, tmpdir } from 'node:os';
+import { defaultServerVersion } from './core/server-identity.js';
 import { PluginHost } from './plugins/host.js';
 import { liveDirectoryItemResolvers } from './library/directory-item-resolver.js';
 import { IntroProviderManager } from './library/intro-providers.js';
@@ -210,7 +211,7 @@ export async function createRuntime(options: RuntimeOptions) {
 }
 
 async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProxyStore) {
-  let { database, configuration, serverId, serverName = configuration?.ServerName || 'MediaManager', serverVersion = '13.0.0',
+  let { database, configuration, serverId, serverName = configuration?.ServerName || 'MediaManager', serverVersion = defaultServerVersion,
   networkConfiguration, publicAddress,
   programDataPath: initialProgramDataPath, configurationDirectoryPath: initialConfigurationDirectoryPath,
   dataPath: initialDataPath, metadataPath: initialMetadataPath, cachePath: initialCachePath, logDirectoryPath: initialLogDirectoryPath,

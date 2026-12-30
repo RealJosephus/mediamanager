@@ -5,6 +5,8 @@ import { renameExclusive } from '../storage/rename-exclusive.js';
 import { nativeGuid } from '../users/native.js';
 import { decodeNativeText } from './native-text.js';
 
+export const defaultServerVersion = '13.0.0';
+
 interface IdentityFileSystem {
   readFile(filename: string): Promise<Uint8Array>;
   mkdir(directory: string, options: { recursive: true }): Promise<unknown>;
