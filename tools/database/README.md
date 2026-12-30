@@ -31,15 +31,30 @@ If the database import finishes while a media volume is offline, restore the ori
 
 Stop the source before review. For Emby, keep `data/library.db`, `data/users.db`, the configuration and the corresponding metadata tree together. The default tree is `metadata` under the program data folder. A custom Emby `MetadataPath` names its parent. In Jellyfin the same setting names the tree itself.
 
-If the artwork lives on its own volume, mount it alongside the stopped installation in the migration workspace. Choose **My metadata is in a separate folder** and enter its relative path. For example, with `/transfer` as the workspace and the artwork mounted at `/transfer/artwork`, enter `artwork`. Select the tree containing the images, including the original directory layout. Never select a media library as the metadata folder.
+If the artwork lives on its own volume, mount it alongside the stopped installation in the migration workspace. Choose **My metadata is in a separate folder** and enter its relative path. For example, with `/transfer` as the workspace and the artwork mounted at `/transfer/artwork/metadata`, enter `artwork/metadata`. Emby uses a writable directory named `metadata` under its configured parent. Keep its original contents and directory structure. Never select a media library as the metadata folder.
 
 An operator can fix the incoming artwork location with `MEDIAMANAGER_MIGRATION_METADATA`. For a separate Emby export template, use `MEDIAMANAGER_MIGRATION_EMBY_TEMPLATE_METADATA`. The current MediaManager instance supplies the artwork on return.
 
-The import review estimates copies using logical file sizes. With 40 GiB of Emby databases and 100 GiB of metadata, allow 240 GiB for these copies. The return folder keeps 140 GiB and the new instance uses another 100 GiB of artwork. Keep the private exchange folder with the instance. Filesystem copy-on-write can reduce physical usage. A compact Jellyfin import skips the database copy and can reuse the artwork under exclusive control.
+For a same-machine replacement, keep the old data when uninstalling the old application or removing a container. Leave **Reuse the original metadata folder** enabled and confirm exclusive access. Keep the existing native database and the only copy of the artwork. For Jellyfin, leave compact reading enabled on a local disk with reliable file locks. Emby reads the stopped original directly and records field differences against its verified catalog. Keep `.mediamanager-exchange` with the destination. A first import of a 40 GiB database and 100 GiB of artwork needs no second copy of either for the return. The active PostgreSQL database and conversion workspace still need space.
 
-Allow additional room for private files, conversion and receipts. A clean converted SQLite catalog stays in the work area until publication succeeds. Check the PostgreSQL volume separately for tables, indexes and transaction logs. The copy estimate excludes all of these costs.
+Plan for the converted database, temporary SQLite files, indexes, logs, private plugin files and receipts on their respective volumes. Returning creates the destination database in a new folder. The original databases and previous PostgreSQL schemas stay in place. Each additional import creates a new schema. The review estimates full copies only. A separate independent Emby copy also retains the original files and creates a working artwork tree.
 
-Check the source and destination under **Server details**. Restore missing mounts before switching. If you reuse a Jellyfin metadata folder, only the new server may write to it. Later edits can invalidate an old database and artwork pair. Keep an independent consistent snapshot if you need to roll back.
+Check **Server details** before switching. Restore missing mounts first. In Docker, bind the writable metadata directory at the exact path shown to the destination. Only one server may write. An old database paired with subsequently edited images cannot restore an earlier point in time.
+
+### Returning on the same machine
+
+1. Close playback and stop the other server. In **Manage server → Create or migrate a server**, choose the destination and review on this server. For Emby, select the unchanged original program data. This reuses the original user identities. Keep the original databases and the active metadata volume mounted.
+2. Confirm handover. MediaManager closes the database before conversion. Once published, the previous installation serves only the result to the requesting administrator session for 30 minutes. Save the destination path and any instructions. The `.mediamanager-handoff` directory prevents this instance from reopening its database after a restart. If a handover is interrupted, keep both services stopped and inspect the destination and receipt before recovering.
+3. Stop the MediaManager service. Start Jellyfin with the reported paths, or point Emby at the newly verified program data. Check sign-in, library access, images, favorites and resume. Retain the PostgreSQL data and the original installation.
+4. To come back, shut down the native server cleanly. Start a fresh MediaManager setup with the same PostgreSQL connection. Use a separate empty `MEDIAMANAGER_DATA_DIR` if the previous selection is still present. Import the most recent native folder. On an Emby return the wizard looks up the sealed handover in PostgreSQL. If it cannot identify a unique source, an operator can specify `MEDIAMANAGER_MIGRATION_PREVIOUS_SCHEMA` on the server. An altered catalog or mismatched artwork volume blocks the conversion.
+
+For offline operation, run the migration tools from the new installation or a separate copy of the tools. Stop both services first and verify the output before starting the destination. The CLI has no running server to fence. For Jellyfin use `--mode compact --metadata reuse` when importing and `--metadata reuse` when returning. For Emby the following commands demonstrate one complete cycle with a local administrator whose password can be transferred.
+
+```sh
+npm run emby:import -- --source /transfer/emby --admin-user Alice --metadata reuse --output /transfer/manager --schema media_first --postgres-url-env MEDIAMANAGER_POSTGRES
+npm run emby:export -- --source /transfer/manager --template /transfer/emby --metadata reuse --output /transfer/returned --schema media_first --postgres-url-env MEDIAMANAGER_POSTGRES
+npm run emby:import -- --source /transfer/returned --metadata reuse --previous-schema media_first --output /transfer/next --schema media_next --postgres-url-env MEDIAMANAGER_POSTGRES
+```
 
 ## Reviewing Emby results
 
