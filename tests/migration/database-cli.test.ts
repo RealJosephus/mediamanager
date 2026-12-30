@@ -688,6 +688,16 @@ test('a stopped Emby installation hands its one artwork tree to PostgreSQL and b
   });
   const manager = path.join(dir, 'manager'), returned = path.join(dir, 'returned'), next = path.join(dir, 'next');
   const flags = ['--metadata', 'reuse', '--postgres-url-env', 'MEDIAMANAGER_TEST_POSTGRES'];
+  for (const name of ['library.db-wal', 'users.db-journal']) {
+    const log = path.join(source, 'data', name);
+    const pending = Buffer.from('pending native recovery');
+    await writeFile(log, pending, { flag: 'wx' });
+    await assert.rejects(runEmby('import', [...flags, '--source', source, '--output', manager, '--schema', schema]),
+      /Let Emby recover/);
+    assert.deepEqual(await readFile(log), pending);
+    await assert.rejects(access(manager), { code: 'ENOENT' });
+    await rm(log);
+  }
   await runEmby('import', [...flags, '--source', source, '--output', manager, '--schema', schema]);
   const state = '.mediamanager-exchange';
   const absent = async (name: string) => assert.rejects(access(name), { code: 'ENOENT' });

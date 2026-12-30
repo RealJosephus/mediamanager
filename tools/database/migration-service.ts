@@ -11,6 +11,7 @@ import type { ProductionEnvironment } from '../../src/production-target.js';
 import { directory, exists, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
 import { ChangedExchangeInput } from '../../src/migration/metadata-inventory.js';
 import { BlockedHandoff } from '../../src/migration/emby/exchange.js';
+import { EmbyRecoveryRequired } from '../../src/migration/emby/handoff.js';
 import { beginHandoff } from '../../src/migration/offline-handoff.js';
 import { rememberHandoff } from './handoff-schema.ts';
 import { describePlan, executeMigration, installationChoices, planMigration, ReviewError, reviewAccounts, reviewEmptyFolders, reviewFolders, storageRecovery } from './migration-plan.ts';
@@ -49,6 +50,7 @@ const issue = (error: unknown) => error instanceof ReviewError ? error.message
   : error instanceof ChangedExchangeInput ? 'changed'
   : error instanceof ReceiverError ? 'receiver'
   : error instanceof SqliteRecoveryRequired ? 'recovery'
+  : error instanceof EmbyRecoveryRequired ? 'emby-recovery'
   : error instanceof MetadataConflict ? 'metadata'
   : error instanceof MountedDatabaseError ? 'mounted-database'
   : error instanceof SchemaCompatibilityError ? 'incompatible' : 'operator';

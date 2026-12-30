@@ -66,6 +66,7 @@ export async function inspectExchangeInput(root: string, type: ExchangeEndpoint,
     if (!databases.includes(name) && !await exists(file)) return null;
     const state = await lstat(file, { bigint: true });
     if (!state.isFile()) throw new Error('Expected an ordinary exchange input file.');
+    if (type === 'emby' && name.endsWith('-wal') && state.size === 0n) return null;
     return { stamp: stamp(state), bytes: databases.includes(name) ? state.size.toString() : '0' };
   }));
   const before = await identities();

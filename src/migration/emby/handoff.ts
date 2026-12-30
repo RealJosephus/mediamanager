@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, opendir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, opendir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { rebaseSystemConfiguration } from '../instance-system-configuration.js';
 import { metadataVolumeIdentity } from '../metadata-volume.js';
@@ -38,8 +38,40 @@ export function omitArtwork(root: string, artwork: string, exclude?: ReadonlySet
   return names;
 }
 
+export class EmbyRecoveryRequired extends Error {}
+
+// Inspect both databases BEFORE opening either, including in the wizard.
+// SQLite can create an empty WAL and a shared-memory index on an ordinary
+// read. Neither contains a committed transaction. A nonempty WAL or
+// rollback journal must be reconciled by the native installation.
+export async function assertStoppedEmby(root: string) {
+  const data = await directory(path.join(root, 'data'));
+  for (const name of ['library.db', 'users.db']) {
+    const file = path.join(data, name);
+    const info = await lstat(file);
+    if (!info.isFile() || !info.size || info.nlink !== 1)
+      throw new Error('Use an ordinary stopped Emby catalog without hard links.');
+    for (const suffix of ['-journal', '-wal', '-shm']) {
+      if (!await exists(file + suffix)) continue;
+      const state = await lstat(file + suffix);
+      if (!state.isFile() || state.nlink !== 1 || suffix !== '-shm' && state.size > 0) {
+        throw new EmbyRecoveryRequired('Keep ' + name + ' and its recovery files together. Let Emby recover and shut down cleanly.');
+      }
+    }
+  }
+}
+
 export async function nativeFingerprint(root: string, artwork: string) {
-  const snapshot = await inventory(await directory(root), { skipState: true, exclude: await excludedArtwork(root, 'emby', artwork) });
+  await assertStoppedEmby(root);
+  const exclude = await excludedArtwork(root, 'emby', artwork);
+  // The zero-length log and its transient page index can appear or
+  // disappear between two read-only opens of a clean WAL-mode database.
+  for (const name of ['library.db', 'users.db']) {
+    exclude.add('data/' + name + '-shm');
+    exclude.add('data/' + name + '-wal');
+  }
+  const snapshot = await inventory(await directory(root), { skipState: true, exclude });
+  await assertStoppedEmby(root);
   return createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
 }
 

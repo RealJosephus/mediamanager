@@ -10,7 +10,7 @@ import { localFolders, mediaFoldersUnchanged } from '../../src/migration/library
 import { exchangeMetadataRoot, metadataDirectory } from '../../src/migration/emby/assets.js';
 import { inspectExchangeInput, inspectMetadata } from '../../src/migration/metadata-inventory.js';
 import { directory, exists, fileHash, inside, readEmbyExportManifest, readEmbyImportManifest } from '../../src/migration/emby/files.js';
-import { artworkIdentity, nativeFingerprint } from '../../src/migration/emby/handoff.js';
+import { artworkIdentity, assertStoppedEmby, nativeFingerprint } from '../../src/migration/emby/handoff.js';
 import { readExplicitPostgresSchema, readExplicitPostgresUrl } from './cli-common.ts';
 import { runEmby } from './emby.ts';
 import { handoffDigest, previousHandoff } from './handoff-schema.ts';
@@ -220,6 +220,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       reject('overlap');
   }
   const embyRoot = inbound ? source : returning ? undefined : template;
+  if (reuse && embyRoot) await assertStoppedEmby(embyRoot);
   const details = embyRoot ? await runEmby('inspect', ['--source', embyRoot, '--accounts', 'list',
     ...template ? ['--compare-instance', source, ...pg] : []], env) : undefined;
   const restoredServerId = inbound ? details?.restoredServerId : undefined;
