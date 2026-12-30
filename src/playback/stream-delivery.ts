@@ -146,7 +146,8 @@ async function openClusterWindow(
 // A negotiated raw read can be combined with a filtered Cluster, an attachment
 // or a later seek from another route. It needs the original representation even
 // when an HTTP adapter also supports transparent decoding for ordinary clients.
-async function openRawMedia(storage: DeliveryStorage, path: string, options: StorageResponseOptions): Promise<StorageResponseHandle> {
+async function openRawMedia(storage: DeliveryStorage, path: string, options: StorageResponseOptions,
+  purpose: 'playback' | 'download' = 'playback'): Promise<StorageResponseHandle> {
   const handle = await storage.openResponse(path, { ...options, identityEncoding: true });
   try {
     const metadata = storageMetadata(handle);
@@ -157,7 +158,7 @@ async function openRawMedia(storage: DeliveryStorage, path: string, options: Sto
       // Keep the verified file identity and length, never the storage error page.
       const tag = metadata.get('etag'), modified = metadata.get('last-modified'), date = mediaModificationDate(metadata.get('date'));
       return { statusCode, entityTag: isEntityTag(tag) ? tag : undefined,
-        headers: { ...modeHeaders('server'), 'content-range': metadata.get('content-range')!,
+        headers: { ...(purpose === 'playback' && modeHeaders('server')), 'content-range': metadata.get('content-range')!,
           ...(modified && { 'last-modified': modified }), ...(date && { date }), 'accept-ranges': 'bytes', 'content-length': '0' },
         stream: [], close: () => handle.close() };
     }
@@ -183,13 +184,20 @@ async function openRawMedia(storage: DeliveryStorage, path: string, options: Sto
     const etag = metadata.get('etag');
     const contentLength = length ?? handle.contentLength;
     return { statusCode, contentLength, entityTag: isEntityTag(etag) ? etag : undefined,
-      headers: { ...headers, ...modeHeaders('server'), 'X-Stream-Stripped-Bytes': '0',
+      headers: { ...headers, ...(purpose === 'playback' && { ...modeHeaders('server'), 'X-Stream-Stripped-Bytes': '0' }),
         ...(contentLength != null && { 'content-length': String(contentLength) }) },
       stream: storageMedia(handle, options.signal), close: () => handle.close() };
   } catch (error) {
     await handle.close();
     throw error;
   }
+}
+
+// Check storage metadata before the attachment writer maps active document
+// types to octet-stream. Downloads never negotiate a playback delivery mode.
+export function originalMediaDownload(storage: DeliveryStorage, path: string, contentType: string | null, filename: string) {
+  return binaryStreamResult(options => openRawMedia(storage, path, options, 'download'),
+    { contentType, filename, includeEntityTag: true });
 }
 
 function serverResult(storage: DeliveryStorage, path: string, window: Window | undefined, contentType: string | null,

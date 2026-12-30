@@ -13,7 +13,7 @@ import { identityPathStyle } from '../storage/uri.js';
 import { HttpResult, httpError, notFound } from '../http/binding.js';
 import { vfsStreamResult, BinaryResult, contentDisposition } from '../http/binary-result.js';
 import { remoteStaticRequestHeaders, remoteStaticStreamResult } from './remote-static.js';
-import { negotiateStreamDelivery, type StreamDeliverySelection } from './stream-delivery.js';
+import { negotiateStreamDelivery, originalMediaDownload, type StreamDeliverySelection } from './stream-delivery.js';
 import type { MatroskaProxy, ProxyCredentials } from './stream-proxy.js';
 import { MatroskaRelay } from './matroska-relay.js';
 import { StorageError, checkAbort } from '../storage/errors.js';
@@ -737,6 +737,10 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const filename = pathApi.basename(item.Path).replaceAll('"', '');
     const options = { contentType: getMimeType(item.Path), filename, serverVersion: this.serverVersion, includeEntityTag: true };
     const accessPath = this.accessPath(item);
+    if (VIDEO_TYPES.has(item.Type) || item.Type === 'Audio' || item.Type === 'AudioBook'
+      || item.Type === 'Book' && /\.(?:pdf|epub|cb[rz7t]|mobi|azw3)$/iu.test(filename)) {
+      return originalMediaDownload(this.#mediaStorage(), accessPath, options.contentType, filename);
+    }
     return /^https?:\/\//iu.test(item.Path)
       ? remoteStaticStreamResult(this.#mediaStorage(), accessPath, options)
       : vfsStreamResult(this.#mediaStorage(), accessPath, options);

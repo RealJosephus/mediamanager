@@ -10,7 +10,7 @@ import { AListAdapter } from '../../plugins/alist/adapter.js';
 import { failureProperty } from '../../src/core/operation-failure.js';
 import { vfsStreamResult } from '../../src/http/binary-result.js';
 import { remoteStaticRequestHeaders, remoteStaticStreamResult } from '../../src/playback/remote-static.js';
-import { bindStreamDelivery, bindStreamDeliveryQuery, negotiateStreamDelivery } from '../../src/playback/stream-delivery.js';
+import { bindStreamDelivery, bindStreamDeliveryQuery, negotiateStreamDelivery, originalMediaDownload } from '../../src/playback/stream-delivery.js';
 import type { MatroskaProxy } from '../../src/playback/stream-proxy.js';
 import { BindingError } from '../../src/http/binding.js';
 import { proxyMedia } from '../../src/playback/proxy-media.js';
@@ -50,6 +50,54 @@ test('a stream request selects exactly one representation before opening storage
     for (const size of [4, 5, 6, 128 * 1024 * 1024 + 1]) assert.throws(() => window(size), BindingError);
     for (const size of [7, 128 * 1024 * 1024]) assert.equal(window(size)?.window?.end, start + size - 1);
     assert.deepEqual(bind('streamDelivery=' + route, 'bytes=0-4'), { route });
+  }
+});
+
+test('original downloads preserve capped resume coordinates and reject successful storage error documents before attachment', async t => {
+  const file = Buffer.from('abcdefghij'), tag = '"recorded-cut"';
+  let contentType = 'video/mp4';
+  const reads: string[][] = [];
+  const origin = await listen(t, createServer((request, response) => {
+    const range = request.headers.range;
+    reads.push([range ?? '', String(request.headers['if-range'] ?? ''), request.headers['accept-encoding'] ?? '']);
+    const start = range ? Number(/^bytes=(\d+)-$/u.exec(range)?.[1]) : 0;
+    const end = range ? Math.min(file.length, start + 3) : file.length;
+    response.writeHead(range ? 206 : 200, { 'Content-Type': contentType, ETag: tag,
+      ...(range && { 'Content-Range': `bytes ${start}-${end - 1}/${file.length}` }) });
+    response.end(file.subarray(start, end));
+  }));
+  const storage = await openHttpStorage();
+  t.after(() => storage.close());
+  const handle = originalMediaDownload(storage.vfs, storage.access(origin + '/movie.mp4'), 'video/mp4', 'movie.mp4');
+  const app = await listen(t, createServer(async (req, res) => {
+    try { await handle.send(req, res); }
+    catch (error) {
+      if (failureProperty(error, 'status') === 502 && !res.headersSent) res.writeHead(502).end();
+      else res.destroy(error instanceof Error ? error : undefined);
+    }
+  }));
+  const saved = [file.subarray(0, 3)];
+  for (const offset of [3, 6, 9]) {
+    const response = await fetch(app, { headers: { Range: 'bytes=' + offset + '-', 'If-Range': tag } });
+    assert.equal(response.status, 206);
+    assert.equal(response.headers.get('etag'), tag);
+    assert.equal(response.headers.get('content-range'), `bytes ${offset}-${Math.min(9, offset + 2)}/10`);
+    assert.equal(response.headers.get('content-length'), String(Math.min(3, file.length - offset)));
+    assert.match(response.headers.get('content-disposition') ?? '', /filename=movie\.mp4/u);
+    assert.equal(response.headers.has('x-stream-strip-mode'), false);
+    assert.equal(response.headers.has('x-stream-stripped-bytes'), false);
+    saved.push(Buffer.from(await response.arrayBuffer()));
+  }
+  assert.deepEqual(Buffer.concat(saved), file);
+  assert.deepEqual(reads, [3, 6, 9].map(offset => ['bytes=' + offset + '-', tag, 'identity']));
+  for (contentType of ['text/html; charset=utf-8', 'application/problem+json', 'application/xml']) {
+    for (const method of ['GET', 'HEAD']) for (const range of [false, true]) {
+      const response = await fetch(app, { method, headers: range ? { Range: 'bytes=3-', 'If-Range': tag } : {} });
+      assert.equal(response.status, 502);
+      assert.equal(response.headers.has('content-disposition'), false);
+      assert.equal(response.headers.has('etag'), false);
+      assert.equal((await response.arrayBuffer()).byteLength, 0);
+    }
   }
 });
 
