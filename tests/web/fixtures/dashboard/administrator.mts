@@ -3,12 +3,13 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { chromium, type Locator, type Page, type Request } from 'playwright';
+import { chromium, type ConsoleMessage, type Locator, type Page, type Request } from 'playwright';
 import { failureProperty } from '../../../../src/core/operation-failure.js';
 import { browserInputs } from '../../../../tools/validation/browser-inputs.ts';
 import { jellyfinWebInputs } from '../../../../tools/validation/jellyfin-web-inputs.ts';
 import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservationPolicy, serveWebClient, type WebLibrary } from '../../web-fixture.ts';
 import { startupProbes } from '../restart/network-probes.mts';
+import { recoveredWorkerError } from '../hls-playback.mts';
 
 type Fixture = Awaited<ReturnType<typeof createWebServerFixture>>;
 
@@ -97,6 +98,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
   const signOutErrors = new Map<number, string>();
   const missingMusic = new Map<number, { page: Page; hash: string }>();
   const verifiedMusic = new Set<number>();
+  const hlsErrors = new Map<number, ConsoleMessage>();
   const rejectedPaths: string[] = [];
   let leaving: Page | undefined, posted = false;
   function observeSignOut(browser: Page) {
@@ -173,6 +175,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
       if (text === 'Translation key is missing from dictionary: Music' && message.location().url.startsWith(client.origin + '/')) {
         missingMusic.set(consoleErrors.length, { page, hash: new URL(page.url()).hash });
       }
+      if (text.startsWith('HLS Error:')) hlsErrors.set(consoleErrors.length, message);
       const observation = probes.consoleError(message);
       observation.text = text.replace(/([?&]ApiKey=)[^&'\s]+/giu, '$1[redacted]');
       consoleErrors.push(observation);
@@ -289,6 +292,8 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     const remaining = [...rejectedPaths], interrupted = [...restart.offlineReads];
     const unexpected = consoleErrors.filter((entry, index) => {
       if (verifiedMusic.has(index) || !probes.unverified(entry)) return false;
+      const hls = hlsErrors.get(index);
+      if (hls && recoveredWorkerError(hls)) return false;
       const pending = offlineErrors.has(index) ? interrupted : remaining;
       const path = offlineErrors.get(index) ?? signOutErrors.get(index);
       const position = path ? pending.indexOf(path) : -1;

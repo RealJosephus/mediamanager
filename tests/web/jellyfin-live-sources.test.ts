@@ -283,7 +283,7 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
       const url = new URL(response.url());
       return url.origin === fixture.origin && url.pathname === endpoint && response.request().method() === 'POST';
     });
-    await observeHlsPlayback(t, page, fixture.origin);
+    const verifyPlayback = await observeHlsPlayback(t, page, fixture.origin);
     const [negotiation, playing] = await Promise.all([
       posted(info), posted('/Sessions/Playing'),
       page.waitForFunction(() => {
@@ -361,6 +361,7 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     const copy = await userRequest('/Items/' + entry.Id + '/Download');
     assert.equal(copy.status, 200);
     assert.deepEqual(Buffer.from(await copy.arrayBuffer()), bytes);
+    await verifyPlayback();
     check({ recording: entry.Id, channel: channel.Id, timer: linked.Id, capturedBytes: bytes.length, segmentBytes: payload.length,
       webPlayback: { mediaSource: last.MediaSourceId, position: last.PositionTicks, method: report.PlayMethod }, deletes });
     phase = 'complete';

@@ -1,39 +1,91 @@
 import type { TestContext } from 'node:test';
-import type { Page } from 'playwright';
+import type { ConsoleMessage, Page } from 'playwright';
 
-// The original player logs only the HLS error category. Keep the call sites
-// of caught exceptions without patching the player or recording URLs, tokens
-// or exception messages from the media server.
+const internalException = 'HLS Error: Type: otherError Details: internalException Fatal: false';
+const recovered = new WeakSet<ConsoleMessage>();
+export const recoveredWorkerError = (message: ConsoleMessage) => recovered.has(message);
+
+// Jellyfin Web logs only the broad HLS error category. Inspect the original
+// callback's event before it logs, without injecting a player or changing
+// worker configuration. A missing probe or a different exception fails closed.
 export async function observeHlsPlayback(t: TestContext, page: Page, origin: string) {
   const session = await page.context().newCDPSession(page);
+  const client = new URL(page.url()).origin;
   const scripts = new Map<string, string>();
-  const exceptions: Array<{ name: string; frames: string[] }> = [];
-  const responses: string[] = [];
+  const workers = new Set<string>();
+  const errors: ConsoleMessage[] = [];
+  let breakpoint: string | undefined, segment = false, verified = 0;
   session.on('Debugger.scriptParsed', ({ scriptId, url }) => {
-    const file = /\/([\w.-]+\.js)(?:[?#]|$)/u.exec(url)?.[1];
-    if (file) scripts.set(scriptId, file);
+    if (url.startsWith(client + '/')) scripts.set(scriptId, url);
   });
-  session.on('Debugger.paused', ({ callFrames, data, reason }) => {
-    void session.send('Debugger.resume').catch(() => {});
-    if (reason !== 'exception' && reason !== 'promiseRejection') return;
-    const frames = callFrames.slice(0, 6).map(({ functionName, location }) => {
-      const { scriptId, lineNumber, columnNumber } = location;
-      return [scripts.get(scriptId) ?? 'inline', functionName.slice(0, 64), lineNumber + 1, (columnNumber ?? 0) + 1].join(':');
-    });
-    exceptions.push({ name: String(data?.className ?? reason), frames });
-    if (exceptions.length > 5) exceptions.shift();
+  page.on('worker', worker => {
+    if (worker.url().startsWith('blob:' + client + '/')) workers.add(worker.url());
   });
   page.on('response', response => {
     const url = new URL(response.url());
-    if (url.origin !== origin || !/\/(?:PlaybackInfo|master\.m3u8|main\.m3u8|live\.m3u8|hls1\/|Sessions\/Playing)/iu.test(url.pathname)) return;
-    responses.push([response.status(), response.request().method(), url.pathname].join(' '));
-    if (responses.length > 20) responses.shift();
+    if (url.origin === origin && response.status() === 200 && response.request().method() === 'GET'
+      && /\/(?:hls1\/main\/\d+|hls\/[\w-]+\/[\w-]*\d)\.(?:mp4|ts)$/iu.test(url.pathname)
+      && !url.pathname.endsWith('-1.mp4')) segment = true;
   });
   page.on('console', message => {
-    if (message.type() === 'error' && message.text().startsWith('HLS Error:')) {
-      t.diagnostic(JSON.stringify({ exceptions, responses }));
+    if (message.type() === 'error' && message.text() === internalException) errors.push(message);
+  });
+  session.on('Debugger.paused', async ({ callFrames, hitBreakpoints }) => {
+    try {
+      if (!breakpoint || !hitBreakpoints?.includes(breakpoint)) return;
+      const frame = callFrames.find(({ location }) =>
+        /\/node_modules\.hls\.js\.[a-f0-9]+\.chunk\.js$/u.test(scripts.get(location.scriptId) ?? '')
+        && location.lineNumber === 0);
+      if (!frame) {
+        t.diagnostic('The console event did not originate in the HLS chunk');
+        return;
+      }
+      const { result, exceptionDetails } = await session.send('Debugger.evaluateOnCallFrame', {
+        callFrameId: callFrames[0].callFrameId, returnByValue: true, throwOnSideEffect: true,
+        expression: '[arguments[1].event, arguments[1].type, arguments[1].details, arguments[1].fatal, arguments[1].error?.message]',
+      });
+      const [event, type, details, fatal, message] = result.value ?? [];
+      if (event !== 'demuxerWorker' || type !== 'otherError' || details !== 'internalException' || fatal !== false) {
+        t.diagnostic(JSON.stringify({ readError: exceptionDetails?.exception?.className, worker: event === 'demuxerWorker' }));
+        return;
+      }
+      const { scriptSource } = await session.send('Debugger.getScriptSource', { scriptId: frame.location.scriptId });
+      // The webpack module exports through its enclosing parameter. The
+      // serialized worker function has only the local "module" binding.
+      const wrapper = /:function\((\w+)\)\{!function (\w+)\(\w+\)\{\1\.exports=function\(\)/u.exec(scriptSource);
+      const unbound = wrapper?.[1];
+      const bootstrap = wrapper && scriptSource.includes('var exports={};var module={exports:exports};function define(f){f()};define.amd=true;("+' + wrapper[2] + '.toString()+")(true);');
+      const reference = [...workers].some(url => message === 'Uncaught ReferenceError: ' + unbound + ' is not defined  (' + url + ':1)');
+      const missing = /^Uncaught ReferenceError: (\w{1,8}) is not defined/u.exec(message)?.[1];
+      t.diagnostic(JSON.stringify({ event, type, details, fatal, unbound, missing, bootstrap, reference, workers: workers.size }));
+      if (unbound && bootstrap && reference) verified++;
+    } catch {
+      t.diagnostic('Could not inspect the original HLS worker event');
+    } finally {
+      await session.send('Debugger.resume').catch(() => {});
     }
   });
   await session.send('Debugger.enable');
-  await session.send('Debugger.setPauseOnExceptions', { state: 'all' });
+  const main = [...scripts].find(([, url]) => url.endsWith('/main.jellyfin.bundle.js'));
+  if (main) {
+    const { scriptSource } = await session.send('Debugger.getScriptSource', { scriptId: main[0] });
+    const offset = scriptSource.indexOf('console.error("HLS Error: Type: "');
+    if (offset >= 0) {
+      const prefix = scriptSource.slice(0, offset);
+      const { breakpointId } = await session.send('Debugger.setBreakpoint', { location: {
+        scriptId: main[0], lineNumber: prefix.split('\n').length - 1, columnNumber: offset - prefix.lastIndexOf('\n') - 1,
+      } });
+      breakpoint = breakpointId;
+    }
+  }
+  // Called only after real decoding, position progress and session teardown.
+  return async () => {
+    await session.detach();
+    if (!errors.length) return;
+    t.diagnostic(JSON.stringify({ errors: errors.length, verified, segment, probe: !!breakpoint }));
+    if (verified === 1 && errors.length === 1 && segment && errors[0].location().url === main?.[1]) {
+      recovered.add(errors[0]);
+      t.diagnostic('Jellyfin Web recovered from its isolated HLS worker bootstrap error using inline demuxing');
+    }
+  };
 }

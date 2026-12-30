@@ -21,7 +21,7 @@ test('Jellyfin Web uses one universal audio session for HLS playback, reporting 
   await page.locator('button[aria-controls="library-view-menu"]').click();
   await page.getByRole('menuitem', { name: 'Songs', exact: true }).click();
   const universal = new RegExp('/Audio/' + track + '/universal$', 'iu');
-  await observeHlsPlayback(t, page, origin);
+  const verifyPlayback = await observeHlsPlayback(t, page, origin);
   const [head, master, variant, segment, started] = await Promise.all([
     wait('HEAD', universal), wait('GET', universal), wait('GET', /\/main\.m3u8$/iu),
     wait('GET', /\/hls1\/main\/\d+\.(ts|mp4)$/iu), wait('POST', /\/Sessions\/Playing$/iu),
@@ -67,6 +67,7 @@ test('Jellyfin Web uses one universal audio session for HLS playback, reporting 
   const idle = await read();
   assert.equal(idle.NowPlayingItem, undefined);
   assert.equal(idle.TranscodingInfo, undefined);
+  await verifyPlayback();
   check({ track, encoding: active.TranscodingInfo, files: media.files });
 });
 
@@ -99,7 +100,7 @@ for (const { mode, title, section, reason, description } of cases) {
       const target = new URL(response.url());
       return target.origin === origin && response.request().method() === 'POST' && path.test(target.pathname);
     });
-    await observeHlsPlayback(t, page, origin);
+    const verifyPlayback = await observeHlsPlayback(t, page, origin);
     const [info, started] = await Promise.all([
       posted(/\/PlaybackInfo$/iu), posted(/\/Sessions\/Playing$/iu),
       page.locator('#itemDetailPage:visible .btnPlay:visible').first().click(),
@@ -183,6 +184,7 @@ for (const { mode, title, section, reason, description } of cases) {
     assert.equal(after.Id, sessionId);
     assert.equal(after.NowPlayingItem, undefined);
     assert.equal(after.TranscodingInfo, undefined);
+    await verifyPlayback();
     check({ mode, movie, target, original: media.preparation.original, encoding, files: media.files });
   });
 }
