@@ -51,13 +51,18 @@ async function smokeRuntime(root: string) {
   for (const filename of ['prepare-instance.ts', 'plan-storage.ts', 'migrate-instance.ts', 'emby.ts', 'import-jellyfin.ts', 'export-jellyfin.ts']) {
     assert.match(await nodeCommand([path.join(root, 'tools/database', filename), '--help'], { cwd: root }), /Usage:/u);
   }
+  for (const action of ['instance-send', 'instance-receiver']) {
+    const help = await nodeCommand([path.join(root, 'tools/database/stream-jellyfin.ts'), action, '--help'], { cwd: root });
+    assert.ok(help.includes(action + ' --'), 'Missing offline instance transfer help for ' + action);
+  }
   assert.match(await nodeCommand([path.join(root, 'tools/publish-target.ts'), '--help'], { cwd: root }), /Usage:/u);
   // Resolve validate-reference's runtime imports before its documented argument guard.
   await assert.rejects(nodeCommand([path.join(root, 'tools/database/validate-reference.ts')], { cwd: root }),
     (error: { message: string | string[]; }) => error.message.includes('SOURCE_SQLITE NEW_EVIDENCE_DIRECTORY'));
   const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith('MEDIAMANAGER_')));
   await assert.rejects(nodeCommand([path.join(root, 'src/main.js')], { cwd: root, env: environment }),
-    (error: { message: string | string[]; }) => error.message.includes('MEDIAMANAGER_POSTGRES is required'));
+    (error: Error) => error.message.includes('Set MEDIAMANAGER_POSTGRES to the PostgreSQL connection URL') &&
+      error.message.includes('First setup needs a database role that can create a schema'));
   return { dependencies, sdkExports: Object.keys(sdk.exports), plugins,
     nativeImageBindings: true, bootstrapConfigurationGuard: true, databaseCliHelp: true };
 }

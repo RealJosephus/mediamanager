@@ -9,6 +9,7 @@ import { canonicalNativeSqliteSchema } from '../../src/database/sqlite-schema.js
 import { discoverInstanceState } from '../../src/migration/instance-state.js';
 import { startProductionInstance } from '../../src/main.js';
 import { importJellyfinSqlite } from '../database/import-jellyfin.ts';
+import { verifyManagedInstall } from './release-managed.mts';
 
 // Run from the relocated, offline-installed delivery on an isolated CI database.
 const temporary = process.env.RUNNER_TEMP;
@@ -35,6 +36,7 @@ await importJellyfinSqlite(['--source', filename, '--instance-binding', binding,
 const app = await startProductionInstance({ environment: { ...process.env, MEDIAMANAGER_INSTANCE: instance,
   MEDIAMANAGER_POSTGRES: process.env.MEDIAMANAGER_TEST_POSTGRES, MEDIAMANAGER_POSTGRES_SCHEMA: schema,
   JELLYFIN_FFMPEG: process.env.MEDIAMANAGER_FFMPEG } });
+let health;
 try {
   const listener = app.networkHost.listeners.find(listener => listener.scheme === 'http');
   assert.ok(listener, 'The released server must bind an HTTP listener.');
@@ -56,6 +58,8 @@ try {
   assert.equal(wasm.headers.get('content-type'), 'application/wasm');
   assert.equal((await wasm.arrayBuffer()).byteLength, manifest.members[module].bytes);
   assert.equal(candidate.commit, process.env.GITHUB_SHA);
-  await writeFile(new URL('../../.test-output/health-receipt.json', import.meta.url),
-    JSON.stringify({ candidate, platform: process.platform, status: response.status, body }) + '\n', { flag: 'wx' });
+  health = { candidate, platform: process.platform, status: response.status, body };
 } finally { await app.close(); }
+const managed = await verifyManagedInstall(temporary, schema);
+await writeFile(new URL('../../.test-output/health-receipt.json', import.meta.url),
+  JSON.stringify({ ...health, managed }) + '\n', { flag: 'wx' });
