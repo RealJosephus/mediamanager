@@ -59,7 +59,9 @@ test('hosted Emby Web intersects movie genres, studios and tags and clears the l
   const select = async (field: string, label: string, choice: string, expected: string[]) => {
     progress.phase = 'select ' + choice;
     await open();
-    await filters.locator('select.' + label).click();
+    // Emby's multi-select opens its action sheet from the label. The nested
+    // select is deliberately excluded from pointer hit testing.
+    await filters.locator('label.selectLabel').filter({ has: page.locator('select.' + label) }).click();
     const item = sheet.filter({ hasText: choice }).first();
     await item.waitFor();
     selected.push(field);
