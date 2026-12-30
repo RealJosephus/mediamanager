@@ -2,11 +2,13 @@ import { failureProperty } from '../../src/core/operation-failure.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { exchangeFixture, exchangeId, stoppedEmby, withCatalog } from './emby-exchange-fixture.ts';
 import { toBlob } from '../../src/migration/emby/format.js';
+import { exists, fileHash, stateDirectory } from '../../src/migration/emby/files.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { dropPostgresTestDatabase, postgresTestConnectionString } from '../database/postgres-fixture.ts';
 export const requiredValidationServices = ['postgres'];
@@ -17,8 +19,9 @@ const oldSpaceMiB = 256;
 const maxRssMiB = 768;
 const stages = ['catalogs-read', 'baseline-loaded', 'changes-indexed', 'target-committed', 'receipts-written', 'publication-ready', 'exit'];
 
-test(
-  'the ordinary Emby operator CLI imports and returns 100000 long descriptions in separate new processes',
+for (const reuse of [false, true]) test(
+  reuse ? 'one-volume Emby handoff returns 100000 long descriptions with no catalog or unchanged text in its receipts'
+    : 'the ordinary Emby operator CLI imports and returns 100000 long descriptions in separate new processes',
   {
     timeout: 1200000,
   },
@@ -35,6 +38,12 @@ test(
     for (let id = 1; id <= count; id++) insert.run(id, toBlob(exchangeId(id)), 'Movie ' + id, overview + id);
     fixture.emby.exec('COMMIT');
     const source = await stoppedEmby(fixture);
+    const artwork = path.join(source, 'metadata'), catalog = path.join(source, 'data/library.db');
+    const original = reuse && await fileHash(catalog);
+    if (reuse) {
+      await mkdir(artwork);
+      await writeFile(path.join(artwork, 'poster.png'), 'keep this one volume');
+    }
     const manager = path.join(fixture.directory, 'manager'),
       returned = path.join(fixture.directory, 'returned');
     t.diagnostic(JSON.stringify({ oldSpaceMiB, maxRssMiB, rows: count, descriptionBytes: count * overview.length }));
@@ -51,6 +60,7 @@ test(
         direction,
         '--source',
         input,
+        ...reuse ? ['--metadata', 'reuse', ...direction === 'export' ? ['--template', source] : []] : [],
         '--output',
         output,
         '--schema',
@@ -90,6 +100,26 @@ test(
       t.diagnostic(JSON.stringify({ phase: direction, completed: true, sourceRecords, targetRecords }));
       assert.equal(sourceRecords, count);
       assert.equal(targetRecords, count);
+      if (reuse) {
+        const state = path.join(output, stateDirectory);
+        assert.equal(await exists(path.join(state, 'source-metadata')), false);
+        assert.equal(await exists(path.join(state, 'origin/data/data/jellyfin.db')), false);
+        assert.equal(await exists(path.join(state, 'origin/data/library.db')), false);
+        assert.equal(await exists(path.join(state, 'origin/data/users.db')), false);
+        assert.equal(await exists(path.join(output, 'data/data/jellyfin.db')), false);
+        assert.equal(await exists(path.join(output, direction === 'import' ? 'data/metadata' : 'metadata')), false);
+        assert.equal(await readFile(path.join(artwork, 'poster.png'), 'utf8'), 'keep this one volume');
+        assert.equal(await fileHash(catalog), original);
+        let differences = 0;
+        for (const file of await readdir(state)) {
+          if (!/^(source|target)-\d+\.json$/u.test(file)) continue;
+          const bytes = await readFile(path.join(state, file));
+          assert.ok(!bytes.includes(overview), 'An unchanged overview was written into the handoff receipt');
+          differences += bytes.length;
+        }
+        t.diagnostic(JSON.stringify({ direction, nativeBytes: (await stat(catalog)).size, differenceBytes: differences }));
+        assert.ok(differences < count * overview.length);
+      }
     }
     withCatalog(returned, 'emby', (db) => {
       assert.equal(db.prepare('SELECT COUNT(*) AS n FROM MediaItems').get()!.n, count);

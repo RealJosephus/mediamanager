@@ -1,9 +1,18 @@
 import { channel } from 'node:diagnostics_channel';
+import { statfsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname } from 'node:path';
 import { getHeapStatistics } from 'node:v8';
 import { isMainThread, Worker, workerData } from 'node:worker_threads';
 
 const intervalMs = 20;
 if (isMainThread) {
+  const output = dirname(process.argv[process.argv.indexOf('--output') + 1]);
+  function free(folder: string) {
+    const fs = statfsSync(folder, { bigint: true });
+    return fs.bavail * fs.bsize;
+  }
+  const start = free(output), temp = free(tmpdir());
   const peak = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   const sampler = new Worker(new URL(import.meta.url), { workerData: peak.buffer, execArgv: [] });
   sampler.unref();
@@ -13,6 +22,9 @@ if (isMainThread) {
     const phasePeakRssKiB = Math.max(currentKiB, Atomics.exchange(peak, 0, currentKiB));
     process.stderr.write('EXCHANGE_MEMORY ' + JSON.stringify({
       stage, heapUsed, rss, phasePeakRssKiB, intervalMs,
+      // Free-space deltas include other jobs and open temporary files.
+      // Workspace and temp may share a volume. Never add the two figures.
+      workspaceDelta: String(start - free(output)), temporaryDelta: String(temp - free(tmpdir())),
       peakRssKiB: process.resourceUsage().maxRSS, heapLimit: getHeapStatistics().heap_size_limit,
     }) + '\n');
   }
