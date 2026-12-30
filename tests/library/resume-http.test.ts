@@ -139,7 +139,7 @@ async function setup(t: import('node:test').TestContext, dialect: string) {
   await runtime.users.updateConfiguration(viewer.Id, { ...requireFixture(await runtime.users.getUser(viewer.Id), 'persisted test user').Configuration,
     LatestItemsExcludes: [] });
   await runtime.users.updatePolicy(viewer.Id, { ...requireFixture(await runtime.users.getUser(viewer.Id), 'persisted test user').Policy,
-    EnableAllFolders: false, EnabledFolders: [ids.movies] });
+    EnableAllFolders: false, EnabledFolders: [ids.movies], EnableLiveTvAccess: true });
 
   const origin = `http://127.0.0.1:${runtime.networkHost.listeners.find(entry => entry.scheme === 'http' && entry.bound)!.port}`;
   const authorization = (token: undefined | string) => `MediaBrowser Client="ResumeTest", Device="Test", DeviceId="resume-device", Version="1"${token ? `, Token="${token}"` : ''}`;
@@ -193,6 +193,12 @@ resumeTest('Disconnecting library readers cancels blocked catalog queries before
       `/Movies/Recommendations?UserId=${viewer.Id}`, '/Items/Latest?IncludeItemTypes=Movie',
       `/Users/${viewer.Id}/Items/Latest?ParentId=${ids.movieFolder}`,
       `/emby/Users/${viewer.Id}/Items/Latest?ParentId=${ids.movieFolder}`,
+      '/LiveTv/Channels', '/emby/LiveTv/Channels', '/emby/LiveTv/EPG', '/emby/LiveTv/ChannelTags',
+      '/emby/LiveTv/ChannelTags/Prefixes', `/LiveTv/Channels/${ids.primary}`,
+      '/LiveTv/Programs', '/emby/LiveTv/Programs', `/LiveTv/Programs/${ids.primary}`,
+      `/LiveTv/Programs/Recommended?IsAiring=true&UserId=${viewer.Id}`,
+      ...['', '/emby'].map(prefix => ({ route: `${prefix}/LiveTv/Programs`,
+        body: { UserId: viewer.Id, ChannelIds: [ids.primary], Limit: 10 } })),
       '/UserViews', `/emby/Users/${viewer.Id}/Views`,
       '/UserViews/GroupingOptions', `/Users/${viewer.Id}/GroupingOptions`,
       '/Items/Root', `/Users/${viewer.Id}/Items/Root`, '/Items/00000000000000000000000000000000',

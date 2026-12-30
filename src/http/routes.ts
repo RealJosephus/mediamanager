@@ -64,15 +64,15 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   queryItemTypes(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; signal: AbortSignal }, page: ReturnType<typeof embyListOptions>): PromiseLike<ItemQueryResult>;
   queryItemPrefixes(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; signal: AbortSignal }, page?: EmbyTagPage): unknown;
   queryEmbyFacets(input: URLSearchParams, options: UserOptions & { isApiKey?: boolean; signal: AbortSignal }, page: EmbyFacetPage): PromiseLike<ItemQueryResult>;
-  queryRecommendedPrograms(input: DomainQuery, options: UserOptions): unknown;
-  queryLiveTvChannels(input: DomainQuery, options: UserOptions): unknown;
+  queryRecommendedPrograms(input: DomainQuery, options: UserOptions & { signal: AbortSignal }): unknown;
+  queryLiveTvChannels(input: DomainQuery, options: UserOptions & { signal: AbortSignal }): unknown;
   queryLiveTvChannelTags(input: DomainQuery, options: UserOptions & { signal: AbortSignal }, page: EmbyTagPage, prefixes?: boolean): unknown;
-  queryLiveTvGuide(channels: DomainQuery, programs: DomainQuery, options: UserOptions): unknown;
+  queryLiveTvGuide(channels: DomainQuery, programs: DomainQuery, options: UserOptions & { signal: AbortSignal }): unknown;
   getLiveTvView(options: UserOptions & { includeChannelTags: boolean; signal: AbortSignal }): Promise<{ view: unknown; hasChannelTags: boolean }>;
-  queryLiveTvPrograms(input: DomainQuery, options: UserOptions): unknown;
+  queryLiveTvPrograms(input: DomainQuery, options: UserOptions & { signal: AbortSignal }): unknown;
   getItem(id: string | undefined, options: UserOptions & { embyClient?: boolean; signal?: AbortSignal }): unknown;
   updateEmbyAlbumPreference(id: string, user: UserSnapshot, change: SpokenPreference): PromiseLike<boolean>;
-  getLiveTvProgram(id: string, options: UserOptions): unknown;
+  getLiveTvProgram(id: string, options: UserOptions & { signal: AbortSignal }): unknown;
   queryUpcomingEpisodes(input: DomainQuery, options: UserOptions & { signal: AbortSignal }): unknown;
   queryNextUpEpisodes(input: DomainQuery, options: UserOptions & { signal: AbortSignal }): unknown;
   queryEmbyContinuation(kind: 'series' | 'album', id: string | null | undefined, input: DomainQuery,
@@ -634,8 +634,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     }
     const user = await optionalRequestUser(context);
     requireSupportedDtoFields(input, 'Live TV');
-    return library.queryRecommendedPrograms(input, { user });
-  }, { policy: 'LiveTvAccess' });
+    return library.queryRecommendedPrograms(input, { user, signal: context.signal });
+  }, { policy: 'LiveTvAccess', abortOnDisconnect: true });
   add('GET', '/Channels', async context => {
     const input: Record<string, unknown> = {}, errors: Record<string, string[]> = {};
     let failure: BindingError | undefined;
@@ -685,23 +685,24 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       const fields = commaEnums(context, 'programFields', controllerItemFields).filter(value => typeof value === 'string');
       requireSupportedDtoFields({ fields }, 'Live TV');
       const programs = { ...controllerDtoOptions(context), fields, ...embyGuideWindow(context.query) };
-      return embyTvPage(await library.queryLiveTvGuide({ ...input, addcurrentprogram: boolean(context, 'addCurrentProgram', false) }, programs, { user }));
+      return embyTvPage(await library.queryLiveTvGuide({ ...input, addcurrentprogram: boolean(context, 'addCurrentProgram', false) }, programs, { user, signal: context.signal }));
     }
-    const result = await library.queryLiveTvChannels(input, { user });
+    const result = await library.queryLiveTvChannels(input, { user, signal: context.signal });
     return context.embyClient ? embyTvPage(result) : result;
   };
-  add('GET', '/LiveTv/EPG', context => context.embyClient ? liveTvChannelPage(context, 'guide') : notFound());
+  add('GET', '/LiveTv/EPG', context => context.embyClient ? liveTvChannelPage(context, 'guide') : notFound(),
+    { abortOnDisconnect: true });
   add('GET', '/LiveTv/ChannelTags', context => context.embyClient ? liveTvChannelPage(context, 'tags') : notFound(),
     { abortOnDisconnect: true });
   add('GET', '/LiveTv/ChannelTags/Prefixes', context => context.embyClient ? liveTvChannelPage(context, 'prefixes') : notFound(),
     { abortOnDisconnect: true });
   add('GET', '/LiveTv/Channels', context => liveTvChannelPage(context, 'channels'),
-    { policy: context => context.embyClient ? 'Default' : 'LiveTvAccess' });
+    { abortOnDisconnect: true, policy: context => context.embyClient ? 'Default' : 'LiveTvAccess' });
   add('GET', '/LiveTv/Channels/{channelId}', async context => {
     const id = guid(context, 'channelId');
-    try { return await library.getItem(id, { user: await optionalRequestUser(context) }); }
+    try { return await library.getItem(id, { user: await optionalRequestUser(context), signal: context.signal }); }
     catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
-  }, { policy: 'LiveTvAccess' });
+  }, { policy: 'LiveTvAccess', abortOnDisconnect: true });
   add('GET', '/LiveTv/Programs', async context => {
     // The series page also asks for a schedule when the account cannot use TV.
     // No program query or library lookup is allowed for that viewer.
@@ -716,9 +717,9 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     for (const name of ['isAiring', 'hasAired', 'isSeries', 'isMovie', 'isNews', 'isKids', 'isSports']) input[name.toLowerCase()] = boolean(context, name);
     for (const name of ['minStartDate', 'maxStartDate', 'minEndDate', 'maxEndDate']) input[name.toLowerCase()] = dateTime(context, name, { repositoryUtc: true });
     requireSupportedDtoFields(input, 'Live TV');
-    const result = await library.queryLiveTvPrograms(input, { user: await optionalRequestUser(context) });
+    const result = await library.queryLiveTvPrograms(input, { user: await optionalRequestUser(context), signal: context.signal });
     return context.embyClient ? embyTvPage(result) : result;
-  }, { policy: context => context.embyClient ? 'Default' : 'LiveTvAccess' });
+  }, { abortOnDisconnect: true, policy: context => context.embyClient ? 'Default' : 'LiveTvAccess' });
   add('POST', '/LiveTv/Programs', async context => {
     if (tvRestricted(context)) return { Items: [], TotalRecordCount: 0 };
     const input = context.body;
@@ -728,14 +729,14 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     }
     const effectiveUserId = input.userid ?? (!context.auth.IsAdministrator && !context.auth.IsApiKey ? context.auth.UserId : null);
     requireSupportedDtoFields({ fields: input.fields ?? [] }, 'Live TV');
-    const result = await library.queryLiveTvPrograms(input, { user: effectiveUserId ? await users.getUser(effectiveUserId) : null });
+    const result = await library.queryLiveTvPrograms(input, { user: effectiveUserId ? await users.getUser(effectiveUserId) : null, signal: context.signal });
     return context.embyClient ? embyTvPage(result) : result;
-  }, { policy: context => context.embyClient ? 'Default' : 'LiveTvAccess',
+  }, { abortOnDisconnect: true, policy: context => context.embyClient ? 'Default' : 'LiveTvAccess',
     ...programsBodyBinding({ sortNames: itemSortNames, fields: controllerItemFields, imageTypes: itemImageTypes }) });
   add('GET', '/LiveTv/Programs/{programId}', async context => {
     if (!clrTrim(context.params.programId)) throw new BindingError('programId', 'The programId field is required.');
-    return await library.getLiveTvProgram(context.params.programId, { user: await optionalRequestUser(context) }) ?? notFound();
-  }, { policy: 'LiveTvAccess' });
+    return await library.getLiveTvProgram(context.params.programId, { user: await optionalRequestUser(context), signal: context.signal }) ?? notFound();
+  }, { policy: 'LiveTvAccess', abortOnDisconnect: true });
   add('GET', '/Shows/Upcoming', async context => {
     const input = {
       ...controllerDtoOptions(context),

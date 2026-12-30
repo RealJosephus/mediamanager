@@ -1628,11 +1628,14 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     // A latest-media page may project the same item more than once. Prefetch
     // caches by identity; repeated requests must not multiply its child counts.
     items = [...new Map(items.map(item => [idKey(item.Id), item])).values()];
+    const scope = this.#stateScopes.getStore();
+    const signal = scope?.active ? scope.signal : undefined;
+    signal?.throwIfAborted();
     const programs = items.filter(item => item.Type === 'LiveTvProgram');
-    if (programs.length) state.dtoProgramRecordingInfo = await queryPostgresProgramRecordingInfo(state.db, programs.map(item => item.Id));
+    if (programs.length) state.dtoProgramRecordingInfo = await queryPostgresProgramRecordingInfo(state.db, programs.map(item => item.Id), signal);
     const channels = items.filter(item => item.Type === 'LiveTvChannel');
     if (channels.length && selected.addCurrentProgram !== false) {
-      await this.#prefetchCurrentProgramDtos(channels, state, user, selected);
+      await this.#prefetchCurrentProgramDtos(channels, state, user, selected, signal);
     }
     if (artistBatch) {
       const names = [...new Set(items.flatMap(item => ['Audio', 'AudioBook', 'MusicAlbum', 'MusicVideo'].includes(item.Type)
@@ -1918,8 +1921,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return result;
   }
 
-  async queryRecommendedPrograms(input: LiveTvItemsInput = {}, { user = null }: UserQueryOptions = {}) {
-    return this.#queryLiveTvPrograms(input, { user, recommended: true });
+  async queryRecommendedPrograms(input: LiveTvItemsInput = {}, { user = null, signal }: UserRequestOptions = {}) {
+    return this.#queryLiveTvPrograms(input, { user, signal, recommended: true });
   }
 
   async getInternalLiveTvFolder() {
@@ -1929,18 +1932,18 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     });
   }
 
-  async #prefetchCurrentProgramDtos(channels: readonly NativeItemEntity[], state: LibraryQueryState, user: LibraryUser | null | undefined, selected: DtoSelection) {
-    const db = state.db, navigationRows = await loadPostgresNavigationRows(db);
-    const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows });
+  async #prefetchCurrentProgramDtos(channels: readonly NativeItemEntity[], state: LibraryQueryState, user: LibraryUser | null | undefined, selected: DtoSelection, signal?: AbortSignal) {
+    const db = state.db, navigationRows = await loadPostgresNavigationRows(db, undefined, { signal });
+    const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows, signal });
     const root = await this.userViews.global('livetv', this.options.localization?.text('HeaderLiveTV') ?? 'Live TV', db, navigation);
     const { topParentIds: _topParents, libraryTopParentIds: _libraries, ...visibility } = await this.#postgresVisibility(navigation, user) ?? {};
-    const winners = await queryPostgresCurrentPrograms(db, channels.map(item => item.Id), { rootId: root.Id, userId: user?.Id, visibility });
+    const winners = await queryPostgresCurrentPrograms(db, channels.map(item => item.Id), { rootId: root.Id, userId: user?.Id, visibility, signal });
     state.dtoCurrentPrograms = new Map();
     if (!winners.length) return;
     const programState = await this.#loadPostgresItemState(db, [...winners.map(item => item.id), ...channels.map(item => item.Id)], user,
-      { navigationRows });
+      { navigationRows, signal });
     const candidates = winners.map(item => programState.byId.get(idKey(item.id))).filter(hasItem);
-    const visible = await this.#filterPostgresStandalonePage(db, candidates, user, programState);
+    const visible = await this.#filterPostgresStandalonePage(db, candidates, user, programState, { signal });
     const options = { ...selected, fields: new Set(selected.fields) };
     for (const field of ['candelete', 'candownload', 'displaypreferencesid', 'etag']) options.fields.delete(field);
     await this.#prefetchPostgresDtos(visible, programState, user, options);
@@ -1973,11 +1976,11 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     const navigationRows = await loadPostgresNavigationRows(db, undefined, { signal });
     const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows, signal });
     const root = await this.userViews.global('livetv', this.options.localization?.text('HeaderLiveTV') ?? 'Live TV', db, navigation);
-    return { navigationRows, rootId: root.Id, userId: user?.Id, visibility: await this.#channelVisibility(navigation, user) };
+    return { navigationRows, signal, rootId: root.Id, userId: user?.Id, visibility: await this.#channelVisibility(navigation, user) };
   }
 
-  async queryLiveTvChannels(input: LiveTvItemsInput = {}, { user = null }: UserQueryOptions = {}) {
-    return this.#runWithStates(async db => this.#liveTvChannels(db, input, user, await this.#liveTvScope(db, user)));
+  async queryLiveTvChannels(input: LiveTvItemsInput = {}, { user = null, signal }: UserRequestOptions = {}) {
+    return this.#runWithStates(async db => this.#liveTvChannels(db, input, user, await this.#liveTvScope(db, user, signal)), { signal });
   }
 
   async queryLiveTvChannelTags(input: LiveTvItemsInput, { user = null, signal }: ItemQueryRequestOptions,
@@ -1990,11 +1993,11 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   }
 
   async #liveTvChannels(db: PostgresDatabase, input: LiveTvItemsInput, user: LibraryUser | null, scope: LiveTvReadScope) {
-    const { navigationRows } = scope;
+    const { navigationRows, signal } = scope;
     const page = await queryPostgresChannels(db, input, scope);
-    const state = await this.load(db, user, { baseRows: await loadPostgresPageGraph(db, page.rows, navigationRows) });
+    const state = await this.load(db, user, { baseRows: await loadPostgresPageGraph(db, page.rows, navigationRows, { signal }), signal });
     const selected = page.rows.map(row => state.byId.get(idKey(row.Id))).filter(hasItem);
-    const visible = await this.#filterPostgresStandalonePage(db, selected, user, state);
+    const visible = await this.#filterPostgresStandalonePage(db, selected, user, state, { signal });
     const options = dtoOptions(input);
     for (const field of ['candelete', 'candownload', 'displaypreferencesid', 'etag']) options.fields.delete(field);
     await this.#prefetchPostgresDtos(visible, state, user, options);
@@ -2003,11 +2006,11 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return { Items: items, TotalRecordCount: page.total, StartIndex: input.startindex ?? 0 };
   }
 
-  async queryLiveTvGuide(channels: LiveTvItemsInput, programs: LiveTvItemsInput, { user = null }: UserQueryOptions = {}) {
+  async queryLiveTvGuide(channels: LiveTvItemsInput, programs: LiveTvItemsInput, { user = null, signal }: UserRequestOptions = {}) {
     return this.#runWithStates(async db => {
       // Keep channel paging, visibility and program projection in one read. Empty channel
       // selectors mean "all" to the repository, so never issue one for an empty page.
-      const scope = await this.#liveTvScope(db, user);
+      const scope = await this.#liveTvScope(db, user, signal);
       const page = await this.#liveTvChannels(db, channels, user, scope);
       const Items = page.Items.map(Channel => ({ Channel, Programs: new Array<ItemDto>() }));
       if (Items.length) {
@@ -2017,30 +2020,30 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         for (const program of schedule.Items) if (program.ChannelId) byChannel.get(idKey(program.ChannelId))?.push(program);
       }
       return { Items, TotalRecordCount: page.TotalRecordCount };
-    });
+    }, { signal });
   }
 
-  async queryLiveTvPrograms(input: LiveTvItemsInput = {}, { user = null }: UserQueryOptions = {}) {
-    return this.#queryLiveTvPrograms(input, { user });
+  async queryLiveTvPrograms(input: LiveTvItemsInput = {}, { user = null, signal }: UserRequestOptions = {}) {
+    return this.#queryLiveTvPrograms(input, { user, signal });
   }
 
-  async #queryLiveTvPrograms(input: LiveTvItemsInput, { user = null, recommended = false }: UserQueryOptions & { recommended?: boolean }) {
-    return this.#runWithStates(async db => this.#liveTvPrograms(db, input, user, await this.#liveTvScope(db, user), recommended));
+  async #queryLiveTvPrograms(input: LiveTvItemsInput, { user = null, signal, recommended = false }: UserRequestOptions & { recommended?: boolean }) {
+    return this.#runWithStates(async db => this.#liveTvPrograms(db, input, user, await this.#liveTvScope(db, user, signal), recommended), { signal });
   }
 
   async #liveTvPrograms(db: PostgresDatabase, input: LiveTvItemsInput, user: LibraryUser | null, scope: LiveTvReadScope, recommended: boolean) {
-    const { navigationRows } = scope;
+    const { navigationRows, signal } = scope;
     let query = input;
     if (!recommended) {
       const { libraryseriesid, seriestimerid, ...filters } = input;
       query = filters;
       if (hasStringId(libraryseriesid)) {
         query.isseries = true;
-        const [series] = await loadPostgresRowsByIds(db, [libraryseriesid]);
+        const [series] = await loadPostgresRowsByIds(db, [libraryseriesid], { signal });
         if (series?.Type === 'MediaBrowser.Controller.Entities.TV.Series') query.name = series.Name;
       }
       if (seriestimerid && clrTrim(seriestimerid)) {
-        const external = await queryPostgresSeriesTimerProgramFilter(db, seriestimerid);
+        const external = await queryPostgresSeriesTimerProgramFilter(db, seriestimerid, signal);
         if (external === null) return { Items: [], TotalRecordCount: 0, StartIndex: 0 };
         query.externalseriesid = external;
       }
@@ -2056,15 +2059,15 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }, async ({ rows }) => {
       if (!rows.length) return;
       selectedCount += rows.length;
-      const channels = await loadPostgresRowsByIds(db, [...new Set(rows.map(row => row.ChannelId).filter(nonemptyId))]);
+      const channels = await loadPostgresRowsByIds(db, [...new Set(rows.map(row => row.ChannelId).filter(nonemptyId))], { signal });
       const state = await this.load(db, user, {
-        baseRows: await loadPostgresPageGraph(db, rows, [...navigationRows, ...channels]),
+        baseRows: await loadPostgresPageGraph(db, rows, [...navigationRows, ...channels], { signal }), signal,
       });
       await withCleanup(async () => {
         const selected = rows.map(row => state.byId.get(idKey(row.Id))).filter(hasItem);
         // DTO visibility follows the manager's Take. Filtering can shorten
         // the response without changing the repository count.
-        const visible = await this.#filterPostgresStandalonePage(db, selected, user, state);
+        const visible = await this.#filterPostgresStandalonePage(db, selected, user, state, { signal });
         await this.#prefetchPostgresDtos(visible, state, user, options);
         for (const item of visible) items.push(await projectItem(item, state, user, options, this.options));
       }, [() => state.dispose({ session: db })], 'Live TV program page cleanup failed.');
@@ -2073,25 +2076,23 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       ? selectedCount : total, StartIndex: input.startindex ?? 0 };
   }
 
-  async getLiveTvProgram(id: unknown, { user = null }: UserQueryOptions = {}) {
+  async getLiveTvProgram(id: unknown, { user = null, signal }: UserRequestOptions = {}) {
     let normalized;
     try { normalized = nativeGuid(id); }
     catch { throw libraryError(500, 'Invalid program id.'); }
     return this.#runWithStates(async db => {
-      const [row] = await loadPostgresRowsByIds(db, [normalized]);
-      if (!row || hasStringId(row.ChannelId) && await channelDisabled(db, idKey(row.ChannelId))) return null;
+      const [row] = await loadPostgresRowsByIds(db, [normalized], { signal });
+      if (!row || hasStringId(row.ChannelId) && await channelDisabled(db, idKey(row.ChannelId), signal)) return null;
       const related = hasStringId(row.ChannelId) ? [row.ChannelId] : [];
-      const navigationRows = user ? await loadPostgresNavigationRows(db) : [];
-      const state = await this.#loadPostgresItemState(db, [normalized, ...related], user, { navigationRows });
+      const navigationRows = user ? await loadPostgresNavigationRows(db, undefined, { signal }) : [];
+      const state = await this.#loadPostgresItemState(db, [normalized, ...related], user, { navigationRows, signal });
       const item: RecordingMetadataEntity | undefined = state.byId.get(idKey(normalized));
       if (!item || item.Type !== 'LiveTvProgram') return null;
       if (user && !await this.isItemVisible(item, user, state)) return null;
       const options = dtoOptions({}, true);
       await this.#prefetchPostgresDtos([item], state, user, options);
-      const result = await projectItem(item, state, user, options, this.options);
-      const recordings = await queryPostgresProgramRecordingInfo(db, [item.Id]);
-      return Object.assign(result, recordings.get(idKey(item.Id)));
-    });
+      return projectItem(item, state, user, options, this.options);
+    }, { signal });
   }
 
   async loadLiveTvTimerProgramDtos(ids: readonly string[]) {

@@ -19,26 +19,26 @@ type RecordingLookupRow = {
 };
 
 /** Select a series filter by its public id without loading the saved collection. */
-export async function queryPostgresSeriesTimerProgramFilter(database: PostgresDatabase, id: string) {
+export async function queryPostgresSeriesTimerProgramFilter(database: PostgresDatabase, id: string, signal?: AbortSignal) {
   const state = `${q(database.controlSchema)}.state`;
   const metadata = (await database.client.query<{ version: unknown; count: PostgresCount; fault: boolean }>({ text: `SELECT
     value::jsonb->'version' AS version,
     jsonb_array_length(value::jsonb->'seriesTimers'->'rows') AS count,
     EXISTS (SELECT 1 FROM jsonb_array_elements(value::jsonb->'seriesTimers'->'rows') entry WHERE entry = 'null'::jsonb) AS fault
-    FROM ${state} WHERE key = $1`, values: [liveTvStateKey] })).rows[0];
+    FROM ${state} WHERE key = $1`, signal, values: [liveTvStateKey] })).rows[0];
   if (metadata && metadata.version !== liveTvStateVersion) throw libraryError(500, 'Unsupported Live TV state format.');
   if (metadata?.fault) throw libraryError(500, 'Invalid null Live TV state entry.');
   if (!Number(metadata?.count) || !/^[a-f0-9]{32}$/iu.test(id)) return null;
   let collation: LiveTvCollation | undefined, primaryError: unknown;
   try {
-    collation = await resolvePostgresSearchCollation(database, 'und', { numeric: true });
+    collation = await resolvePostgresSearchCollation(database, 'und', { numeric: true, signal });
     const sql = nativeTextSql(database.schemaName);
     const name = `replace(replace(${sql.projection("decode(entry.value->>'name', 'hex')")}, chr(1) || '0', ''), chr(1) || '1', '')`;
     const result = await database.client.query<{ series_id: string | null }>({ text: `SELECT entry.value->>'seriesId' AS series_id
       FROM ${state} saved, jsonb_array_elements(saved.value::jsonb->'seriesTimers'->'rows') WITH ORDINALITY entry(value, ordinal)
       WHERE key = $1 AND entry.value->>'internalId' = $2
       ORDER BY ${name} COLLATE ${q(collation.schema)}.${q(collation.name)} ASC NULLS FIRST, entry.ordinal LIMIT 1`,
-    values: [liveTvStateKey, id.toLowerCase()] });
+    signal, values: [liveTvStateKey, id.toLowerCase()] });
     const value = result.rows[0] && string(result.rows[0].series_id);
     return value != null && clrTrim(value) ? value : null;
   } catch (error) { primaryError = error; throw error; }
@@ -46,7 +46,7 @@ export async function queryPostgresSeriesTimerProgramFilter(database: PostgresDa
 }
 
 /** Resolve only the DTO page. Timer matching and stable winners stay in SQL. */
-export async function queryPostgresProgramRecordingInfo(database: PostgresDatabase, ids: readonly string[]): Promise<Map<string, ProgramRecordingInfo>> {
+export async function queryPostgresProgramRecordingInfo(database: PostgresDatabase, ids: readonly string[], signal?: AbortSignal): Promise<Map<string, ProgramRecordingInfo>> {
   if (!ids.length) return new Map();
   const state = `${q(database.controlSchema)}.state`, items = `${q(database.schemaName)}.${q('BaseItems')}`;
   const sql = nativeTextSql(database.schemaName);
@@ -54,12 +54,12 @@ export async function queryPostgresProgramRecordingInfo(database: PostgresDataba
       value::jsonb->'version' AS version,
       jsonb_array_length(value::jsonb->'timers'->'rows') AS timers,
       jsonb_array_length(value::jsonb->'seriesTimers'->'rows') AS series
-    FROM ${state} WHERE key = $1`, values: [liveTvStateKey] })).rows[0];
+    FROM ${state} WHERE key = $1`, signal, values: [liveTvStateKey] })).rows[0];
   if (metadata && metadata.version !== liveTvStateVersion) throw libraryError(500, 'Unsupported Live TV state format.');
   if (!metadata || !Number(metadata.timers) && !Number(metadata.series)) return new Map();
   let collation: LiveTvCollation | undefined, primaryError: unknown;
   try {
-    if (Number(metadata.series)) collation = await resolvePostgresSearchCollation(database, 'und', { numeric: true });
+    if (Number(metadata.series)) collation = await resolvePostgresSearchCollation(database, 'und', { numeric: true, signal });
     const hex = (name: string) => `decode(entry.value->>'${name}', 'hex')`;
     const same = (left: string, right: string) => `${sql.ordinalIgnoreCaseKey(left)} IS NOT DISTINCT FROM ${sql.ordinalIgnoreCaseKey(right)}`;
     // PostgreSQL text cannot contain NUL. Its projection distinguishes NUL and
@@ -98,7 +98,7 @@ export async function queryPostgresProgramRecordingInfo(database: PostgresDataba
           AND length(btrim(${sql.projection('matched."ExternalSeriesId"')}, $3)) > 0
           AND ${same(hex('seriesId'), 'matched."ExternalSeriesId"')}
         ORDER BY ${seriesOrder} entry.ordinal LIMIT 1
-      ) fallback ON TRUE`, values: [liveTvStateKey, ids.map(idKey),
+      ) fallback ON TRUE`, signal, values: [liveTvStateKey, ids.map(idKey),
         '\u0009\u000a\u000b\u000c\u000d \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000'] });
     if (result.rows.some(row => row.timer_fault || row.series_fault)) throw libraryError(500, 'Invalid null Live TV state entry.');
     return new Map(result.rows.map(row => {

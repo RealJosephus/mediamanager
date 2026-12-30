@@ -12,7 +12,7 @@ import type { NativeItemEntity } from './native-item-entity-contracts.js';
 
 type EpisodeCandidate = Pick<NativeItemEntity, 'Name' | 'ParentIndexNumber' | 'IndexNumber'>;
 type ProgramVisitor = Parameters<typeof visitPostgresItemPages>[3];
-type LiveTvQueryScope = Pick<ItemPageOptions, 'userId' | 'visibility'> & { rootId?: string };
+type LiveTvQueryScope = Pick<ItemPageOptions, 'userId' | 'visibility' | 'signal'> & { rootId?: string };
 type ChannelQuery = PostgresItemQuery & { enablefavoritesorting?: boolean; addcurrentprogram?: boolean;
   guidecategories?: readonly string[] };
 type RecommendedQueryScope = LiveTvQueryScope & { configuration?: { DisableLiveTvChannelUserDataName?: boolean } };
@@ -50,12 +50,12 @@ export async function queryPostgresExistingRecordingEpisodes(database: PostgresD
 }
 
 export function visitPostgresPrograms(database: PostgresDatabase, query: PostgresItemQuery,
-  { rootId, userId, visibility }: LiveTvQueryScope, visit: ProgramVisitor) {
+  { rootId, userId, visibility, signal }: LiveTvQueryScope, visit: ProgramVisitor) {
   return visitPostgresItemPages(database, { ...query, includeitemtypes: ['LiveTvProgram'],
     startindex: Math.max(0, query.startindex ?? 0),
     sortby: query.sortby?.length ? query.sortby : ['StartDate'],
     sortorder: query.sortby?.length ? query.sortorder : ['Ascending'] }, {
-    scope: { topParentIds: [rootId!] }, userId, visibility, includeOwnedItems: true, includeAlternateVersions: true,
+    scope: { topParentIds: [rootId!] }, userId, visibility, signal, includeOwnedItems: true, includeAlternateVersions: true,
     liveTvSelection: { schema: database.controlSchema, key: 'ChannelId' },
   }, visit);
 }
@@ -83,9 +83,9 @@ function guideChannels(database: PostgresDatabase, categories: readonly string[]
 }
 
 function channelSelection(database: PostgresDatabase, query: ChannelQuery,
-  { rootId, userId, visibility }: LiveTvQueryScope = {}) {
+  { rootId, userId, visibility, signal }: LiveTvQueryScope = {}) {
   const { enablefavoritesorting: _favoriteSorting, addcurrentprogram: _currentProgram, guidecategories, ...filters } = query;
-  const options = { scope: { topParentIds: [rootId!] }, userId, visibility, includeOwnedItems: true, includeAlternateVersions: true };
+  const options = { scope: { topParentIds: [rootId!] }, userId, visibility, signal, includeOwnedItems: true, includeAlternateVersions: true };
   return { filters: { ...filters, includeitemtypes: ['LiveTvChannel'] }, options: {
     liveTvSelection: { schema: database.controlSchema, key: 'Id' as const, orderIndex: query.sortby?.indexOf('DefaultChannelOrder') },
     ...options, itemIdsPlan: guidecategories?.length ? guideChannels(database, guidecategories, options) : null,
@@ -114,27 +114,27 @@ export async function queryPostgresChannels(database: PostgresDatabase, query: C
 
 /** The native manager limits one global program window before selecting each channel's first item. */
 export async function queryPostgresCurrentPrograms(database: PostgresDatabase, channelIds: readonly string[],
-  { rootId, userId, visibility }: LiveTvQueryScope = {}) {
+  { rootId, userId, visibility, signal }: LiveTvQueryScope = {}) {
   if (!channelIds.length) return [];
   const now = new Date().toISOString().replace(/Z$/u, '0000Z');
   const window = buildPostgresItemPageQuery(database, { includeitemtypes: ['LiveTvProgram'], channelids: channelIds,
     minenddate: now, maxstartdate: now, sortby: ['StartDate'], sortorder: ['Ascending'], limit: channelIds.length }, {
-    scope: { topParentIds: [rootId!] }, userId, visibility, includeOwnedItems: true, includeAlternateVersions: true, includeOrdinal: true,
+    scope: { topParentIds: [rootId!] }, userId, visibility, signal, includeOwnedItems: true, includeAlternateVersions: true, includeOrdinal: true,
   });
   const sql = nativeTextSql(database.schemaName);
   const result = await database.client.query<{ Id: Buffer; ChannelId: Buffer }>({ text: `WITH candidates AS (${window.text}), first_programs AS (
     SELECT item."Id", item."ChannelId", row_number() OVER (PARTITION BY ${sql.guidKey('item."ChannelId"')}
       ORDER BY candidates."__ordinal") AS ordinal FROM candidates
     JOIN ${q(database.schemaName)}.${q('BaseItems')} item ON item."Id" = candidates."Id"
-  ) SELECT "Id", "ChannelId" FROM first_programs WHERE ordinal = 1`, values: [...window.values] });
+  ) SELECT "Id", "ChannelId" FROM first_programs WHERE ordinal = 1`, values: [...window.values], signal });
   return result.rows.map(row => ({ id: decodeNativeTextBytes(row.Id), channelId: decodeNativeTextBytes(row.ChannelId) }));
 }
 
 /** The repository window and recommendation manager's stable scoring stay in SQL. */
 export function visitPostgresRecommendedPrograms(database: PostgresDatabase, query: PostgresItemQuery, {
-  rootId, userId, visibility, configuration = {},
+  rootId, userId, visibility, signal, configuration = {},
 }: RecommendedQueryScope, visit: ProgramVisitor) {
-  const options = { scope: { topParentIds: [rootId!] }, userId, visibility,
+  const options = { scope: { topParentIds: [rootId!] }, userId, visibility, signal,
     liveTvSelection: { schema: database.controlSchema, key: 'ChannelId' as const },
     includeOwnedItems: true, includeAlternateVersions: true, includeOrdinal: true };
   const baseQuery = { ...query, includeitemtypes: ['LiveTvProgram'], sortby: ['StartDate'], sortorder: ['Ascending'] };
