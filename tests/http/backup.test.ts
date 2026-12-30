@@ -366,6 +366,18 @@ test('elevated Backup routes create, list and read genuine archives with selecta
   assert.equal((await request('/Backup/Manifest?path=missing.zip')).status, 404);
   assert.equal((await request('/Backup/Restore', { method: 'POST', body: { ArchiveFileName: 'missing.zip' } })).status, 404);
   assert.equal((await request('/Backup/Create', { method: 'POST', body: { Database: 'false' } })).status, 400);
+  assert.ok(runtime.libraryScanLifecycle);
+  runtime.libraryScanLifecycle.isScanRunning = true;
+  try {
+    for (const accept of ['application/json', '*/*']) {
+      const blocked = await request('/Backup/Create', { method: 'POST', body: { Database: true }, accept });
+      assert.equal(blocked.status, 500);
+      assert.equal(blocked.contentType, 'text/plain');
+      assert.equal(blocked.bytes.toString(), 'Error processing request.');
+      assert.equal(blocked.headers.get('X-MediaManager-Backup'), 'library-scan');
+    }
+    assert.deepEqual((await request('/Backup')).body, []);
+  } finally { runtime.libraryScanLifecycle.isScanRunning = false; }
   for (const include of [false, true]) {
     const options = { Database: include, Metadata: false, Trickplay: false, Subtitles: false };
     const created = await request('/Backup/Create', { method: 'POST', body: include ? {} : { database: false } });

@@ -1,4 +1,5 @@
 import { BindingError, HttpResult, httpError, member, noContent, queryValue, requireMember } from './binding.js';
+import { BinaryResult } from './binary-result.js';
 import { configurationCheck, configurationSnapshot } from './configuration-revision.js';
 import { BackupRejection } from '../system/backup-rejection.js';
 import { lifecycleResponse } from './system-lifecycle-routes.js';
@@ -38,9 +39,15 @@ export function registerBackupRoutes(add: RouteRegistrar, services: BackupRouteS
       if (value !== undefined && typeof value !== 'boolean') throw new BindingError(key, 'A boolean is required.');
       options[key] = value ?? options[key];
     }
-    if (services.libraryScanLifecycle?.isScanRunning) throw httpError(409, 'A library scan is in progress.');
+    // Jellyfin's backup service refuses an active scan before optimizing
+    // the database. Its production exception middleware always sends plain
+    // text, including when the client explicitly requested JSON.
+    if (services.libraryScanLifecycle?.isScanRunning) return new BinaryResult((_request, response) => {
+      response.writeHead(500, { 'Content-Type': 'text/plain', 'X-MediaManager-Backup': 'library-scan' });
+      response.end('Error processing request.');
+    });
     return backups().create(options).catch(rejectBackup);
-  }, { policy, body: true, optionalBody: true });
+  }, { policy, body: true, optionalBody: true, corsExposeHeaders: ['X-MediaManager-Backup'] });
   add('POST', '/Backup/Restore', async ({ body, request }) => {
     const reservation = await backups().stageRestore(requireMember(body, 'ArchiveFileName'), services.systemLifecycle,
       configurationCheck(request, 'backup', archives => archives), member(body, 'MediaManagerRequestId')).catch(rejectBackup);
