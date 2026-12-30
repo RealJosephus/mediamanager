@@ -72,6 +72,36 @@ export function translatedKey(key: string, map: IdentityMap) {
   const item = map.items[id] ?? id;
   return kind === 'item' ? 'item/' + item : [kind, item, map.users[user] ?? user].join('/');
 }
+// An item's links are derived from the same correspondence as its key.
+// Preserve the shape of sparse rows (including absent and null fields).
+export function translatedLinks(value: ExchangeRow, map: IdentityMap): ExchangeRow {
+  let result = value;
+  const change = (field: string, next: unknown) => {
+    if (result === value) result = { ...value };
+    result[field] = next;
+  };
+  for (const field of ['ParentId', 'SeriesId']) {
+    const next = mappedIdentity(value[field], map.items);
+    if (next !== value[field]) change(field, next);
+  }
+  for (const field of ['Members', 'PhysicalFolders', 'People']) {
+    if (value[field] == null) continue;
+    const list = identityList(value[field]);
+    let updated: unknown[] | undefined;
+    for (const [index, item] of list.entries()) {
+      let next = mappedIdentity(item, map.items);
+      if (field === 'People') {
+        if (!rowRecord(item)) throw new TypeError('Expected an exchange credit');
+        const id = mappedIdentity(item.Id, map.items);
+        if (id !== item.Id) next = { ...item, Id: id };
+      }
+      if (next !== item) (updated ??= [...list])[index] = next;
+    }
+    if (updated) change(field, updated);
+  }
+  return result;
+}
+
 export function translatedRows(rows: ExchangeRows, map: IdentityMap, target: ExchangeRows, initialize: boolean, store?: CatalogStore): ExchangeRows {
   if (!Object.keys(map.items).length && !Object.keys(map.users).length) return rows;
   const mapped = catalogMap<string, ExchangeRow>(store);
@@ -80,19 +110,9 @@ export function translatedRows(rows: ExchangeRows, map: IdentityMap, target: Exc
     const k = translatedKey(key, map);
     let record = value;
     if (kind === 'item') {
-      record = {
-        ...value,
-        ParentId: mappedIdentity(value.ParentId, map.items),
-        SeriesId: mappedIdentity(value.SeriesId, map.items),
-        Members: identityList(value.Members).map(child => mappedIdentity(child, map.items)),
-        People: identityList(value.People).map(person => {
-          if (!rowRecord(person)) throw new TypeError('Expected an exchange credit');
-          return { ...person, Id: mappedIdentity(person.Id, map.items) };
-        }),
-        ...(value.PhysicalFolders
-          ? { PhysicalFolders: identityList(value.PhysicalFolders).map(child => mappedIdentity(child, map.items)) }
-          : {}),
-      };
+      identityList(value.Members);
+      identityList(value.People);
+      record = translatedLinks(value, map);
       if (initialize && map.items[id] && typeof value.type === 'string' && systemRootTypes.includes(value.type)) {
         record = target.get(k) ?? record;
       }

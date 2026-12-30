@@ -11,6 +11,40 @@ import type { ExchangeEntry } from '../../src/migration/emby/exchange-contracts.
 import { toBlob } from '../../src/migration/emby/format.js';
 import { exchangeFixture, exchangeId, stoppedEmby, withCatalog } from './emby-exchange-fixture.ts';
 
+test('one identity correspondence replaces thousands of redundant playback and item patches', async t => {
+  const store = new CatalogStore();
+  t.after(() => store.close());
+  const aliases = { users: { old: 'new' }, items: { folder: 'library', actor: 'credit' } };
+  const source = new Map<string, ExchangeEntry[1]>(), target = new Map<string, ExchangeEntry[1]>();
+  const item = (parent: string, person: string) => ({
+    ParentId: parent, SeriesId: parent, Members: [person, parent], People: [{ Id: person, Role: 'Host' }],
+    PhysicalFolders: [parent], Name: 'Same film',
+  });
+  source.set('user/old', { Username: 'Owner' });
+  target.set('user/new', { Username: 'Owner' });
+  source.set('item/folder', item('folder', 'actor'));
+  target.set('item/library', item('library', 'credit'));
+  for (let i = 0; i < 10000; i++) {
+    source.set('play/' + i + '/old', { PlaybackPositionTicks: i, IsFavorite: true });
+    target.set('play/' + i + '/new', { PlaybackPositionTicks: i, IsFavorite: true });
+  }
+  assert.deepEqual([...differenceRows(target, source, aliases)], []);
+  target.set('play/15/new', { PlaybackPositionTicks: 1500000000, IsFavorite: true });
+  target.delete('play/7/new');
+  const changes = [...differenceRows(target, source, aliases)];
+  assert.deepEqual(changes, [['play/15/new', { set: { PlaybackPositionTicks: 1500000000 } }], ['play/7/new', { removed: true }]]);
+  async function* input() { yield* changes; }
+  const restored = await restoreDifference(source, input(), store, aliases);
+  assert.deepEqual(new Map(restored), target);
+  assert.equal(restored.size, target.size);
+  assert.equal(restored.has('user/old'), false);
+  assert.equal(restored.get('play/15/old'), undefined);
+  assert.deepEqual(restored.get('item/library'), item('library', 'credit'));
+  source.set('user/new', { Username: 'Someone else' });
+  assert.throws(() => [...differenceRows(target, source, aliases)], /Ambiguous/);
+  await assert.rejects(restoreDifference(source, input(), store, aliases), /Ambiguous/);
+});
+
 test('the verified catalog supplies unchanged rows, aliases and large fields without duplicating them in handoff receipts', async t => {
   const store = new CatalogStore();
   t.after(() => store.close());
@@ -26,12 +60,14 @@ test('the verified catalog supplies unchanged rows, aliases and large fields wit
   target.set('item/added', { Name: 'New' });
   const aliases = { users: {}, items: { '0': 'root' } };
   const changes = [...differenceRows(target, original, aliases)];
-  assert.equal(changes.length, 5);
+  assert.equal(changes.length, 3);
   assert.ok(Buffer.byteLength(JSON.stringify(changes)) < 300);
   async function* input(entries: ExchangeEntry[]) { yield* entries; }
   const restored = await restoreDifference(original, input(changes), store, aliases);
   assert.deepEqual(new Map(restored), target);
   assert.equal(restored.get('item/10'), original.get('item/10'));
+  const legacy: ExchangeEntry[] = [...changes, ['item/root', {}], ['item/0', { removed: true }]];
+  assert.deepEqual(new Map(await restoreDifference(original, input(legacy), store, aliases, 'changes')), target);
   await assert.rejects(restoreDifference(original, input([...changes, ...changes]), store, aliases), /Repeated/);
   await assert.rejects(restoreDifference(original, input([['item/2', { set: { Streams: [null] } }]]), store), /baseline/);
   await assert.rejects(restoreDifference(original, input([['item/404', { removed: true }]]), store), /deletion/);

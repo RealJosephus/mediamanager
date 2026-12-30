@@ -74,7 +74,8 @@ const isLineage = (value: unknown): value is ExchangeLineage =>
   record(value) && value.version === 1 && (value.owner === 'emby' || value.owner === 'jellyfin')
   && typeof value.originIdentity === 'string' && value.originIdentity.length > 0
   && isDigest(value.originHash) && isDigest(value.baseHash)
-  && (value.handoff === undefined || record(value.handoff) && value.handoff.rows === 'changes' && value.assetHash === null &&
+  && (value.handoff === undefined || record(value.handoff) &&
+    (value.handoff.rows === 'changes' || value.handoff.rows === 'mapped-changes') && value.assetHash === null &&
     isDigest(value.handoff.artwork) && isDigest(value.handoff.catalog) && typeof value.handoff.hasUsers === 'boolean' &&
     (value.owner === 'jellyfin' ? value.handoff.kind === 'emby' :
       value.handoff.kind === 'postgres'))

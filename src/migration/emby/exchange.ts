@@ -561,7 +561,7 @@ export async function exchange({
           originalRows = sourceView.rows;
           const catalog = native ?? postgresFingerprint?.();
           if (!catalog) throw new Error('Missing handoff catalog fingerprint');
-          handoff = { kind: direct ? 'emby' : 'postgres', rows: 'changes', artwork, catalog, hasUsers: sourceView.users.size > 0 };
+          handoff = { kind: direct ? 'emby' : 'postgres', rows: 'mapped-changes', artwork, catalog, hasUsers: sourceView.users.size > 0 };
         }
         phase.publish('catalogs-read');
         if (prior) {
@@ -569,7 +569,7 @@ export async function exchange({
           for (const endpoint of ['target', 'source'] as const) {
             if (prior.handoff && baseline) {
               baseline[endpoint] = await restoreDifference(targetView.rows, prior.rows(endpoint), store,
-                endpoint === 'target' ? prior.base.aliases : undefined);
+                endpoint === 'target' ? prior.base.aliases : undefined, prior.handoff.rows);
               continue;
             }
             const records = catalogMap<string, ExchangeRow>(store);

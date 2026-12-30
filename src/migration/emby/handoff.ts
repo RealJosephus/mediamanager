@@ -6,14 +6,14 @@ import { metadataVolumeIdentity } from '../metadata-volume.js';
 import { directory, exists, inside, inventory, validateEntries } from './files.js';
 import type { ExchangeEndpoint, ExchangeEntry, ExchangeRow, ExchangeRows } from './exchange-contracts.js';
 import type { IdentityMap } from './identity-map.js';
-import { translatedKey } from './identities.js';
+import { translatedKey, translatedLinks } from './identities.js';
 import { CatalogOverlay, catalogSet, type CatalogStore } from './catalog-store.js';
 
 // Receipts contain identities, never a path or a database connection to open.
 // The operator supplies the retained instance again when handing it back.
 export interface Handoff {
   kind: 'emby' | 'postgres';
-  rows: 'changes';
+  rows: 'changes' | 'mapped-changes';
   artwork: string;
   hasUsers: boolean;
   catalog: string;
@@ -104,6 +104,52 @@ export async function bindArtwork(target: string, kind: ExchangeEndpoint, artwor
 
 const invert = (map: Record<string, string>) => Object.fromEntries(Object.entries(map).map(([a, b]) => [b, a]));
 const reverse = (map: IdentityMap) => ({ users: invert(map.users), items: invert(map.items) });
+
+// Project keys and references lazily. An account ID change can affect millions
+// of playback rows, all recoverable from a single entry in the alias table.
+class MappedCatalog implements ExchangeRows {
+  private readonly inverse: IdentityMap;
+  private readonly source: ExchangeRows;
+  private readonly aliases: IdentityMap;
+  constructor(source: ExchangeRows, aliases: IdentityMap) {
+    this.source = source;
+    this.aliases = aliases;
+    this.inverse = reverse(aliases);
+    // A mapped ID can shadow an existing unaliased key. Never lose that
+    // original record or infer a new owner from an ambiguous correspondence.
+    for (const key of source.keys()) {
+      if (translatedKey(translatedKey(key, aliases), this.inverse) !== key)
+        throw new Error('Ambiguous handoff identity');
+    }
+  }
+  get size() { return this.source.size; }
+  private original(key: string) {
+    const raw = translatedKey(key, this.inverse);
+    return translatedKey(raw, this.aliases) === key ? raw : undefined;
+  }
+  has(key: string) {
+    const raw = this.original(key);
+    return raw !== undefined && this.source.has(raw);
+  }
+  get(key: string) {
+    const raw = this.original(key);
+    const value = raw === undefined ? undefined : this.source.get(raw);
+    return value && key.startsWith('item/') ? translatedLinks(value, this.aliases) : value;
+  }
+  *entries(): Generator<ExchangeEntry, undefined> {
+    for (const [key, row] of this.source) yield [translatedKey(key, this.aliases),
+      key.startsWith('item/') ? translatedLinks(row, this.aliases) : row];
+  }
+  *keys(): Generator<string, undefined> { for (const key of this.source.keys()) yield translatedKey(key, this.aliases); }
+  *values(): Generator<ExchangeRow, undefined> { for (const [, value] of this) yield value; }
+  [Symbol.iterator]() { return this.entries(); }
+  forEach(fn: (value: ExchangeRow, key: string, map: ExchangeRows) => void, receiver?: unknown) {
+    for (const [key, value] of this) fn.call(receiver, value, key, this);
+  }
+}
+
+const projected = (source: ExchangeRows, map?: IdentityMap) => map && (Object.keys(map.items).length || Object.keys(map.users).length)
+  ? new MappedCatalog(source, map) : source;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const object = (entry: unknown): entry is Record<string, unknown> =>
   entry !== null && typeof entry === 'object' && !Array.isArray(entry);
@@ -171,11 +217,10 @@ function restoreList(before: unknown[], patch: unknown): unknown[] {
 // In particular an unchanged overview, stream list or image list is never
 // serialized again just to support a future three-way comparison.
 export function* differenceRows(rows: ExchangeRows, source: ExchangeRows, mapping?: IdentityMap): Generator<ExchangeEntry> {
-  if (rows === source && !mapping) return;
-  const lookup = mapping && reverse(mapping);
+  source = projected(source, mapping);
+  if (rows === source) return;
   for (const [key, row] of rows) {
-    const original = lookup ? translatedKey(key, lookup) : key;
-    const base = source.get(original);
+    const base = source.get(key);
     if (!base) { yield [key, { set: row }]; continue; }
     const set: [string, unknown][] = [], lists: [string, unknown][] = [];
     for (const [field, value] of Object.entries(row)) {
@@ -191,15 +236,18 @@ export function* differenceRows(rows: ExchangeRows, source: ExchangeRows, mappin
       set.push([field, value]);
     }
     const unset = missing(base, row);
-    if (original !== key || set.length || unset.length || lists.length)
+    if (set.length || unset.length || lists.length)
       yield [key, { ...set.length && { set: Object.fromEntries(set) }, ...unset.length && { unset },
         ...lists.length && { lists: Object.fromEntries(lists) } }];
   }
   for (const key of source.keys()) if (!rows.has(key)) yield [key, { removed: true }];
 }
 
-export async function restoreDifference(source: ExchangeRows, patches: AsyncIterable<ExchangeEntry>, store: CatalogStore, mapping?: IdentityMap) {
-  const lookup = mapping && reverse(mapping);
+export async function restoreDifference(source: ExchangeRows, patches: AsyncIterable<ExchangeEntry>, store: CatalogStore,
+  mapping?: IdentityMap, encoding: Handoff['rows'] = 'mapped-changes') {
+  // The initial receipt format explicitly removed and re-added renamed keys.
+  const lookup = encoding === 'changes' && mapping ? reverse(mapping) : undefined;
+  if (encoding === 'mapped-changes') source = projected(source, mapping);
   const decode = (key: string, diff: ExchangeRow): ExchangeRow => {
     if (Object.keys(diff).some(name => name !== 'set' && name !== 'unset' && name !== 'lists') ||
       diff.set !== undefined && !object(diff.set) || diff.lists !== undefined && !object(diff.lists) ||
