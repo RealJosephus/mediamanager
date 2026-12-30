@@ -6,7 +6,7 @@ import { isUint8Array } from 'node:util/types';
 import { Transform } from 'node:stream';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import { StorageError, checkAbort } from '@mediamanager/plugin-sdk/storage/errors';
-import { isMultipartResponse, isTransformedResponse, normalizeRange, rangeHeader, parseContentRange, resolveRange, validMediaVersion } from '@mediamanager/plugin-sdk/storage/range';
+import { isSinglePartResponse, isTransformedResponse, matchesStorageRange, normalizeRange, rangeHeader, parseContentRange, validMediaVersion } from '@mediamanager/plugin-sdk/storage/range';
 import { sourceUriFromPath, sourceUriWithin } from '@mediamanager/plugin-sdk/storage/uri';
 import { approveOutboundDestination, outboundHttpOptions } from '@mediamanager/plugin-sdk/metadata/outbound-fetch';
 import type {
@@ -322,8 +322,11 @@ export class HttpAdapter implements StorageAdapter {
         && (upstream.headers['content-encoding'] ?? 'identity').toLowerCase() !== 'identity') {
         throw new StorageError('invalid-response', 'The HTTP source encoded a raw byte response.');
       }
-      if (originalBytes && (statusCode === 200 || statusCode === 206) && isMultipartResponse(upstream.headersDistinct['content-type'])) {
-        throw new StorageError('invalid-response', 'The HTTP source returned multiple parts for a single range.');
+      if (originalBytes && (statusCode === 200 || statusCode === 206) && !isSinglePartResponse(upstream.headersDistinct['content-type'])) {
+        throw new StorageError('invalid-response', 'The HTTP source did not identify a single representation.');
+      }
+      if (originalBytes && (statusCode === 206 || statusCode === 416) && (upstream.headersDistinct['content-range']?.length ?? 0) > 1) {
+        throw new StorageError('invalid-response', 'The HTTP source returned multiple Content-Range fields.');
       }
       if (originalBytes && statusCode === 200 && upstream.headersDistinct['content-range'] !== undefined) {
         throw new StorageError('invalid-response', 'The HTTP source included a range on a full response.');
@@ -386,11 +389,10 @@ export class HttpAdapter implements StorageAdapter {
         if (!requestedRange) throw new StorageError('invalid-response', 'The HTTP source returned an unsolicited partial response.');
         const parsed = parseContentRange(response.headers['content-range']);
         range = { start: parsed.start, end: parsed.end }; totalSize = parsed.totalSize;
-        if (totalSize !== null) {
-          const expected = resolveRange(requestedRange, totalSize);
-          if (!expected || range.start !== expected.start || range.end !== expected.end) throw new StorageError('invalid-response', 'The HTTP source returned a different byte range.');
-        } else if (requestedRange.suffix !== undefined || range.start !== requestedRange.start
-          || requestedRange.end !== null && range.end > requestedRange.end) throw new StorageError('invalid-response', 'The HTTP source range cannot be verified.');
+        const headers = { ...response.headers, etag: response.entityTag ?? undefined };
+        if (!matchesStorageRange(requestedRange, parsed, headers, options.ifRange)) {
+          throw new StorageError('invalid-response', 'The HTTP source range cannot be verified.');
+        }
       }
       return { ...response, rangeHonored, range, totalSize, version: null,
         contentType: response.headers['content-type'], acceptRanges: response.headers['accept-ranges'] };

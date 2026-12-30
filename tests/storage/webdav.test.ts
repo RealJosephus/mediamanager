@@ -671,6 +671,7 @@ test('WebDAV Range, suffix, If-Range, ignored ranges and 416 preserve server sem
     response.setHeader('Accept-Ranges', 'bytes');
     response.setHeader('Content-Type', 'application/octet-stream');
     if (mode === 'range') { response.writeHead(206, { 'Content-Range': 'bytes 2-4/10', 'Content-Length': '3' }); response.end('234'); }
+    else if (mode === 'unknown') { response.writeHead(206, { 'Content-Range': 'bytes 2-4/*' }); response.end('234'); }
     else if (mode === 'suffix') { response.writeHead(206, { 'Content-Range': 'bytes 7-9/10', 'Content-Length': '3' }); response.end('789'); }
     else if (mode === 'invalid') { response.writeHead(206, { 'Content-Range': 'bytes 1-3/10', 'Content-Length': '3' }); response.end('123'); }
     else if (mode === 'ifrange-mismatch') { response.writeHead(206, { 'Content-Range': 'bytes 2-4/10', 'Content-Length': '3' }); response.end('234'); }
@@ -705,9 +706,17 @@ test('WebDAV Range, suffix, If-Range, ignored ranges and 416 preserve server sem
     range: { start: 2, end: 4 }, ifRange: '"v1"',
   }))).toString(), '234');
   assert.equal(requested[4]['if-range'], '"v1"');
+  const capped = await adapter.openRead('/bytes', { range: { start: 2 }, ifRange: '"v1"' });
+  assert.deepEqual(capped.range, { start: 2n, end: 4n });
+  assert.equal(capped.totalSize, 10n);
+  assert.equal((await read(capped)).toString(), '234');
+  await assert.rejects(adapter.openRead('/bytes', { range: { start: 2 } }), { code: 'invalid-response' });
+  await assert.rejects(adapter.openRead('/bytes', { range: { start: 2, end: 6 }, ifRange: '"v1"' }), { code: 'invalid-response' });
   const beforeWeak = requested.length;
   await assert.rejects(adapter.openRead('/bytes', { range: { start: 2, end: 4 }, ifRange: 'W/"v1"' }), { code: 'not-supported' });
   assert.equal(requested.length, beforeWeak);
+  mode = 'unknown';
+  await assert.rejects(adapter.openRead('/bytes', { range: { start: 2 }, ifRange: '"v1"' }), { code: 'invalid-response' });
   mode = 'invalid';
   await assert.rejects(adapter.openRead('/bytes', { range: { start: 2, end: 4 } }), { code: 'invalid-response' });
   mode = 'ifrange-mismatch';

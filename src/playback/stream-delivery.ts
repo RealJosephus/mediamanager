@@ -5,7 +5,7 @@ import { buildSignedProxyUrl, confirmsEndOfMedia, discardResponse, fetchForReque
 import { BinaryResult, binaryStreamResult, isEntityTag } from '../http/binary-result.js';
 import { BindingError, httpError, type QueryValues } from '../http/binding.js';
 import type { StorageResponseHandle, StorageResponseOptions, StorageStreamSource } from '../storage/contracts.js';
-import { isMultipartResponse } from '../storage/range.js';
+import { isSinglePartResponse } from '../storage/range.js';
 import type { StorageStreamMode, VirtualFileSystem } from '../storage/vfs.js';
 import { proxyMedia } from './proxy-media.js';
 import { validStreamUrl, type MatroskaProxy, type ProxyCredentials } from './stream-proxy.js';
@@ -168,7 +168,7 @@ async function openRawMedia(storage: DeliveryStorage, path: string, options: Sto
     }
     const span = statusCode === 206 ? mediaRangeLength(options.rangeHeader, validator, metadata, { requireTotal: true }) : undefined;
     const declared = metadata.get('content-length');
-    if (hasMediaTransform(metadata) || isMultipartResponse(metadata.get('content-type')) || isMediaErrorDocument(metadata.get('content-type'))
+    if (hasMediaTransform(metadata) || !isSinglePartResponse(metadata.get('content-type')) || isMediaErrorDocument(metadata.get('content-type'))
       || (metadata.get('content-encoding') ?? 'identity').toLowerCase() !== 'identity'
       || (statusCode === 206 ? span === undefined : metadata.has('content-range') || !matchesMediaValidator(null, metadata))
       || declared !== null && !/^\d+$/u.test(declared)) {
@@ -273,7 +273,7 @@ function proxyResult(target: string, contentType: string | null, original: Deliv
       // 32-byte origin ID in unpadded base64url, never a storage URL.
       const storageOrigin = upstream.headers.get('x-stream-storage-origin');
       if ((upstream.headers.get('content-encoding') ?? 'identity').toLowerCase() !== 'identity'
-        || isMultipartResponse(upstream.headers.get('content-type')) || isMediaErrorDocument(upstream.headers.get('content-type'))
+        || !isSinglePartResponse(upstream.headers.get('content-type')) || isMediaErrorDocument(upstream.headers.get('content-type'))
         || storageOrigin !== null && !/^[\w-]{42}[AEIMQUYcgkosw048]$/u.test(storageOrigin)
         || upstream.headers.get('x-stream-strip-mode') !== 'server-proxy'
         || upstream.headers.get('x-stream-window-layout') !== (window?.layout ?? null)

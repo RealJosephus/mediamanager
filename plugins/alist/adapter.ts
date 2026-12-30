@@ -3,7 +3,7 @@ import { finished } from 'node:stream/promises';
 import type { ReadableStreamReadResult } from 'node:stream/web';
 import { StorageError, checkAbort, requireCapability, waitForStorageRead } from '@mediamanager/plugin-sdk/storage/errors';
 import { baseName, normalizePath, parentPath, validateName } from '@mediamanager/plugin-sdk/storage/paths';
-import { isMultipartResponse, isTransformedResponse, normalizeRange, parseContentRange, rangeHeader, resolveRange, unsignedInteger, validMediaVersion } from '@mediamanager/plugin-sdk/storage/range';
+import { isSinglePartResponse, isTransformedResponse, matchesStorageRange, normalizeRange, parseContentRange, rangeHeader, unsignedInteger, validMediaVersion } from '@mediamanager/plugin-sdk/storage/range';
 import { approveOutboundDestination, fetchApprovedDestination } from '@mediamanager/plugin-sdk/metadata/outbound-fetch';
 import type {
   AdapterListOptions, StorageAdapter, StorageCapabilities, StorageDeleteOptions, StorageDirectoryEntry,
@@ -462,6 +462,7 @@ export class AListAdapter implements Omit<StorageAdapter, 'mkdir' | 'delete' | '
         throw error;
       }
       if (isTransformedResponse(response.headers)) throw new StorageError('invalid-response', 'The backend returned transformed media.');
+      if (!isSinglePartResponse(response.headers.get('content-type'))) throw new StorageError('invalid-response', 'The backend did not identify a single representation.');
       if (!validMediaVersion(response.headers)) throw new StorageError('invalid-response', 'The backend returned ambiguous media validators.');
       if ((response.headers.get('content-encoding') ?? 'identity').toLowerCase() !== 'identity') {
         throw new StorageError('invalid-response', 'The backend encoded a raw byte response.');
@@ -477,17 +478,11 @@ export class AListAdapter implements Omit<StorageAdapter, 'mkdir' | 'delete' | '
       const contentLength = lengthHeader(response.headers.get('content-length'));
       if (rangeHonored) {
         if (!requestedRange) throw new StorageError('invalid-response', 'The backend returned an unsolicited partial response.');
-        if (isMultipartResponse(response.headers.get('content-type'))) {
-          throw new StorageError('invalid-response', 'The backend returned multiple parts for a single range.');
-        }
         const parsed = parseContentRange(response.headers.get('content-range'));
         range = { start: parsed.start, end: parsed.end };
         totalSize = parsed.totalSize;
         if (contentLength !== null && contentLength !== range.end - range.start + 1n) throw new StorageError('invalid-response', 'The backend range length is inconsistent.');
-        if (totalSize !== null) {
-          const expected = resolveRange(requestedRange, totalSize);
-          if (!expected || range.start !== expected.start || range.end !== expected.end) throw new StorageError('invalid-response', 'The backend returned a different range.');
-        } else if (requestedRange.suffix !== undefined || range.start !== requestedRange.start || (requestedRange.end !== null && range.end > requestedRange.end)) {
+        if (!matchesStorageRange(requestedRange, parsed, response.headers, options.ifRange)) {
           throw new StorageError('invalid-response', 'The backend range cannot be verified.');
         }
       } else {

@@ -1,4 +1,4 @@
-import { hasMediaTransform, matchesMediaValidator } from '@mediamanager/proxy';
+import { hasMediaTransform, isAmbiguousMediaType, matchesMediaValidator } from '@mediamanager/proxy';
 import type { StorageHeaders } from './contracts.js';
 import { StorageError } from './errors.js';
 
@@ -13,6 +13,13 @@ export type ByteRangeInput = { start: ExactInteger; end?: ExactInteger | null; s
 export function isMultipartResponse(value: string | readonly string[] | null | undefined): boolean {
   const type = typeof value === 'string' ? value : value?.join(',');
   return /(?:^|,)\s*multipart\//iu.test(type ?? '');
+}
+
+/** Node can hide a second Content-Type in its projected headers. Inspect
+ * headersDistinct first, or the complete field returned by Fetch. */
+export function isSinglePartResponse(value: string | readonly string[] | null | undefined): boolean {
+  const type = typeof value === 'string' ? value : value?.length === 1 ? value[0] : undefined;
+  return (value == null || type !== undefined) && !isAmbiguousMediaType(type) && !/^multipart\//iu.test(type ?? '');
 }
 
 /** Use the original headers (IncomingMessage.headersDistinct on Node).
@@ -103,4 +110,20 @@ export function parseContentRange(value?: string | null): ClosedByteRange & { to
     throw new StorageError('invalid-response', 'The backend returned an inconsistent byte range.');
   }
   return { start, end, totalSize };
+}
+
+/** Some storage hosts cap open-ended reads. A reader can continue at
+ * end + 1 only when it has verified the same file and knows its size.
+ * Closed windows and suffixes still require the complete resolved span. */
+export function matchesStorageRange(requested: NormalizedByteRange, actual: ReturnType<typeof parseContentRange>,
+  headers: Headers | StorageHeaders, ifRange?: string | string[]): boolean {
+  const { start, end, totalSize } = actual;
+  if (ifRange !== undefined && (typeof ifRange !== 'string' || !validMediaVersion(headers, ifRange))) return false;
+  if (totalSize === null) {
+    return requested.suffix === undefined && start === requested.start
+      && (requested.end === null ? ifRange === undefined : end <= requested.end);
+  }
+  const expected = resolveRange(requested, totalSize);
+  return !!expected && start === expected.start && (end === expected.end
+    || requested.end === null && ifRange !== undefined && end < expected.end);
 }

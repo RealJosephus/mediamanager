@@ -7,6 +7,7 @@ import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import test, { type TestContext } from 'node:test';
 import { createProxyFetchHandler, stripMatroskaClusterBuffer } from '@mediamanager/proxy';
 import { AListAdapter } from '../../plugins/alist/adapter.js';
+import { WebDavAdapter, type WebDavConfiguration } from '../../plugins/webdav/adapter.js';
 import { failureProperty } from '../../src/core/operation-failure.js';
 import { vfsStreamResult } from '../../src/http/binary-result.js';
 import { remoteStaticRequestHeaders, remoteStaticStreamResult } from '../../src/playback/remote-static.js';
@@ -102,6 +103,52 @@ test('original downloads preserve capped resume coordinates and reject successfu
   }
 });
 
+test('AList and WebDAV downloads resume through capped storage reads until the original is complete', async t => {
+  const file = Buffer.from('abcdefghij'), modified = 'Wed, 15 Nov 2023 12:00:00 GMT';
+  const reads: string[] = [];
+  const origin = await listen(t, createServer((request, response) => {
+    if (request.url === '/api/fs/get') {
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify({ code: 200, message: 'success', data: { name: 'movie.mp4', is_dir: false, size: file.length,
+        modified: '2023-11-15T12:00:00Z', raw_url: origin + '/raw' } }));
+      return;
+    }
+    const start = /^bytes=(\d+)-$/u.exec(request.headers.range ?? '');
+    if (!start || request.headers['if-range'] !== modified) { response.writeHead(400).end(); return; }
+    const first = Number(start[1]), last = Math.min(file.length - 1, first + 2);
+    reads.push(request.headers.range!);
+    response.writeHead(206, { 'Content-Range': `bytes ${first}-${last}/${file.length}`,
+      'Content-Type': 'video/mp4; codecs="avc1,mp4a"', 'Last-Modified': modified, Date: 'Wed, 15 Nov 2023 13:00:00 GMT' });
+    response.end(file.subarray(first, last + 1));
+  }));
+  const registry = new StorageRegistry();
+  registry.registerType('alist', config => new AListAdapter(config as { baseUrl: string }));
+  registry.registerType('webdav', (config: WebDavConfiguration) => new WebDavAdapter(config));
+  t.after(() => registry.close());
+  const storage = new VirtualFileSystem(registry);
+  for (const id of ['alist', 'webdav']) {
+    await registry.createInstance(id, id, { baseUrl: id === 'alist' ? origin : origin + '/dav/' });
+    storage.mount({ path: '/' + id, instanceId: id, capabilities: {} });
+    const result = originalMediaDownload(storage, '/' + id + '/movie.mp4', 'video/mp4', 'movie.mp4');
+    const app = await listen(t, createServer((request, response) => {
+      void result.send(request, response).catch(() => response.destroy());
+    }));
+    const saved = [file.subarray(0, 3)];
+    for (const first of [3, 6, 9]) {
+      const last = Math.min(9, first + 2);
+      const reply = await fetch(app, { headers: { Range: 'bytes=' + first + '-', 'If-Range': modified } });
+      assert.equal(reply.status, 206, id);
+      assert.equal(reply.headers.get('Content-Range'), `bytes ${first}-${last}/10`);
+      assert.equal(reply.headers.get('Content-Length'), String(last + 1 - first));
+      assert.equal(reply.headers.get('Last-Modified'), modified);
+      assert.equal(reply.headers.get('Date'), 'Wed, 15 Nov 2023 13:00:00 GMT');
+      saved.push(Buffer.from(await reply.arrayBuffer()));
+    }
+    assert.deepEqual(Buffer.concat(saved), file);
+    assert.deepEqual(reads.splice(0), ['bytes=3-', 'bytes=6-', 'bytes=9-']);
+  }
+});
+
 test('HTTP Cluster reads use the original source user agent and HEAD releases the lease without pulling media', async t => {
   const bytes = Buffer.from([0x1f, 0x43, 0xb6, 0x75, 0x8a, 0xe7, 0x81, 0, 0xa3, 0x85, 0x81, 0, 0, 0x80, 66]);
   const end = bytes.length - 1;
@@ -125,9 +172,11 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
       response.writeHead(200, { 'Content-Length': bytes.length, ETag: '"replacement"' }).end(bytes);
       return;
     }
-    if (fault === 'duplicate-tag' || fault === 'duplicate-date') {
+    if (fault.startsWith('duplicate-')) {
       const date = 'Sun, 06 Nov 1994 08:49:37 GMT';
-      response.writeHead(206, { 'Content-Range': `bytes 0-${end}/${bytes.length}`,
+      const range = `bytes 0-${end}/${bytes.length}`;
+      response.writeHead(206, { 'Content-Range': fault === 'duplicate-range' ? [range, range] : range,
+        'Content-Type': fault === 'duplicate-type' ? ['video/x-matroska', 'audio/aac'] : 'video/x-matroska',
         ETag: fault === 'duplicate-tag' ? ['"current"', '"other"'] : '"current"',
         'Last-Modified': fault === 'duplicate-date' ? [date, date] : date }).end(bytes);
       return;
@@ -253,7 +302,7 @@ test('HTTP Cluster reads use the original source user agent and HEAD releases th
     assert.equal((await read(beyond)).status, 502);
   }
   assert.equal(pulls, 5, 'Only the verified partial and full GETs pull media');
-  for (fault of ['conflict', 'mixed-case', 'repeated', 'duplicate-tag', 'duplicate-date', 'document']) {
+  for (fault of ['conflict', 'mixed-case', 'repeated', 'duplicate-tag', 'duplicate-date', 'duplicate-range', 'duplicate-type', 'document']) {
     const before: number = closes;
     for (const method of ['GET', 'HEAD']) for (const route of ['/window', '/media']) {
       const response = await fetch(app + route, { method, headers: route === '/media' ? { Range: 'bytes=0-' + end } : {} });
@@ -588,7 +637,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
   let wrongLayout = false;
   let unknownTotal = false;
   const rawFaults = [undefined, 'offset', 'edition', 'length', 'encoding', 'ignored', 'shorter', 'unknown',
-    'mode', 'multipart', 'login', 'chunked', 'stripped', 'tracks', 'before', 'retained', 'date'] as const;
+    'mode', 'multipart', 'ambiguous', 'login', 'chunked', 'stripped', 'tracks', 'before', 'retained', 'date'] as const;
   let rawFault: typeof rawFaults[number];
   const proxy = await listen(t, createServer(async (req, res) => {
     proxyReads++;
@@ -640,6 +689,7 @@ test('VFS stream policy serves all four routes, refreshes direct URLs and keeps 
       if (rawFault === 'before') forwarded['x-stream-raw-bytes'] = '8';
       if (rawFault === 'retained') forwarded['x-stream-retained-bytes'] = '5';
       if (rawFault === 'multipart') forwarded['content-type'] = 'multipart/byteranges; boundary=part';
+      if (rawFault === 'ambiguous') forwarded['content-type'] = 'video/mp4; profile=main, video/webm';
       if (rawFault === 'login') forwarded['content-type'] = 'text/html; charset=utf-8';
       if (rawFault === 'chunked') delete forwarded['content-length'];
       if (rawFault === 'edition') forwarded.etag = '"another-file"';

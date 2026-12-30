@@ -5,7 +5,7 @@ import type { ReadableStreamReadResult } from 'node:stream/web';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { StorageError, checkAbort, requireCapability, waitForStorageRead } from '@mediamanager/plugin-sdk/storage/errors';
 import { baseName, isWithin, normalizePath, parentPath, validateName } from '@mediamanager/plugin-sdk/storage/paths';
-import { isMultipartResponse, isTransformedResponse, normalizeRange, parseContentRange, rangeHeader, resolveRange, unsignedInteger, validMediaVersion } from '@mediamanager/plugin-sdk/storage/range';
+import { isSinglePartResponse, isTransformedResponse, matchesStorageRange, normalizeRange, parseContentRange, rangeHeader, unsignedInteger, validMediaVersion } from '@mediamanager/plugin-sdk/storage/range';
 import type {
   AdapterListOptions, StorageAdapter, StorageCapabilities, StorageDeleteOptions, StorageDirectoryEntry,
   StorageDirectoryPage, StorageMkdirOptions, StorageReadHandle, StorageReadOptions, StorageRenameOptions,
@@ -710,6 +710,7 @@ export class WebDavAdapter implements StorageAdapter {
         throw error;
       }
       if (isTransformedResponse(response.headers)) throw invalidResponse('WebDAV returned transformed media.');
+      if (!isSinglePartResponse(response.headers.get('content-type'))) throw invalidResponse('WebDAV did not identify a single representation.');
       if (!validMediaVersion(response.headers)) throw invalidResponse('WebDAV returned ambiguous media validators.');
       if ((response.headers.get('content-encoding') ?? 'identity').toLowerCase() !== 'identity') {
         throw invalidResponse('WebDAV encoded a raw byte response.');
@@ -728,18 +729,13 @@ export class WebDavAdapter implements StorageAdapter {
       const contentLength = exactLength(response.headers.get('content-length'));
       if (rangeHonored) {
         if (!requestedRange) throw invalidResponse('WebDAV returned an unsolicited partial response.');
-        if (isMultipartResponse(response.headers.get('content-type'))) throw invalidResponse('WebDAV returned multiple parts for a single range.');
         const parsed = parseContentRange(response.headers.get('content-range'));
         range = { start: parsed.start, end: parsed.end };
         totalSize = parsed.totalSize;
         if (contentLength !== null && contentLength !== range.end - range.start + 1n) {
           throw invalidResponse('The WebDAV range length is inconsistent.');
         }
-        if (totalSize !== null) {
-          const expected = resolveRange(requestedRange, totalSize);
-          if (!expected || range.start !== expected.start || range.end !== expected.end) throw invalidResponse('WebDAV returned a different byte range.');
-        } else if (requestedRange.suffix !== undefined || range.start !== requestedRange.start
-          || requestedRange.end !== null && range.end > requestedRange.end) {
+        if (!matchesStorageRange(requestedRange, parsed, response.headers, options.ifRange)) {
           throw invalidResponse('The WebDAV range cannot be verified.');
         }
       } else {
