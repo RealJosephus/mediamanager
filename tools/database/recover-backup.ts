@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, statfs, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { inspectInstanceConfiguration } from '../../src/configuration.js';
@@ -8,7 +8,7 @@ import { failureProperty } from '../../src/core/operation-failure.js';
 import { defaultServerVersion, isServerIdentity } from '../../src/core/server-identity.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { databaseDigest } from '../../src/migration/database-transfer.js';
-import { directory, fileHash, inside } from '../../src/migration/emby/files.js';
+import { directory, exists, fileHash, inside } from '../../src/migration/emby/files.js';
 import { rebaseSystemConfiguration } from '../../src/migration/instance-system-configuration.js';
 import { mediaFoldersUnchanged, reviewMediaDirectory, type ReviewedMediaFolder } from '../../src/migration/library-storage-plan.js';
 import { createSqliteExportPathProjector, rewritePathCells } from '../../src/migration/sqlite-export-paths.js';
@@ -21,7 +21,7 @@ import { backupFormat, payloadPath, publicManifest, stageBackupArchive, withBack
 import { recoverBackupDatabase } from '../../src/system/backup-database.js';
 import { backupDestination, backupRoots, storageDefinitionKey } from '../../src/system/backup-files.js';
 import { checkBackupVersions } from '../../src/system/backups.js';
-import { ReviewError } from './migration-plan.ts';
+import { inspectWorkspace, ReviewError } from './migration-plan.ts';
 import { checkImportedLogin } from './migration-switch.ts';
 
 const invalid = () => new ReviewError('backup-invalid');
@@ -139,8 +139,7 @@ export async function reviewRecovery(env: ProductionEnvironment, workspace: stri
     const metadataRoot = roots.find(row => row.prefix === 'Data/metadata');
     if (metadataRoot) roots.push({ ...metadataRoot, prefix: 'Data/metadata-default' });
     const { files, bytes } = inventory(archive, descriptor, roots);
-    const space = await statfs(root, { bigint: true });
-    if (2n * BigInt(bytes) > space.bavail * space.bsize) throw new ReviewError('space');
+    const { workspaceId } = await inspectWorkspace(root, 2n * BigInt(bytes));
     const replacement = env.MEDIAMANAGER_RECOVERY_STORAGE;
     if (replacement && (!path.isAbsolute(replacement) || !(await lstat(replacement)).isFile())) throw new ReviewError('mounts');
     const archived = connections(archive.json(storageDefinitionKey));
@@ -159,7 +158,7 @@ export async function reviewRecovery(env: ProductionEnvironment, workspace: stri
       serverId, bytes, folders: definition.prefixes.filter(row => !row.purpose || row.purpose === 'library').length,
       replacement: !!replacement };
     if (await archive.currentRevision() !== revision) throw new ReviewError('changed');
-    return { source, revision, summary, output, schema, serverId, files, roots, definition, key, network, listener, media,
+    return { source, revision, summary, output, workspaceId, schema, serverId, files, roots, definition, key, network, listener, media,
       original: { programData, metadata }, target: { programData: programDataPath, metadata: metadataPath } };
   });
 }
@@ -228,11 +227,25 @@ async function materialize(plan: RecoveryPlan, stage: string) {
   return { storage, payloads };
 }
 
+async function verifyRecoveryDestination(plan: RecoveryPlan) {
+  const { workspaceId } = await inspectWorkspace(path.dirname(plan.output), 2n * BigInt(plan.summary.bytes));
+  if (workspaceId !== plan.workspaceId || await exists(plan.output) || await fileHash(plan.network) !== plan.listener)
+    throw new ReviewError('changed');
+  if (!await mediaFoldersUnchanged(plan.media).catch(() => false)) throw new ReviewError('mounts');
+  if (plan.key && (await privateKey(plan.key.filename)).hash !== plan.key.hash) throw new ReviewError('backup-key');
+}
+
+export async function verifyRecoveryAdmission(plan: RecoveryPlan) {
+  await verifyRecoveryDestination(plan);
+  const revision = await withBackupArchive(plan.source, archive => archive.revision).catch(() => undefined);
+  if (revision !== plan.revision) throw new ReviewError('changed');
+}
+
 export async function executeRecovery(plan: RecoveryPlan, env: ProductionEnvironment) {
   const { source, output, schema, serverId, revision } = plan;
   const connectionString = env.MEDIAMANAGER_POSTGRES;
   if (!connectionString) throw invalid();
-  if (!await mediaFoldersUnchanged(plan.media)) throw new ReviewError('mounts');
+  await verifyRecoveryDestination(plan);
   const stage = await mkdtemp(path.join(path.dirname(output), '.restore-'));
   let created = false, verified = false, db: PostgresDatabase | undefined;
   try {

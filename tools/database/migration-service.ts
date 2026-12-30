@@ -15,9 +15,9 @@ import { BlockedHandoff } from '../../src/migration/emby/exchange.js';
 import { EmbyRecoveryRequired } from '../../src/migration/emby/handoff.js';
 import { beginHandoff } from '../../src/migration/offline-handoff.js';
 import { rememberEmbySource, rememberHandoff } from './handoff-schema.ts';
-import { describePlan, executeMigration, installationChoices, planMigration, ReviewError, reviewAccounts, reviewEmptyFolders, reviewFolders, storageRecovery } from './migration-plan.ts';
+import { describePlan, executeMigration, installationChoices, planMigration, ReviewError, reviewAccounts, reviewEmptyFolders, reviewFolders, storageRecovery, verifyMigrationDestination } from './migration-plan.ts';
 import type { Input } from './migration-plan.ts';
-import { executeRecovery, reviewRecovery, reviewRecoveryFolders, recoveryLocation, recoverySummary, type RecoveryPlan } from './recover-backup.ts';
+import { executeRecovery, reviewRecovery, reviewRecoveryFolders, recoveryLocation, recoverySummary, verifyRecoveryAdmission, type RecoveryPlan } from './recover-backup.ts';
 import { setupResume, type MigrationResult } from './setup-resume.ts';
 
 type Plan = Awaited<ReturnType<typeof planMigration>>;
@@ -326,6 +326,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
             return problem('confirm');
           if (recovery.plan.media.some(row => !row.directoryId)) return problem('mounts');
           const { plan, id } = recovery;
+          await verifyRecoveryAdmission(plan);
           recovery = undefined;
           const active: Task = { id, owner, direction: 'from-backup', result: { state: 'running' }, expires: Infinity };
           task = active;
@@ -394,6 +395,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
         if (keepOwner && (!localOwner || !input.owner || matchingOwner(plan, localOwner) !== input.owner)) return problem('owner');
         reviewEmptyFolders(plan, input);
         reviewAccounts(plan, input, keepOwner);
+        await verifyMigrationDestination(plan);
         const verifier = keepOwner ? localOwner?.verifier : undefined;
         pending = undefined;
         const active: Task = { id, owner, direction: plan.direction, result: { state: 'running' }, expires: Infinity };
@@ -409,22 +411,23 @@ export function createMigrationService(environment: ProductionEnvironment, selec
             if (decided || task !== active) return;
             decided = true;
             queued = async () => {
-              let fence: Awaited<ReturnType<typeof beginHandoff>> | undefined;
+              const operation: { fence?: Awaited<ReturnType<typeof beginHandoff>> } = {};
               try {
-                if (handoff) fence = await beginHandoff(instance);
-                const receipt = await executeMigration(args, original, plan, input, env, verifier, setup);
+                const receipt = await executeMigration(args, original, plan, input, env, verifier, setup, handoff ? async () => {
+                  operation.fence = await beginHandoff(instance);
+                } : undefined);
                 if (plan.direction === 'from-emby' && plan.metadataMode === 'reuse') {
                   // An unavailable hint only requires manual folder selection.
                   // It must never invalidate an already published installation.
                   await rememberEmbySource(env.MEDIAMANAGER_POSTGRES!, plan.schema, receipt.output, args['--workspace'],
                     plan.source).catch(() => undefined);
                 }
-                if (fence && session) {
+                if (operation.fence && session) {
                   const reconnect = plan.direction === 'to-emby' && !await rememberHandoff(env.MEDIAMANAGER_POSTGRES!,
                     plan.schema, receipt.output).then(() => true, () => false);
                   const status = { id, direction: plan.direction, state: 'done' as const,
                     receipt: { ...receipt, handedOff: true, metadata: plan.metadata, reconnect, managedSetup: !!selector } };
-                  await fence.seal({ session, expires: Date.now() + 2 * life, status });
+                  await operation.fence.seal({ session, expires: Date.now() + 2 * life, status });
                   active.result = status;
                   return;
                 }
@@ -434,7 +437,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
                 // Jellyfin creates the outer bundle before it can verify
                 // and publish the instance. A staging folder is not live.
                 const published = plan.direction === 'to-jellyfin' ? path.join(plan.output, 'instance') : plan.output;
-                if (fence && !await exists(published)) await fence.cancel();
+                if (operation.fence && !await exists(published)) await operation.fence.cancel();
                 active.result = error instanceof BlockedHandoff
                   ? { state: 'failed', problem: 'handoff-review', receipt: { report: error.report } }
                   : { state: 'failed', problem: issue(error), ...error instanceof MissingJellyfinAsset && error.reference

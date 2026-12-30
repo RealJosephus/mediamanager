@@ -255,6 +255,20 @@ test('migration review is bound to the operator and refuses replay, disconnectio
   await createInstanceSeed(root, randomUUID().replaceAll('-', ''));
   await writeInitialSettings(root, 8096, false);
   const environment = { MEDIAMANAGER_POSTGRES: 'postgresql://unused.invalid/unused' };
+  const removable = path.join(workspace, 'transfer');
+  await mkdir(removable);
+  const install = createMigrationService({ ...environment, MEDIAMANAGER_INSTANCE: path.join(workspace, 'live'),
+    MEDIAMANAGER_POSTGRES_SCHEMA: 'live', MEDIAMANAGER_MIGRATION_WORKSPACE: removable });
+  const { body } = await install.request('owner', { action: 'review', direction: 'create', name: 'new', schema: 'setup' });
+  const selection = body as { id: string; plan: object };
+  assert.ok(selection.id);
+  assert.equal('workspaceId' in selection.plan, false);
+  await rename(removable, removable + '-original');
+  await mkdir(removable);
+  const replaced = await install.request('owner', { action: 'execute', id: selection.id, maintenance: true, confirm: true });
+  assert.deepEqual(replaced.body, { problem: 'changed' });
+  assert.equal(replaced.restart, undefined);
+  assert.deepEqual(await readdir(removable), []);
   const lib = path.join(root, 'data/root/default/Archive'), mounted = path.join(workspace, 'cloud');
   await mkdir(lib, { recursive: true });
   await mkdir(mounted);
@@ -298,6 +312,7 @@ test('migration review is bound to the operator and refuses replay, disconnectio
   const image = path.join(art, 'poster.jpg');
   await writeFile(image, 'selected poster');
   const approved = await request({ ...review, stopped: true, reuse: true });
+  assert.equal('artworkId' in approved.plan, false);
   assert.ok('estimatedCopyBytes' in approved.plan && approved.plan.estimatedCopyBytes === '0');
   assert.ok('metadataOutput' in approved.plan && approved.plan.metadataOutput === path.join(root, 'data/metadata'));
   assert.ok(!JSON.stringify(approved.plan).includes('poster.jpg'));
@@ -341,6 +356,13 @@ test('migration review is bound to the operator and refuses replay, disconnectio
   assert.equal('directoryId' in keep.plan.storage.folders[0], false);
   const permit = { action: 'execute', id: keep.id, confirm: true, maintenance: true };
   assert.equal((await request(permit)).problem, 'confirm');
+  await rename(offline, offline + '-original');
+  await mkdir(offline);
+  const swapped = await migration.request('operator', { ...permit, allowEmpty: true });
+  assert.deepEqual(swapped.body, { problem: 'mounts' });
+  assert.equal(swapped.restart, undefined);
+  await rm(offline, { recursive: true });
+  await rename(offline + '-original', offline);
   const accepted = await migration.request('operator', { ...permit, allowEmpty: true });
   assert.ok(accepted.restart);
   accepted.restart.cancel();
@@ -999,6 +1021,18 @@ test('a new production instance completes startup and keeps its identity and acc
     const id = randomUUID(), direction = 'from-backup', status = { action: 'status', direction };
     const plain = createMigrationService(selected, selector);
     assert.deepEqual((await plain.request('setup:plain', status, undefined, true)).body, { state: 'idle', archive });
+    const preview = await plain.request('setup:plain', { action: 'review', direction });
+    const reviewed = (preview.body as { id: string }).id;
+    assert.ok(reviewed);
+    await rename(archive, archive + '-original');
+    await copyFile(switched, archive);
+    const drift = await plain.request('setup:plain', { action: 'execute', id: reviewed, direction,
+      maintenance: true, confirm: true, allowEmpty: true });
+    assert.equal(drift.restart, undefined);
+    assert.deepEqual(drift.body, { problem: 'changed' });
+    assert.equal(await plain.beforeStart(), undefined);
+    await rm(archive);
+    await rename(archive + '-original', archive);
     const relocated = createMigrationService({ ...selected, MEDIAMANAGER_RECOVERY_ARCHIVE: switched }, selector);
     assert.deepEqual((await relocated.request('setup:relocated', status, undefined, true)).body,
       { state: 'idle', archiveConfigured: true });
@@ -1244,10 +1278,37 @@ test('a new production instance completes startup and keeps its identity and acc
       assert.equal(review.plan.metadataOutput, shared);
       await rename(shared, shared + '-offline');
       await mkdir(shared);
+      const wrongArtwork = await request({ action: 'execute', id: review.id, confirm: true, maintenance: true,
+        exclusive: true, allowEmpty: true });
+      assert.equal(wrongArtwork.restart, undefined);
+      assert.deepEqual(wrongArtwork.body, { problem: 'mounts' });
+      assert.equal(await offlineHandoff(result.instancePath), undefined);
       await assert.rejects(startProductionInstance({ environment: { MEDIAMANAGER_INSTANCE: result.instancePath,
         MEDIAMANAGER_POSTGRES: postgresTestConnectionString!, MEDIAMANAGER_POSTGRES_SCHEMA: next } }), /original writable metadata volume/);
       await rm(shared, { recursive: true });
       await rename(shared + '-offline', shared);
+      // Another owner occupies the destination after the restart is
+      // approved. Their directory must not be mistaken for our publication.
+      const occupied = await request({ action: 'review', direction: 'to-jellyfin', name: 'Occupied', reuse: true });
+      const submit = { action: 'execute', id: (occupied.body as { id: string }).id, confirm: true, maintenance: true,
+        exclusive: true, allowEmpty: true };
+      const occupiedPath = path.join(work, 'Occupied/instance');
+      await mkdir(occupiedPath, { recursive: true });
+      const early = await request(submit);
+      assert.deepEqual(early.body, { problem: 'exists' });
+      assert.equal(early.restart, undefined);
+      await rename(path.dirname(occupiedPath), path.join(work, 'temporarily-away'));
+      const late = await request(submit);
+      assert.ok(late.restart);
+      late.restart.commit();
+      await rename(path.join(work, 'temporarily-away'), path.dirname(occupiedPath));
+      await writeFile(path.join(occupiedPath, 'owned'), 'keep');
+      await service.beforeStart();
+      assert.equal(await offlineHandoff(result.instancePath), undefined);
+      assert.equal(await readFile(path.join(occupiedPath, 'owned'), 'utf8'), 'keep');
+      const failed = await request({ action: 'status' });
+      assert.equal((failed.body as { problem?: string }).problem, 'exists');
+      await request({ action: 'acknowledge', id: submit.id });
       // The remount can change ctime even when the same volume comes back.
       const fresh = (await request({ action: 'review', direction: 'to-jellyfin', name: 'ReturnInPlace', reuse: true })).body as { id: string };
       const execute = { action: 'execute', id: fresh.id, confirm: true, maintenance: true };

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdtemp, rm, statfs, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, lstat, mkdtemp, rm, statfs, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { readServerIdentity } from '../../src/core/server-identity.js';
@@ -9,6 +10,7 @@ import { equalsIgnoreCase } from '../../src/users/native.js';
 import { localFolders, mediaFoldersUnchanged } from '../../src/migration/library-storage-plan.js';
 import { exchangeMetadataRoot, metadataDirectory } from '../../src/migration/emby/assets.js';
 import { inspectExchangeInput, inspectMetadata } from '../../src/migration/metadata-inventory.js';
+import { metadataVolumeIdentity } from '../../src/migration/metadata-volume.js';
 import { directory, exists, fileHash, inside, readEmbyExportManifest, readEmbyImportManifest } from '../../src/migration/emby/files.js';
 import { artworkIdentity, assertStoppedEmby, nativeFingerprint } from '../../src/migration/emby/handoff.js';
 import { readExplicitPostgresSchema, readExplicitPostgresUrl } from './cli-common.ts';
@@ -30,6 +32,19 @@ export class ReviewError extends Error {}
 function reject(reason: string): never { throw new ReviewError(reason); }
 const field = (value: unknown) => typeof value === 'string' && !/[\u0000-\u001f\u007f]/u.test(value) ? value : '';
 const pgVariable = 'MEDIAMANAGER_POSTGRES';
+
+// Keep the physical workspace private. A mounted directory can become an
+// ordinary, writable directory at exactly the same path after a disconnect.
+export async function inspectWorkspace(root: string, required = 0n) {
+  const resolved = await directory(root).catch(() => reject('mounts'));
+  const state = await lstat(resolved, { bigint: true });
+  await access(resolved, constants.W_OK | constants.X_OK).catch(() => reject('mounts'));
+  const volume = await statfs(resolved, { bigint: true });
+  const available = volume.bavail * volume.bsize;
+  if (available <= required) reject('space');
+  const workspaceId = createHash('sha256').update([resolved, state.dev, state.ino].join('/')).digest('hex');
+  return { workspaceId, availableBytes: String(available) };
+}
 async function embyInstallations(environment: NodeJS.ProcessEnv) {
   const options = process.platform === 'win32' ?
     [environment.APPDATA && path.join(environment.APPDATA, 'Emby-Server/programdata'),
@@ -125,6 +140,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       undefined, { returningToJellyfin: true });
     const receiver = await connectReceiver(alias, serverId, env.MEDIAMANAGER_MIGRATION_SSH_CONFIG);
     return { direction, source, schema, serverId, output: receiver.output, availableBytes: receiver.availableBytes,
+      workspaceId: undefined, artworkId: undefined,
       pendingLogins: storage.pendingLogins,
       receiver: alias, storage, metadata: undefined, template: undefined, metadataMode: '', databaseMode: 'stream',
       embyAccounts: [] as Accounts, managerAccounts: [] as Accounts, command: [] as string[],
@@ -144,13 +160,12 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
     reject('schema');
   const pg = ['--schema', schema, '--postgres-url-env', pgVariable];
   const flags = (keys: string[]) => keys.flatMap(k => args[k] ? [k, args[k]] : []);
-  const fs = await statfs(workspace, { bigint: true });
-  const base = { direction, output, schema, availableBytes: String(fs.bavail * fs.bsize) };
+  const base = { direction, output, schema, ...await inspectWorkspace(workspace) };
   const manifest: { embyAccounts: Accounts; managerAccounts: Accounts } = { embyAccounts: [], managerAccounts: [] };
   if (fresh) {
     const port = field(input.port) || '8096';
     if (!/^[1-9]\d{0,4}$/u.test(port) || Number(port) > 65535) reject('port');
-    return { ...base, ...manifest, port, source: '', serverId: '', storage: undefined, template: undefined,
+    return { ...base, ...manifest, port, source: '', serverId: '', storage: undefined, template: undefined, artworkId: undefined,
       metadata: undefined, metadataMode: '', databaseMode: '', files: [], command: ['--new', output, '--port', port, ...pg] };
   }
   const override = field(input.source);
@@ -209,6 +224,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       !review.paths.metadata).catch(() => reject('artwork'));
     files.push(revision);
     return { ...review, ...base, ...manifest, source: inbound ? review.paths.data : source, template: undefined, files,
+      artworkId: metadata === 'reuse' ? await metadataVolumeIdentity(metadataOutput!) : undefined,
       metadataOutput, ...size, ...!inbound && metadata === 'reuse' &&
         { retainedPostgresBytes: await retainedPostgresBytes(connection, schema) },
       metadata: review.paths.metadata, command: [...command, '--expect-server-id', review.serverId, '--stopped', 'confirmed'] };
@@ -293,6 +309,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
     ...inbound ? flags(['--mount-contract']) : [], ...template ? ['--template', template,
       ...templateMetadata ? ['--template-metadata-root', templateMetadata] : []] : []];
   return { ...base, ...manifest, source, serverId, restoredServerId, template, files, storage, metadata, metadataMode: reuse ? 'reuse' : 'convert',
+    artworkId: reuse ? await metadataVolumeIdentity(metadata) : undefined,
     ...retainedEmbyBytes && { retainedEmbyBytes },
     ...reuse && (!inbound || previous) && { retainedPostgresBytes: await retainedPostgresBytes(connection, previous ?? schema) },
     ...size, ...digest && { handoffDigest: digest }, metadataOutput: reuse ? metadata : metadataDirectory(output, inbound ? 'jellyfin' : 'emby'),
@@ -300,6 +317,24 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
 }
 
 type Plan = Awaited<ReturnType<typeof planMigration>>;
+
+// No writes or PostgreSQL shutdown here. Repeat the full inventory when the
+// service is cold, before sealing the writer or touching the destination.
+export async function verifyMigrationDestination(plan: Plan) {
+  if (plan.workspaceId === undefined) return; // A remote receiver owns its output.
+  const required = 'databaseBytes' in plan && plan.databaseMode === 'independent-copy' && plan.databaseBytes
+    ? BigInt(plan.databaseBytes) : 0n;
+  const { workspaceId } = await inspectWorkspace(path.dirname(plan.output), required);
+  if (workspaceId !== plan.workspaceId) reject('changed');
+  if (await exists(plan.output) || plan.direction.startsWith('from-') && plan.storage?.folders.length &&
+    await exists(plan.output + '.storage.json')) reject('exists');
+  if (plan.artworkId && (!plan.metadata ||
+    await metadataVolumeIdentity(plan.metadata).catch(() => undefined) !== plan.artworkId)) reject('mounts');
+  // Previously unavailable import volumes are intentionally recoverable on
+  // the result page. Never extend consent to a replacement for a known one.
+  const known = plan.storage?.folders.filter(folder => folder.directoryId) ?? [];
+  if (!await mediaFoldersUnchanged(known).catch(() => false)) reject('mounts');
+}
 
 // Reject an incomplete submission before taking a live server offline.
 // Check the same choices again against the cold inventory before writing.
@@ -333,7 +368,7 @@ export function reviewAccounts(plan: Plan, input: Input, keepOwner: boolean) {
   return {};
 }
 
-export function describePlan({ command: _command, files: _files, ...publicPlan }: Plan) {
+export function describePlan({ command: _command, files: _files, workspaceId: _workspace, artworkId: _artwork, ...publicPlan }: Plan) {
   if ('handoffDigest' in publicPlan) delete publicPlan.handoffDigest;
   const storage = publicPlan.storage;
   // Only count additional full copies of the reviewed catalogs and artwork.
@@ -364,7 +399,8 @@ export async function reviewFolders(args: MigrationOptions, source: Input, saved
   }
   const input = { ...source, paths: Object.fromEntries([...mappings(source), ...changed]) };
   const plan = await planMigration(args, input, env);
-  if (plan.serverId !== saved.serverId || plan.source !== saved.source || generation(plan.files) !== generation(saved.files))
+  if (plan.serverId !== saved.serverId || plan.source !== saved.source || plan.workspaceId !== saved.workspaceId ||
+    plan.artworkId !== saved.artworkId || generation(plan.files) !== generation(saved.files))
     reject('changed');
   return { input, plan };
 }
@@ -451,12 +487,13 @@ async function storageRetry(args: MigrationOptions, output: string, env: NodeJS.
 }
 
 export async function executeMigration(args: MigrationOptions, original: Input, saved: Plan, input: Input, env: NodeJS.ProcessEnv,
-  adminVerifier?: string, startup = false) {
+  adminVerifier?: string, startup = false, beforeWrite?: () => Promise<void>) {
   if (input.confirm !== true || input.maintenance !== true || saved.metadataMode === 'reuse' && input.exclusive !== true)
     reject('confirm');
   const plan = await planMigration(args, original, env);
   if (generation(saved) !== generation(plan)) reject('changed');
   reviewEmptyFolders(plan, input);
+  await beforeWrite?.();
   const { direction, command } = plan;
   const recheck = direction.startsWith('to-') && plan.metadataMode === 'reuse' ? async () => {
     if (!plan.storage || !await mediaFoldersUnchanged(plan.storage.folders)) reject('mounts');
