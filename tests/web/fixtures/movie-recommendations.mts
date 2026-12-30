@@ -36,15 +36,15 @@ export async function watchAndFavorite(fixture: Fixture) {
 export async function browseRecommendations(page: Page, fixture: Fixture, movies: Awaited<ReturnType<typeof watchAndFavorite>>,
   client: 'Jellyfin' | 'Emby') {
   const emby = client === 'Emby';
-  const library = '/emby/users/' + fixture.userId.toLowerCase() + '/items/';
+  const library = (emby ? '/emby' : '') + '/users/' + fixture.userId.toLowerCase() + '/items';
   const read = (path: string) => page.waitForResponse(row => {
     const url = new URL(row.url());
     return row.request().method() === 'GET' && url.origin === fixture.origin && url.pathname.toLowerCase() === path;
   });
   const [response, resume, latest] = await Promise.all([
     read((emby ? '/emby' : '') + '/movies/recommendations'),
-    read(emby ? library + 'resume' : '/useritems/resume'),
-    read(emby ? library + 'latest' : '/items/latest'),
+    read(emby ? library + '/resume' : library),
+    read(library + '/latest'),
     page.getByText('Suggestions', { exact: true }).filter({ visible: true }).first().click(),
   ]);
   for (const result of [response, resume, latest]) assert.equal(result.status(), 200, new URL(result.url()).pathname);
@@ -55,14 +55,20 @@ export async function browseRecommendations(page: Page, fixture: Fixture, movies
   assert.equal(latestQuery.parentid, resumeQuery.parentid);
   assert.equal(resumeQuery.includeitemtypes, 'Movie');
   assert.equal(query.categorylimit, '6');
-  assert.equal(query.itemlimit, emby ? '12' : '20');
+  // The Jellyfin recommendations tab uses a six-card row at the 1280px fixture width.
+  assert.equal(query.itemlimit, emby ? '12' : '6');
   assert.equal(query.parentid, resumeQuery.parentid);
   if (emby) {
     assert.equal(query.userid, fixture.userId);
     assert.equal(query.groupprogramsbyseries, 'true');
     assert.equal(latestQuery.limit, '24');
   } else {
+    assert.equal(resumeQuery.filters, 'IsResumable');
+    assert.equal(resumeQuery.sortby, 'DatePlayed');
+    assert.equal(resumeQuery.sortorder, 'Descending');
+    assert.equal(resumeQuery.limit, '3');
     assert.equal(resumeQuery.enabletotalrecordcount, 'false');
+    assert.equal(latestQuery.limit, '18');
     assert.equal(latestQuery.includeitemtypes, 'Movie');
   }
   const fields = [...params].flatMap(([key, value]) => key.toLowerCase() === 'fields' ? value.split(',') : []);

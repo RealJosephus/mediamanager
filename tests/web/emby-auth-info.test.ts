@@ -225,12 +225,17 @@ async function verifyRecordingDestination(page: Page, fixture: WebFixture, waitF
   await waitForView();
   const change = (body: object) => fixture.administratorRequest('/emby' + configuration,
     { client: 'Emby Web', method: 'POST', body });
+  const rejections = new Set<number>();
   for (const id of [target.Id, randomUUID().replaceAll('-', '')]) {
+    const before = fixture.errors.length;
     assert.equal((await change({ ...restored, SeriesRecordingFolderId: id, MovieRecordingFolderId: null })).status, 400);
+    assert.deepEqual(fixture.errors.slice(before), ['The recording folder is unavailable for this content type.']);
+    rejections.add(before);
     assert.equal((await read()).MovieRecordingPath, native.MovieRecordingPath);
   }
   assert.equal((await change({ ...restored, MovieRecordingFolderId: null })).status, 204);
   assert.equal((await read()).MovieRecordingPath ?? null, null);
+  return rejections;
 }
 
 async function verifyGuideEditor(page: Page, fixture: WebFixture, output: string) {
@@ -1115,6 +1120,7 @@ async function runEmbyWeb(scenario: 'auth-info' | 'recommendations' | 'transcodi
     runtimeDiagnostics?: unknown[];
   } = initialReport;
   const preparation: { runtimeErrors?: unknown[] } = {};
+  let verifiedRejections = new Set<number>();
   const resourceChecks: Array<Promise<number | void>> = [];
   const updates: Array<{ user: string; item: string; Played: boolean; IsFavorite: boolean }> = [];
   let fixture: Awaited<ReturnType<typeof createWebServerFixture>> | undefined, client: Awaited<ReturnType<typeof serveWebClient>> | undefined;
@@ -1374,7 +1380,7 @@ async function runEmbyWeb(scenario: 'auth-info' | 'recommendations' | 'transcodi
       await verifyGuideEditor(page, fixture, output);
       report.steps.push('xmltv-setup', 'xmltv-reopen', 'xmltv-update-and-native-readback');
       await waitForView();
-      await verifyRecordingDestination(page, fixture, waitForView);
+      verifiedRejections = await verifyRecordingDestination(page, fixture, waitForView);
       report.steps.push('dvr-folder-selected', 'dvr-folder-reopened', 'dvr-folder-validation-and-clear');
     } else {
       const home = page.url();
@@ -1566,7 +1572,8 @@ async function runEmbyWeb(scenario: 'auth-info' | 'recommendations' | 'transcodi
     assert.deepEqual(report.infoErrors, []);
     assert.deepEqual(report.externalScriptErrors, []);
     assertWebObservationsClean({
-      fixture, client, pageErrors: report.pageErrors, requests: report.requests,
+      fixture: { origin: fixture.origin, errors: fixture.errors.filter((_, index) => !verifiedRejections.has(index)) },
+      client, pageErrors: report.pageErrors, requests: report.requests,
       ...embyRegistrationPolicy(report.requests, report.consoleErrors),
     });
     assert.ok(report.sockets.every(socket => socket.errors.length === 0));
