@@ -40,7 +40,7 @@ interface BackupPlan {
 }
 
 const failure = (status: number, message: string) => Object.assign(new Error(message), { status });
-const backupEngineVersion = '1.0.0';
+export const backupEngineVersion = '1.0.0';
 const archiveFailureCodes = new Set<unknown>(['invalid-archive', 'ERR_BUFFER_OUT_OF_BOUNDS', 'Z_DATA_ERROR', 'Z_BUF_ERROR', 'ERR_BUFFER_TOO_LARGE']);
 const pendingConflictCodes = new Set<unknown>(['ENOTEMPTY', 'EEXIST', 'EPERM', 'EACCES']);
 const fileDigest = /^[0-9a-f]{64}$/u;
@@ -122,7 +122,8 @@ export class SystemBackups {
     try {
       const filename = path.join(this.directory, 'jellyfin-backup-' + randomUUID() + '.zip');
       const manifest = { DateCreated: new Date().toISOString(), ServerVersion: this.serverVersion, BackupEngineVersion: backupEngineVersion, Options: options };
-      const descriptor = { format: backupFormat, serverId: this.serverId, metadataPath: this.paths.metadataPath };
+      const descriptor = { format: backupFormat, serverId: this.serverId,
+        metadataPath: this.paths.metadataPath, programDataPath: this.paths.programDataPath };
       const temporary = path.join(stage, 'archive');
       const storage = await this.openStorage();
       const roots = backupRoots(this.paths, options);

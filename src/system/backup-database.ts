@@ -5,7 +5,7 @@ import { quoteIdentifier as q } from '../database/model.js';
 import { acquirePostgresWriteLock, releasePostgresWriteLock } from '../database/postgres-write-lock.js';
 import { failureProperty, withCleanup } from '../core/operation-failure.js';
 import { nativeInsertionOrderedTables, nativeRelationOrderDefinition } from '../database/native-relation-order.js';
-import type { PostgresDatabase } from '../database/postgres.js';
+import { canonicalTransferReceipt, type PostgresDatabase, type TransferReceipt } from '../database/postgres.js';
 import type { SaveBackupPayload } from './backup-archive.js';
 
 type BackupDatabase = Pick<PostgresDatabase, 'schemaName' | 'controlSchema' | 'client' | 'transaction' | 'getState'
@@ -115,7 +115,44 @@ export async function validateBackupDatabase(db: BackupDatabase, payloads: Paylo
   return (await verifyBackupCatalog(db, payloads, backup)).layout;
 }
 
+/** Rebind only the two namespace names in an offline archive. The live
+ * catalog still determines every SQL identifier and must match exactly. */
+export async function recoverBackupDatabase(db: PostgresDatabase, payloads: Payloads, backup: unknown) {
+  const layout = failureProperty(backup, 'layout');
+  const tables = failureProperty(layout, 'tables'), sequences = failureProperty(layout, 'sequences');
+  if (!Array.isArray(tables) || !Array.isArray(sequences)) throw new Error('Missing backup catalog.');
+  const origin = failureProperty(tables.find(row => failureProperty(row, 'name') === 'BaseItems'), 'schema');
+  if (typeof origin !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,39}$/u.test(origin)) throw new Error('Invalid original schema.');
+  const relocate = (row: unknown) => {
+    const schema = failureProperty(row, 'schema');
+    if (!row || typeof row !== 'object' || schema !== origin && schema !== origin + '__mm')
+      throw new Error('Unexpected namespace in backup catalog.');
+    return { ...row, schema: schema === origin ? db.schemaName : db.controlSchema };
+  };
+  const fingerprints = new Map<string, string>();
+  for (const key of ['schemaFingerprint', 'controlSchemaFingerprint', 'runtimeSchemaFingerprint']) {
+    const value = await db.getState(key);
+    if (!value) throw new Error('Missing target schema fingerprint.');
+    fingerprints.set(key, value);
+  }
+  if (!db.inTransaction || await db.readTransferReceipt() || await db.readInstanceBinding())
+    throw new Error('Recovery requires a new, unbound database.');
+  const receipts: TransferReceipt[] = [];
+  await loadBackupDatabase(db, payloads, { layout: { tables: tables.map(relocate), sequences: sequences.map(relocate) },
+    positions: failureProperty(backup, 'positions') }, receipts);
+  if (receipts.length !== 1) throw new Error('Expected one archived transfer receipt.');
+  // Fingerprints include definitions owned by the new namespace. The
+  // archived native envelope, model hash and bindings are verified below.
+  for (const [key, value] of fingerprints) await db.setState(key, value);
+  await db.preflight();
+  return receipts[0];
+}
+
 export async function restoreBackupDatabase(db: BackupDatabase, payloads: Payloads, backup: unknown) {
+  return loadBackupDatabase(db, payloads, backup);
+}
+
+async function loadBackupDatabase(db: BackupDatabase, payloads: Payloads, backup: unknown, receipts?: TransferReceipt[]) {
   const { layout, positions } = await verifyBackupCatalog(db, payloads, backup);
   // The target namespace retains its own creation identity across a restore.
   const ownership = await db.getState('schemaCreation');
@@ -128,14 +165,24 @@ export async function restoreBackupDatabase(db: BackupDatabase, payloads: Payloa
   await db.client.query('TRUNCATE ' + layout.tables.map(qualified).join(', ') + ' RESTART IDENTITY');
   for (const [index, table] of layout.tables.entries()) {
     const relation = qualified(table), columns = table.columns.map(q).join(', ');
-    const filter = isControlState(db, table) ? ' WHERE key NOT IN ' + localKeys : '';
+    const recovering = receipts && isControlState(db, table);
+    const filter = isControlState(db, table) ? ' WHERE key NOT IN ' + localKeys + (recovering ? " AND key <> 'transferReceipt'" : '') : '';
     const sql = 'INSERT INTO ' + relation + ' (' + columns + ') OVERRIDING SYSTEM VALUE SELECT ' + columns +
       ' FROM json_populate_recordset(NULL::' + relation + ', $1::json)' + filter;
     const source = payloads.get(tableFile(index));
     if (source === undefined) throw new Error('Backup payload is missing.');
     const stream = createReadStream(source, { encoding: 'utf8' });
     const lines = createInterface({ input: stream, crlfDelay: Infinity });
-    try { for await (const page of lines) await db.client.query(sql, [page]); }
+    try {
+      for await (const page of lines) {
+        if (recovering) {
+          for (const row of JSON.parse(page)) {
+            if (row.key === 'transferReceipt') receipts.push(canonicalTransferReceipt(JSON.parse(row.value)));
+          }
+        }
+        await db.client.query(sql, [page]);
+      }
+    }
     finally { lines.close(); stream.destroy(); }
   }
   if (ownership !== undefined) {

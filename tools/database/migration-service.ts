@@ -11,6 +11,7 @@ import type { ProductionEnvironment } from '../../src/production-target.js';
 import { directory, exists, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
 import { describePlan, executeMigration, installationChoices, planMigration, ReviewError, reviewAccounts, reviewEmptyFolders, reviewFolders, storageRecovery } from './migration-plan.ts';
 import type { Input, Job } from './migration-plan.ts';
+import { executeRecovery, reviewRecovery, type RecoveryPlan } from './recover-backup.ts';
 
 type Plan = Awaited<ReturnType<typeof planMigration>>;
 type Review = { id: string; input: Input; plan: Plan; expires: number; owner: string };
@@ -71,6 +72,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
   };
   if (!path.isAbsolute(args['--workspace'])) throw new Error('An absolute migration workspace is required.');
   let busy = false, pending: Review | undefined, task: Task | undefined;
+  let recovery: { id: string; owner: string; plan: RecoveryPlan; expires: number } | undefined;
   let queued: (() => Promise<MigrationActivation | void>) | undefined;
   const setups = new Map<string, number>();
 
@@ -138,12 +140,17 @@ export function createMigrationService(environment: ProductionEnvironment, selec
       if (busy) return problem('active');
       if (task && task.expires <= Date.now()) task = undefined;
       if (pending && pending.expires <= Date.now()) pending = undefined;
+      if (recovery && recovery.expires <= Date.now()) recovery = undefined;
       const setup = owner.startsWith('setup:');
+      const restore = input.direction === 'from-backup';
+      if (restore && !setup) return problem('request');
       if (setup) {
         // The unclaimed wizard may import only. Never let it choose a
         // database schema, change an account or address an SSH receiver.
         const fields = typeof input.action === 'string' && setupFields.get(input.action);
-        if (!fields || input.direction !== 'from-jellyfin' && input.direction !== 'from-emby' ||
+        if (!fields || input.direction !== 'from-jellyfin' && input.direction !== 'from-emby' && !restore ||
+          restore && (input.action === 'review' && Object.keys(input).length !== 2 ||
+            input.action === 'folders' || input.action === 'recheck') ||
           Object.keys(input).some(key => key !== 'action' && key !== 'direction' && !fields.includes(key)))
           return problem('request');
         for (const [key, until] of setups) if (until <= Date.now()) setups.delete(key);
@@ -159,6 +166,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
       if (input.action === 'status') {
         if (task) return task.owner === owner ? { body: { id: task.id, direction: task.direction,
           activation: task.activation?.summary, ...task.result } } : problem('active');
+        if (restore) return selector ? { body: { state: 'idle' } } : problem('backup-managed');
         try {
           const template = input.direction === 'to-emby' && !await readEmbyImportManifest(instance);
           const installations = input.direction === 'to-emby' && !template ? []
@@ -227,6 +235,50 @@ export function createMigrationService(environment: ProductionEnvironment, selec
       if (task) return problem('active');
       busy = true;
       try {
+        if (restore) {
+          if (!selector) return problem('backup-managed');
+          if (pending || recovery && recovery.owner !== owner) return problem('active');
+          if (input.action === 'review') {
+            recovery = undefined;
+            const plan = await reviewRecovery(env, args['--workspace']);
+            recovery = { id: randomUUID(), owner, plan, expires: Date.now() + life };
+            return { body: { id: recovery.id, backup: plan.summary } };
+          }
+          if (!recovery || input.id !== recovery.id) return problem('changed');
+          if (input.action === 'cancel') {
+            recovery = undefined;
+            setups.delete(owner);
+            return { body: { state: 'idle' } };
+          }
+          if (input.action !== 'execute' || input.confirm !== true || input.maintenance !== true ||
+            Object.keys(input).some(key => !['action', 'direction', 'id', 'confirm', 'maintenance'].includes(key)))
+            return problem('confirm');
+          const { plan, id } = recovery;
+          recovery = undefined;
+          const active: Task = { id, owner, direction: 'from-backup', result: { state: 'running' }, expires: Infinity };
+          task = active;
+          let decided = false;
+          return { body: { id, direction: active.direction, ...active.result }, restart: {
+            cancel() {
+              if (!decided && task === active) task = undefined;
+              decided = true;
+            },
+            commit() {
+              if (decided || task !== active) return;
+              decided = true;
+              queued = async () => {
+                try {
+                  const receipt = await executeRecovery(plan, env);
+                  active.activation = await planActivation(selector, env, receipt, args['--workspace'], undefined, [], true);
+                  active.result = active.activation ? { state: 'done', receipt } : { state: 'failed', receipt, problem: 'changed' };
+                } catch (error) {
+                  active.result = { state: 'failed', problem: issue(error) };
+                } finally { active.expires = Date.now() + 2 * life; }
+              };
+            },
+          } };
+        }
+        if (recovery) return problem('active');
         if (input.action === 'review') {
           if (pending && pending.owner !== owner) return problem('active');
           pending = undefined;

@@ -1,0 +1,206 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
+import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, statfs, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { inspectInstanceConfiguration } from '../../src/configuration.js';
+import { failureProperty } from '../../src/core/operation-failure.js';
+import { isServerIdentity } from '../../src/core/server-identity.js';
+import { PostgresDatabase } from '../../src/database/postgres.js';
+import { databaseDigest } from '../../src/migration/database-transfer.js';
+import { directory, fileHash, inside } from '../../src/migration/emby/files.js';
+import { rebaseSystemConfiguration } from '../../src/migration/instance-system-configuration.js';
+import { createSqliteExportPathProjector, rewritePathCells } from '../../src/migration/sqlite-export-paths.js';
+import { verifyProductionDatabaseContract, type ProductionEnvironment } from '../../src/production-target.js';
+import type { StorageConfiguration } from '../../src/storage-bootstrap.js';
+import { credentialKeyPath } from '../../src/storage/credentials.js';
+import { readPortableMountContract } from '../../src/storage/portable-mount-contract.js';
+import { backupFormat, payloadPath, publicManifest, stageBackupArchive, withBackupArchive,
+  type BackupArchive, type BackupFile } from '../../src/system/backup-archive.js';
+import { recoverBackupDatabase } from '../../src/system/backup-database.js';
+import { backupDestination, backupRoots, storageDefinitionKey } from '../../src/system/backup-files.js';
+import { backupEngineVersion } from '../../src/system/backups.js';
+import { ReviewError } from './migration-plan.ts';
+import { checkImportedLogin } from './migration-switch.ts';
+
+const invalid = () => new ReviewError('backup-invalid');
+type Roots = ReturnType<typeof backupRoots>;
+function inventory(archive: BackupArchive, descriptor: unknown, roots: Roots) {
+  const raw = failureProperty(descriptor, 'files');
+  if (!Array.isArray(raw) || archive.directory.size !== raw.length + 2) throw invalid();
+  const files: BackupFile[] = [], seen = new Set<string>();
+  const destinations = new Map<string, string>();
+  let bytes = 0;
+  for (const row of raw) {
+    const key = failureProperty(row, 'key'), size = failureProperty(row, 'size'), sha256 = failureProperty(row, 'sha256');
+    if (typeof key !== 'string' || seen.has(key.toLowerCase()) || typeof size !== 'number' || size < 0 ||
+      !Number.isSafeInteger(size) || archive.directory.get(key)?.size !== size ||
+      typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(sha256)) throw invalid();
+    seen.add(key.toLowerCase());
+    files.push({ key, size, sha256 });
+    bytes += size;
+    if (key === storageDefinitionKey || /^Database\/(?:catalog\.json|(?:0|[1-9]\d*)\.ndjson)$/u.test(key)) continue;
+    const target = backupDestination(roots, key);
+    if (destinations.has(target.filename.toLowerCase())) throw invalid();
+    destinations.set(target.filename.toLowerCase(), key);
+  }
+  if (!Number.isSafeInteger(bytes) || !['Config/system.xml', storageDefinitionKey, 'Database/catalog.json'].every(key =>
+    files.some(file => file.key === key))) throw invalid();
+  return { files, bytes };
+}
+
+async function privateKey(filename: string | undefined) {
+  if (!filename || !path.isAbsolute(filename)) throw new ReviewError('backup-key');
+  const info = await lstat(filename).catch(() => undefined);
+  if (!info?.isFile() || info.size !== 32 || process.platform !== 'win32' && info.mode & 0o077)
+    throw new ReviewError('backup-key');
+  return { filename, hash: await fileHash(filename) };
+}
+
+// Application mounts belong to the old machine. The storage host will add
+// fresh defaults for the new instance. Preserve user media identities even
+// when the operator supplies a replacement connection for another machine.
+function connections(input: unknown) {
+  const storage = input as StorageConfiguration;
+  if (!Array.isArray(storage?.mounts) || !Array.isArray(storage?.instances) || !Array.isArray(storage?.prefixes)) throw invalid();
+  const internal = new Set(storage.prefixes.filter(row => row.purpose === 'application').map(row => row.accessRoot));
+  const reserved = new Set(storage.mounts.filter(row => internal.has(row.path)).map(row => row.instanceId));
+  storage.instances = storage.instances.filter(row => !reserved.has(row.id));
+  storage.mounts = storage.mounts.filter(row => !internal.has(row.path));
+  storage.prefixes = storage.prefixes.filter(row => row.purpose !== 'application');
+  if (storage.mounts.some(row => reserved.has(row.instanceId))) throw new ReviewError('mounts');
+  return storage;
+}
+
+/** Recovery consumes a file placed by the host operator, never an upload,
+ * URL, SQL schema or path selected by an unauthenticated caller. */
+export async function reviewRecovery(env: ProductionEnvironment, workspace: string) {
+  const root = await directory(workspace);
+  const current = env.MEDIAMANAGER_INSTANCE;
+  if (!current || root === path.parse(root).root || root.startsWith('\\\\') || inside(current, root)) throw new ReviewError('source');
+  const archivePath = env.MEDIAMANAGER_RECOVERY_ARCHIVE || path.join(root, 'restore.zip');
+  if (!path.isAbsolute(archivePath) || !/\.zip$/iu.test(archivePath) ||
+      !(await lstat(archivePath).catch(() => undefined))?.isFile()) throw new ReviewError('backup-missing');
+  const source = await realpath(archivePath);
+  const output = path.join(root, 'restored-' + randomUUID()), schema = 'media_' + randomUUID().replaceAll('-', '');
+  const programDataPath = path.join(output, 'data'), dataPath = path.join(programDataPath, 'data');
+  const metadataPath = path.join(programDataPath, 'metadata'), configurationDirectoryPath = path.join(output, 'config');
+  const network = path.join(current, 'config/network.xml'), listener = await fileHash(network);
+  return withBackupArchive(source, async archive => {
+    const manifest = publicManifest(source, archive.json('manifest.json')), descriptor = archive.json('mediamanager.json');
+    if (!manifest.Options.Database) throw new ReviewError('backup-database');
+    const serverId = failureProperty(descriptor, 'serverId'), metadata = failureProperty(descriptor, 'metadataPath');
+    if (failureProperty(descriptor, 'format') !== backupFormat || manifest.BackupEngineVersion !== backupEngineVersion ||
+      !isServerIdentity(serverId) || typeof metadata !== 'string' || !metadata) throw invalid();
+    const api = /^[A-Za-z]:|^\\/u.test(metadata) ? path.win32 : path.posix;
+    const programData = failureProperty(descriptor, 'programDataPath') ??
+      (api.basename(metadata) === 'metadata' ? api.dirname(metadata) : undefined);
+    if (typeof programData !== 'string' || !programData) throw invalid();
+    const roots = backupRoots({ programDataPath, dataPath, metadataPath, defaultMetadataPath: metadataPath,
+      configurationDirectoryPath }, manifest.Options);
+    const { files, bytes } = inventory(archive, descriptor, roots);
+    const space = await statfs(root, { bigint: true });
+    if (2n * BigInt(bytes) > space.bavail * space.bsize) throw new ReviewError('space');
+    const replacement = env.MEDIAMANAGER_RECOVERY_STORAGE;
+    if (replacement && (!path.isAbsolute(replacement) || !(await lstat(replacement)).isFile())) throw new ReviewError('mounts');
+    const definition = connections(replacement ? JSON.parse(await readFile(replacement, 'utf8')) : archive.json(storageDefinitionKey));
+    const encrypted = [...definition.instances, ...definition.streamProxies ?? []].some(row => row.credentials &&
+      Object.keys(row.credentials).length);
+    const key = encrypted ? await privateKey(env.MEDIAMANAGER_RECOVERY_KEY ||
+      (replacement && credentialKeyPath(replacement))) : undefined;
+    const revision = archive.revision;
+    const summary = { date: String(manifest.DateCreated), version: manifest.ServerVersion, options: manifest.Options,
+      serverId, bytes, folders: definition.prefixes.filter(row => !row.purpose || row.purpose === 'library').length,
+      replacement: !!replacement };
+    if (await archive.currentRevision() !== revision) throw new ReviewError('changed');
+    return { source, revision, summary, output, schema, serverId, files, roots, definition, key, network, listener,
+      original: { programData, metadata }, target: { programData: programDataPath, metadata: metadataPath } };
+  });
+}
+
+export type RecoveryPlan = Awaited<ReturnType<typeof reviewRecovery>>;
+
+async function materialize(plan: RecoveryPlan, stage: string) {
+  const { output, network, listener, files, roots, serverId, definition, key } = plan;
+  const storage = path.join(output, 'storage.json');
+  for (const dir of ['data/data', 'data/root/default', 'data/metadata', 'config', 'cache', 'log'])
+    await mkdir(path.join(output, dir), { mode: 0o700, recursive: true });
+  const exclusive = { flag: 'wx', mode: 0o600 } as const;
+  await writeFile(path.join(output, 'data/data/device.txt'), serverId, exclusive);
+  const payloads = new Map<string, string>();
+  for (const [index, file] of files.entries()) {
+    const source = payloadPath(stage, index);
+    if (file.key.startsWith('Database/')) { payloads.set(file.key, source); continue; }
+    if (file.key === storageDefinitionKey || file.key === 'Config/network.xml') continue;
+    const { filename } = backupDestination(roots, file.key);
+    if (!inside(output, filename)) throw invalid();
+    await mkdir(path.dirname(filename), { recursive: true, mode: 0o700 });
+    await copyFile(source, filename, constants.COPYFILE_EXCL);
+  }
+  const nextNetwork = path.join(output, 'config/network.xml');
+  await copyFile(network, nextNetwork, constants.COPYFILE_EXCL);
+  if (await fileHash(nextNetwork) !== listener) throw new ReviewError('changed');
+  const { configuration } = await inspectInstanceConfiguration(output);
+  const changes = Object.fromEntries(['MetadataPath', 'CachePath'].filter(name =>
+    typeof configuration[name] === 'string' && configuration[name].trim()).map(name => [name, '']));
+  if (Object.keys(changes).length) {
+    const system = path.join(output, 'config/system.xml');
+    await writeFile(system, rebaseSystemConfiguration(await readFile(system), changes));
+  }
+  await writeFile(storage, JSON.stringify(definition), exclusive);
+  if (key) {
+    const destination = credentialKeyPath(storage);
+    await writeFile(destination, await readFile(key.filename), exclusive);
+    if (await fileHash(destination) !== key.hash) throw new ReviewError('backup-key');
+  }
+  return { storage, payloads };
+}
+
+export async function executeRecovery(plan: RecoveryPlan, env: ProductionEnvironment) {
+  const { source, output, schema, serverId, revision } = plan;
+  const connectionString = env.MEDIAMANAGER_POSTGRES;
+  if (!connectionString) throw invalid();
+  const stage = await mkdtemp(path.join(path.dirname(output), '.restore-'));
+  let created = false, verified = false, db: PostgresDatabase | undefined;
+  try {
+    await withBackupArchive(source, async archive => {
+      if (archive.revision !== revision) throw new ReviewError('changed');
+      await stageBackupArchive(archive, stage, plan.files);
+      if (await archive.currentRevision() !== revision) throw new ReviewError('changed');
+    });
+    await mkdir(output, { mode: 0o700 });
+    created = true;
+    const { storage, payloads } = await materialize(plan, stage);
+    const catalog = JSON.parse(await readFile(payloads.get('Database/catalog.json')!, 'utf8'));
+    db = await PostgresDatabase.open({ connectionString, schema, create: true });
+    await db.transaction(async session => {
+      const archived = await recoverBackupDatabase(session, payloads, catalog);
+      const sourceContract = await readPortableMountContract(session);
+      const options = { instanceStatePaths: plan.original, targetInstanceStatePaths: plan.target, sourceContract };
+      const projection = createSqliteExportPathProjector(options);
+      const expected = await databaseDigest(session, { rowTransform: projection.projectRow });
+      await rewritePathCells(session, createSqliteExportPathProjector(options), 128);
+      if (!isDeepStrictEqual(await databaseDigest(session), expected)) throw invalid();
+      const identity = { dialect: 'postgres', database: await session.databaseIdentity(), schema };
+      await session.writeTransferReceipt({ ...archived, sourceTables: expected,
+        sourceIdentitySha256: createHash('sha256').update(JSON.stringify({ serverId, inventory: plan.files })).digest('hex'),
+        targetIdentitySha256: createHash('sha256').update(JSON.stringify(identity)).digest('hex') });
+      await verifyProductionDatabaseContract(session, serverId);
+      await session.preflight();
+    });
+    const receipt = { output, schema, storage, serverId, verified: true, ready: true };
+    await checkImportedLogin(env, receipt);
+    verified = true;
+    return receipt;
+  } finally {
+    try {
+      if (!verified && created) {
+        await db?.dropSchemasCreatedByThisOpen();
+        await rm(output, { recursive: true, force: true });
+      }
+    } finally {
+      try { await db?.close(); }
+      finally { await rm(stage, { recursive: true, force: true }); }
+    }
+  }
+}

@@ -11,6 +11,7 @@ import { createPasswordHash } from '../../src/core/password.js';
 import { startProductionInstance } from '../../src/main.js';
 import { SystemLifecycle } from '../../src/system/lifecycle.js';
 import { createMigrationService } from '../../tools/database/migration-service.ts';
+import { executeRecovery, reviewRecovery } from '../../tools/database/recover-backup.ts';
 import { serverSelection } from '../../tools/database/first-start.ts';
 import { planActivation } from '../../tools/database/migration-switch.ts';
 import { planStorage } from '../../tools/database/plan-storage.ts';
@@ -643,8 +644,9 @@ test('a new production instance completes startup and keeps its identity and acc
   await writeFile(network, settings.replace('8176', '0').replace('</NetworkConfiguration>',
     '<LocalNetworkAddresses><string>127.0.0.1</string></LocalNetworkAddresses><AutoDiscovery>false</AutoDiscovery></NetworkConfiguration>'));
   const password = randomUUID();
-  async function check(root: string, name: string, setup: boolean) {
+  async function check(root: string, name: string, setup: boolean, storage?: string) {
     const environment = { ...process.env, MEDIAMANAGER_INSTANCE: root,
+      ...storage && { MEDIAMANAGER_STORAGE: storage },
       MEDIAMANAGER_POSTGRES: postgresTestConnectionString!, MEDIAMANAGER_POSTGRES_SCHEMA: name };
     const running = await startProductionInstance({ environment, migration: createMigrationService(environment),
       systemLifecycle: { closing: false, admit() { throw new Error('Unexpected restart'); } } });
@@ -687,13 +689,38 @@ test('a new production instance completes startup and keeps its identity and acc
       assert.equal((await get('/Startup/Configuration')).status, 401);
       const login = await post('/Users/AuthenticateByName', { Username: 'First Owner', Pw: password });
       assert.equal(login.status, 200);
-      assert.equal((await login.json()).User.Policy.IsAdministrator, true);
+      const session = await login.json();
+      assert.equal(session.User.Policy.IsAdministrator, true);
+      if (setup) {
+        const headers = { 'Content-Type': 'application/json', Authorization: 'MediaBrowser Token="' + session.AccessToken + '"' };
+        const backup = await fetch(base + '/Backup/Create', { method: 'POST', headers,
+          body: JSON.stringify({ Database: true, Metadata: true, Subtitles: true, Trickplay: true }) });
+        assert.equal(backup.status, 200);
+        await copyFile((await backup.json()).Path, path.join(work, 'restore.zip'));
+      }
     } finally { await running.close(); }
   }
   await check(instance, first, true);
   // Only the real lifecycle owner can drain the source and admit a migration.
   const selected = { ...process.env, MEDIAMANAGER_INSTANCE: instance,
     MEDIAMANAGER_POSTGRES: postgresTestConnectionString!, MEDIAMANAGER_POSTGRES_SCHEMA: first };
+  {
+    const archive = path.join(work, 'restore.zip'), hash = await fileHash(archive);
+    const switched = path.join(work, 'replacement.zip');
+    const stale = await reviewRecovery(selected, work);
+    await rename(archive, switched);
+    await copyFile(switched, archive);
+    await assert.rejects(executeRecovery(stale, selected), /changed/);
+    assert.equal(await exists(stale.output), false);
+    const plan = await reviewRecovery(selected, work);
+    assert.equal(plan.summary.serverId, prepared.serverId);
+    const recovered = await executeRecovery(plan, selected);
+    await release(recovered.schema);
+    assert.notEqual(recovered.schema, first);
+    assert.notEqual(recovered.output, instance);
+    await check(recovered.output, recovered.schema, false, recovered.storage);
+    assert.equal(await fileHash(archive), hash);
+  }
   // A fresh MediaManager server has no sealed Emby origin. An operator
   // can provide the stopped installation in the workspace from Client.
   {

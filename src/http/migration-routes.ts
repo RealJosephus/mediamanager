@@ -68,7 +68,8 @@ export function registerMigrationRoutes(add: RouteRegistrar, services: {
       !(request.headers.authorization || request.headers['x-emby-authorization'])) return new HttpResult(403);
     if (!body || typeof body !== 'object' || Array.isArray(body)) return new HttpResult(400);
     const { ticket, startupServerId, ...input } = body as Record<string, unknown>;
-    if (startupServerId !== services.serverId || (input.direction !== 'from-emby' && input.direction !== 'from-jellyfin'))
+    if (startupServerId !== services.serverId || (input.direction !== 'from-emby' && input.direction !== 'from-jellyfin'
+      && input.direction !== 'from-backup'))
       return new HttpResult(403);
     const first = ticket === undefined && input.action === 'status';
     const key = first ? randomUUID() : ticket;

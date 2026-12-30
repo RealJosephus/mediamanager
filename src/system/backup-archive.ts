@@ -128,7 +128,7 @@ export async function copyAndHash(input: StorageBytes, destination: string | nul
 export const payloadPath = (stage: string, index: number) => path.join(stage, String(index));
 
 export async function writeBackupArchive(filename: string, stage: string, manifest: BackupManifest,
-  descriptor: { format: string; serverId?: string; metadataPath?: string | null },
+  descriptor: { format: string; serverId?: string; metadataPath?: string | null; programDataPath?: string | null },
   capture: (save: SaveBackupPayload) => unknown, { maxEntries = maxBackupEntries } = {}) {
   const files: BackupFile[] = [];
   await capture(async (key, stream, attributes) => {

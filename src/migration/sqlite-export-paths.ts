@@ -341,35 +341,46 @@ export async function rewriteSqliteExportPaths(database: Pick<SqliteDatabase, 'd
   const projector = createSqliteExportPathProjector(options);
   database.database.exec('BEGIN IMMEDIATE');
   try {
-    for (const [tableName, columns] of directPathColumns) {
-      const table = tableDefinition(tableName);
-      let after: ExchangeRow | undefined;
-      for (;;) {
-        signal?.throwIfAborted();
-        const rows = await database.rows(tableName, { limit: batchSize, ...(after === undefined ? {} : { after }), consumer: 'exchange' });
-        for (const row of rows) {
-          const projected = projector.projectRow(tableName, row);
-          if (projected !== row) {
-            const changes: ExchangeRow = {};
-            for (const column of [...columns, ...(tableName === 'BaseItems' ? ['Data'] : [])]) {
-              if (projected[column] !== row[column]) changes[column] = projected[column];
-            }
-            if (Object.keys(changes).length) {
-              await database.update(tableName, Object.fromEntries(table.primaryKey.map(key => [key, row[key]])), changes);
-            }
-          }
-        }
-        if (rows.length < batchSize) break;
-        // Only path/Data cells change; the complete primary-key cursor remains
-        // stable while every original row is audited in the same order.
-        const last = rows[rows.length - 1];
-        after = Object.fromEntries(table.primaryKey.map(key => [key, last[key]]));
-      }
-    }
+    await rewritePathCells(database, projector, batchSize, signal);
     database.database.exec('COMMIT');
   } catch (error) {
     try { database.database.exec('ROLLBACK'); } catch { /* Preserve primary failure. */ }
     throw error;
   }
   return projector.statistics();
+}
+
+/** The caller owns a private transaction and has verified the target
+ * namespace. Use the same native cells and key cursor as SQLite transfers. */
+export async function rewritePathCells(
+  database: Pick<import('./database-transfer.js').ExchangeReader, 'rows'> & {
+    update(name: string, keys: ExchangeRow, values: ExchangeRow): unknown;
+  },
+  projector: ReturnType<typeof createSqliteExportPathProjector>, batchSize: number, signal?: AbortSignal,
+) {
+  for (const [tableName, columns] of directPathColumns) {
+    const table = tableDefinition(tableName);
+    let after: ExchangeRow | undefined;
+    for (;;) {
+      signal?.throwIfAborted();
+      const rows = await database.rows(tableName, { limit: batchSize, ...(after === undefined ? {} : { after }), consumer: 'exchange' });
+      for (const row of rows) {
+        const projected = projector.projectRow(tableName, row);
+        if (projected !== row) {
+          const changes: ExchangeRow = {};
+          for (const column of [...columns, ...(tableName === 'BaseItems' ? ['Data'] : [])]) {
+            if (projected[column] !== row[column]) changes[column] = projected[column];
+          }
+          if (Object.keys(changes).length) {
+            await database.update(tableName, Object.fromEntries(table.primaryKey.map(key => [key, row[key]])), changes);
+          }
+        }
+      }
+      if (rows.length < batchSize) break;
+      // Only path/Data cells change; the complete primary-key cursor remains
+      // stable while every original row is audited in the same order.
+      const last = rows[rows.length - 1];
+      after = Object.fromEntries(table.primaryKey.map(key => [key, last[key]]));
+    }
+  }
 }
