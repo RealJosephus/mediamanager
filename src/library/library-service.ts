@@ -4869,6 +4869,16 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return this.#readVisibleRecord(id, user, embyClient, item => this.#rememberRecord(item));
   }
 
+  getPlaybackItemSources(id: unknown, { user = null }: { user?: LibraryUser | null } = {}) {
+    // Project the versions against this request's visibility and user data.
+    // Tuner and growing recording discovery must run outside the SQL scope.
+    return this.#readVisibleRecord(id, user, false, async (item, state) => {
+      const sources = item.SourceType === 'LiveTV' || item.Type === 'LiveTvChannel'
+        ? undefined : await this.#projectMediaSources(item, state, user, []);
+      return { item: this.#rememberRecord(item), sources };
+    });
+  }
+
   getPlaybackContext(id: unknown, { user = null }: { user?: LibraryUser | null } = {}) {
     return this.#readVisibleRecord(id, user, false, async (item, state) => {
       const data = user ? state.userData?.get(idKey(item.Id)) ?? await readUserData(state.db, user.Id, item) : undefined;
@@ -5245,28 +5255,32 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const item: DtoItem | undefined = state.byId.get(idKey(normalized));
       const visible = item && (!user || await this.#postgresStandaloneVisible(db, item, user, state));
       if (!visible) throw libraryError(404, 'Item not found.');
-      if (!VIDEO_TYPES.has(item.Type) && !['Audio', 'AudioBook', 'LiveTvChannel'].includes(item.Type)) return [];
-      const sources: LiveTvDiscoveredSource[] = await mediaSources(item, state, user, this.options);
-      for (const source of dynamicSources) {
-        if (source.SupportsDirectStream) source.SupportsDirectStream = source.Protocol === 'File'
-          || source.Protocol === 'Http' && source.Path != null && !source.Path.toLowerCase().includes('.m3u');
-        if (user) {
-          selectDefaultTracks(source, item, user, state.userData?.get(idKey(item.Id)) ?? await readUserData(db, user.Id, item),
-            inheritedOriginalLanguage(item, state.byId));
-          if (item.MediaType === 'Audio') source.SupportsTranscoding = readerPolicy(user).EnableAudioPlaybackTranscoding;
-          else if (item.MediaType === 'Video') {
-            source.SupportsTranscoding = readerPolicy(user).EnableVideoPlaybackTranscoding;
-            // MediaSourceManager reports the viewer's remux permission here.
-            // The opened tuner input and device profile decide actual delivery.
-            source.SupportsDirectStream = readerPolicy(user).EnablePlaybackRemuxing === true;
-          }
-        }
-        sources.push(source);
-      }
-      let preferredId;
-      try { preferredId = nativeGuid(sources[0]?.Id); } catch { preferredId = item.Id; }
-      return sortMediaSources(sources, nonemptyId(preferredId) ? idKey(preferredId) : null, true);
+      return this.#projectMediaSources(item, state, user, dynamicSources);
     });
+  }
+
+  async #projectMediaSources(item: DtoItem, state: LibraryQueryState, user: LibraryUser | null, dynamicSources: readonly LiveTvDiscoveredSource[]) {
+    if (!VIDEO_TYPES.has(item.Type) && !['Audio', 'AudioBook', 'LiveTvChannel'].includes(item.Type)) return [];
+    const sources: LiveTvDiscoveredSource[] = await mediaSources(item, state, user, this.options);
+    for (const source of dynamicSources) {
+      if (source.SupportsDirectStream) source.SupportsDirectStream = source.Protocol === 'File'
+        || source.Protocol === 'Http' && source.Path != null && !source.Path.toLowerCase().includes('.m3u');
+      if (user) {
+        selectDefaultTracks(source, item, user, state.userData?.get(idKey(item.Id)) ?? await readUserData(state.db, user.Id, item),
+          inheritedOriginalLanguage(item, state.byId));
+        if (item.MediaType === 'Audio') source.SupportsTranscoding = readerPolicy(user).EnableAudioPlaybackTranscoding;
+        else if (item.MediaType === 'Video') {
+          source.SupportsTranscoding = readerPolicy(user).EnableVideoPlaybackTranscoding;
+          // MediaSourceManager reports the viewer's remux permission here.
+          // The opened tuner input and device profile decide actual delivery.
+          source.SupportsDirectStream = readerPolicy(user).EnablePlaybackRemuxing === true;
+        }
+      }
+      sources.push(source);
+    }
+    let preferredId;
+    try { preferredId = nativeGuid(sources[0]?.Id); } catch { preferredId = item.Id; }
+    return sortMediaSources(sources, nonemptyId(preferredId) ? idKey(preferredId) : null, true);
   }
 
   getSplashscreenImagePaths(imageType: string) {

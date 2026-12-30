@@ -72,6 +72,9 @@ type PlaybackStorage = Pick<VirtualFileSystem, 'resolve' | 'openRead' | 'openRes
 type PlaybackLibrary = {
   store: Pick<PostgresStore<PostgresDatabase>, 'run' | 'transaction'>;
   getItemRecord(id: ItemId, options?: { user?: PlaybackUser }): PromiseLike<PlaybackItem>;
+  getPlaybackItemSources?(id: ItemId, options: { user?: PlaybackUser }): PromiseLike<{
+    item: PlaybackItem; sources?: PlaybackSourcePayload[];
+  }>;
   getPlaybackContext(id: ItemId, options: { user?: PlaybackUser }): PromiseLike<{
     item: PlaybackItem; data?: UserDataState; originalLanguage: string | null;
   }>;
@@ -364,10 +367,29 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     return isHlsManifest(source.Container) ? !readsBytes && Boolean(liveHttpHlsUrl(source)) : readsBytes || this.#canResolveSource(source);
   }
 
-  async sources(item: PlaybackItem, user?: PlaybackUser, { signal }: { signal?: AbortSignal } = {}) {
+  async #streamItem(itemId: ItemId, user: PlaybackUser, liveId: string | undefined, signal: AbortSignal | undefined, deniedMessage: string) {
+    signal?.throwIfAborted();
+    const denied = user && (!user.Policy.EnableMediaPlayback || !user.Policy.EnablePlaybackRemuxing
+      && !user.Policy.EnableAudioPlaybackTranscoding && !user.Policy.EnableVideoPlaybackTranscoding);
+    // Always check item visibility before returning a policy error. Never
+    // reuse a previous playlist or segment's visibility or version choice.
+    const result = !liveId && !denied && this.library.getPlaybackItemSources
+      ? await this.library.getPlaybackItemSources(itemId, { user })
+      : { item: await this.library.getItemRecord(itemId, { user }), sources: undefined };
+    signal?.throwIfAborted();
+    if (denied) throw httpError(403, deniedMessage);
+    if ((liveId || result.item.Type === 'LiveTvChannel') && user && !user.Policy.IsAdministrator && user.Policy.EnableLiveTvAccess === false) {
+      throw httpError(403, 'Live TV access is not allowed.');
+    }
+    return result;
+  }
+
+  async sources(item: PlaybackItem, user?: PlaybackUser, { signal, initial }: { signal?: AbortSignal; initial?: PlaybackSourcePayload[] } = {}) {
+    signal?.throwIfAborted();
     const restricted = item.Path && item.SourceType === 'LiveTV' && user && !user.Policy.IsAdministrator && user.Policy.EnableLiveTvAccess === false;
-    const dynamicSources = restricted ? [] : await this.getLiveTvMediaSources?.()?.getMediaSources(item, { signal }) ?? [];
-    let sources = await this.library.getMediaSources(item.Id, { user, dynamicSources });
+    const dynamicSources = initial || restricted ? [] : await this.getLiveTvMediaSources?.()?.getMediaSources(item, { signal }) ?? [];
+    let sources = initial ?? await this.library.getMediaSources(item.Id, { user, dynamicSources });
+    signal?.throwIfAborted();
     const primary = sources[0];
     const shortcut = /\.strm$/iu.test(item.Path ?? '');
     if (primary && primary.Type !== 'Placeholder' && (shortcut || ['Audio', 'Video'].includes(item.MediaType ?? '')
@@ -375,7 +397,9 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       if (this.metadata) await this.metadata.refresh(item.Id, { MetadataRefreshMode: 'FullRefresh', ImageRefreshMode: 'Default', IsAutomated: true, EnableRemoteContentProbe: true, signal });
       else if (this.probe) await this.probe.refresh(item.Id, { force: true, signal, enableRemoteContentProbe: true, metadataRefreshMode: 'FullRefresh' });
       else throw httpError(503, 'Media probing has not been configured.');
+      signal?.throwIfAborted();
       sources = await this.library.getMediaSources(item.Id, { user, dynamicSources });
+      signal?.throwIfAborted();
     }
     for (const source of sources) applySubtitleIndexDefaults(source.MediaStreams);
     return sources;
@@ -760,16 +784,10 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
   }
 
   async remuxStream(itemId: ItemId, { user, authenticated = true, signal, ...options }: PlaybackStreamingOptions = {}) {
-    const item = await this.library.getItemRecord(itemId, { user });
-    signal?.throwIfAborted();
-    if (user && (!user.Policy.EnableMediaPlayback || !user.Policy.EnablePlaybackRemuxing
-      && !user.Policy.EnableAudioPlaybackTranscoding && !user.Policy.EnableVideoPlaybackTranscoding)) throw httpError(403, 'Media remuxing is not allowed.');
+    const liveId = options.LiveStreamId?.trim();
+    const { item, sources: initial } = await this.#streamItem(itemId, user, liveId, signal, 'Media remuxing is not allowed.');
     options.PermitAudioEncoding = user ? user.Policy.EnableAudioPlaybackTranscoding : Boolean(authenticated);
     options.PermitVideoEncoding = user ? user.Policy.EnableVideoPlaybackTranscoding : Boolean(authenticated);
-    const liveId = options.LiveStreamId?.trim();
-    if ((liveId || item.Type === 'LiveTvChannel') && user && !user.Policy.IsAdministrator && user.Policy.EnableLiveTvAccess === false) {
-      throw httpError(403, 'Live TV access is not allowed.');
-    }
     const liveStreams = liveId ? this.getLiveStreams?.() : undefined;
     let source: PlaybackSourcePayload | null | undefined;
     if (liveId) {
@@ -781,7 +799,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
         options.VideoBitRate = Math.min(options.VideoBitRate, source.FallbackMaxStreamingBitrate);
       }
     } else {
-      const sources = await this.sources(item, user, { signal });
+      const sources = await this.sources(item, user, { signal, initial });
       const selectedId = options.MediaSourceId && sourceIdKey(options.MediaSourceId);
       source = selectedId ? sources.find(value => sourceKey(value) === selectedId) : sources[0];
     }
@@ -814,21 +832,14 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     });
   }
 
-  async hlsStream(itemId: ItemId, kind: HlsRequestKind, { user, remoteEndPoint, ...options }: PlaybackStreamingOptions = {}) {
+  async hlsStream(itemId: ItemId, kind: HlsRequestKind, { user, remoteEndPoint, signal, ...options }: PlaybackStreamingOptions = {}) {
     options.PlaybackUserId = user?.Id;
-    const item = await this.library.getItemRecord(itemId, { user });
-    if (user && (!user.Policy.EnableMediaPlayback || !user.Policy.EnablePlaybackRemuxing
-      && !user.Policy.EnableAudioPlaybackTranscoding && !user.Policy.EnableVideoPlaybackTranscoding)) {
-      throw httpError(403, 'Media playback is not allowed.');
-    }
-    const liveStreams = this.getLiveStreams?.();
     const liveId = options.LiveStreamId?.trim();
-    if ((liveId || item.Type === 'LiveTvChannel') && user && !user.Policy.IsAdministrator && user.Policy.EnableLiveTvAccess === false) {
-      throw httpError(403, 'Live TV access is not allowed.');
-    }
+    const { item, sources: initial } = await this.#streamItem(itemId, user, liveId, signal, 'Media playback is not allowed.');
+    const liveStreams = this.getLiveStreams?.();
     const liveSource = liveId ? liveStreams?.getLiveStream(liveId, item.Id, liveViewer(user)) : null;
     applySubtitleIndexDefaults(liveSource?.MediaStreams);
-    const sources = liveId ? liveSource ? [liveSource] : [] : await this.sources(item, user);
+    const sources = liveId ? liveSource ? [liveSource] : [] : await this.sources(item, user, { signal, initial });
     const selectedId = options.MediaSourceId && sourceIdKey(options.MediaSourceId);
     const source = !liveId && selectedId ? sources.find(value => sourceKey(value) === selectedId) : sources[0];
     if (!source) throw notFound();
@@ -867,6 +878,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     }
     return BinaryResult.stream(async (request, response) => {
       const controller = new AbortController(), abort = () => { if (!response.writableFinished) controller.abort(); };
+      if (request.aborted || response.destroyed || signal?.aborted) { response.destroy(); return; }
       request.once('aborted', abort); response.once('close', abort);
       try {
         if (!await hls.initialize()) throw httpError(503, 'The HLS process is unavailable.');

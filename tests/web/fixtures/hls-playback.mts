@@ -14,6 +14,16 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
   const scripts = new Map<string, string>();
   const workers = new Set<string>();
   const errors: ConsoleMessage[] = [];
+  const transfers: { file: string; start: number; headers: number; end: number }[] = [];
+  const observingSince = Date.now();
+  page.on('requestfinished', request => {
+    const url = new URL(request.url());
+    if (url.origin !== origin || !/\/(?:master\.m3u8|main\.m3u8|hls1\/main\/-?\d+\.(?:mp4|ts))$/iu.test(url.pathname)) return;
+    const times = request.timing();
+    transfers.push({ file: url.pathname.slice(url.pathname.lastIndexOf('/') + 1), start: Math.round(times.startTime - observingSince),
+      headers: Math.round(times.responseStart), end: Math.round(times.responseEnd) });
+    if (transfers.length > 16) transfers.shift();
+  });
   let breakpoint: string | undefined, segment = false, verified = 0;
   session.on('Debugger.scriptParsed', ({ scriptId, url }) => {
     if (url.startsWith(client + '/')) scripts.set(scriptId, url);
@@ -47,6 +57,14 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
         expression: '[arguments[1].event, arguments[1].type, arguments[1].details, arguments[1].fatal, arguments[1].error?.message]',
       });
       const [event, type, details, fatal, message] = result.value ?? [];
+      if (details === 'bufferStalledError') {
+        const { result: buffer } = await session.send('Debugger.evaluateOnCallFrame', {
+          callFrameId: callFrames[0].callFrameId, returnByValue: true, throwOnSideEffect: true,
+          expression: '[arguments[1].buffer, arguments[1].bufferInfo?.start, arguments[1].bufferInfo?.end, arguments[1].bufferInfo?.nextStart]',
+        });
+        t.diagnostic(JSON.stringify({ details, elapsed: Date.now() - observingSince, buffer: buffer.value, transfers }));
+        return;
+      }
       if (event !== 'demuxerWorker' || type !== 'otherError' || details !== 'internalException' || fatal !== false) {
         t.diagnostic(JSON.stringify({ readError: exceptionDetails?.exception?.className, worker: event === 'demuxerWorker' }));
         return;

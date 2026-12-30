@@ -175,7 +175,17 @@ test('stored keyframes drive the real HLS HTTP result on PostgreSQL', {
     fixture.identityMap.addPrefix({ identityRoot: 'Z:\\Hls', accessRoot: '/', style: 'windows', returnAccess: 'Isolated HTTP fixture.' });
     runtime = await createTestRuntime({ database, configuration: { UICulture: 'en-US', IsStartupWizardCompleted: true }, serverId: libraryFixture.serverId,
       programDataPath: state.root, vfs: fixture.vfs, identityMap: fixture.identityMap });
+    const projection = t.mock.method(runtime.library, 'getPlaybackItemSources');
+    const separateRead = t.mock.method(runtime.library, 'getMediaSources');
     const result = await runtime.playback.hlsStream(itemId, 'main', { ...options, QueryString: 'MediaSourceId=' + sourceId + '&SegmentContainer=ts' });
+    assert.equal(projection.mock.callCount(), 1);
+    assert.equal(separateRead.mock.callCount(), 0, 'The same visibility scope supplies the item and versions.');
+    await runtime.playback.hlsStream(itemId, 'segment', { ...options, SegmentIndex: 0 });
+    assert.equal(projection.mock.callCount(), 2, 'The segment checks the library again.');
+    assert.equal(separateRead.mock.callCount(), 0);
+    const signal = AbortSignal.abort();
+    await assert.rejects(runtime.playback.hlsStream(itemId, 'segment', { ...options, signal, SegmentIndex: 1 }), { name: 'AbortError' });
+    assert.equal(projection.mock.callCount(), 2);
     const server = http.createServer((request, response) => result.send(request, response));
     server.listen(0, '127.0.0.1'); await once(server, 'listening');
     t.after(() => new Promise<Error | undefined>(resolve => server.close(resolve)));

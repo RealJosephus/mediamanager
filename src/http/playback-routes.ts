@@ -305,9 +305,9 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
   add('DELETE', '/Videos/ActiveEncodings', stopEncodings);
   add('POST', '/Videos/ActiveEncodings/Delete', stopEncodings);
   add('GET', '/Videos/{itemId}/live.m3u8', context => playback.hlsStream(itemId(context), 'event', {
-    ...bindStreaming(context, 'Videos'), user: context.auth.User, AccessToken: context.auth.Token,
+    ...bindStreaming(context, 'Videos'), user: context.auth.User, AccessToken: context.auth.Token, signal: context.signal,
     UserAgent: context.request.headers['user-agent'], QueryString: context.url.search.slice(1),
-  }));
+  }), { abortOnDisconnect: true });
   for (const kind of ['Videos', 'Audio'] as const) for (const method of ['GET', 'HEAD']) {
     for (const playlist of method === 'HEAD' ? ['master'] as const : ['master', 'main'] as const) add(method, `/${kind}/{itemId}/${playlist}.m3u8`, async context => {
       if (kind === 'Audio' && playlist === 'master' && !query(context, 'mediaSourceId')?.trim()) throw new BindingError('mediaSourceId', 'The mediaSourceId field is required.');
@@ -317,8 +317,8 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
         if (kind === 'Videos') options.EnableTrickplay = booleanValue(query(context, 'enableTrickplay'), 'enableTrickplay', true);
       }
       return playback.hlsStream(itemId(context), playlist, { ...options, embyClient: context.embyClient, user: context.auth.User, remoteEndPoint: context.remoteEndPoint,
-        AccessToken: context.auth.Token, UserAgent: context.request.headers['user-agent'], QueryString: context.url.search.slice(1) });
-    });
+        AccessToken: context.auth.Token, UserAgent: context.request.headers['user-agent'], QueryString: context.url.search.slice(1), signal: context.signal });
+    }, { abortOnDisconnect: true });
     if (method === 'HEAD') continue;
     add(method, `/${kind}/{itemId}/hls1/{playlistId}/{segmentId}.{container}`, async context => {
       const options: StreamingOptions & PlaybackAccess = { ...bindStreaming(context, kind), user: context.auth.User, SegmentIndex: integerValue(context.params.segmentId, 'segmentId'), SegmentContainer: query(context, 'segmentContainer') ?? context.params.container };
@@ -328,8 +328,8 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
         catch (error) { if (!(error instanceof BindingError)) throw error; Object.assign(errors, error.errors); }
       }
       if (Object.keys(errors).length) { const error = new BindingError('', 'Invalid HLS parameters.'); error.errors = errors; throw error; }
-      return playback.hlsStream(itemId(context), 'segment', options);
-    });
+      return playback.hlsStream(itemId(context), 'segment', { ...options, signal: context.signal });
+    }, { abortOnDisconnect: true });
   }
   add('GET', '/Videos/{routeItemId}/{routeMediaSourceId}/Audios/{routeIndex}/Stream.{routeFormat}', context => {
     const { routeItemId, routeMediaSourceId, routeIndex } = context.params;

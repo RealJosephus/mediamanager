@@ -42,3 +42,34 @@ test('progressive and HLS requests overlay nonempty positional parameters after 
   assert.equal(delivered!.options!.MediaSourceId, 'explicit');
   assert.equal((await get(`Videos/${id}/main.m3u8`, values, { maxWidth: 'bad' })).status, 400);
 });
+
+test('disconnecting a segment cancels its pending discovery without cancelling the next playlist', { timeout: 15000 }, async t => {
+  const started = Promise.withResolvers<AbortSignal>();
+  const app = await createTestApplication({
+    configuration: { IsStartupWizardCompleted: true },
+    authentication: { authenticate: async () => ({ IsAuthenticated: true }), authorize() {} },
+    playback: { async hlsStream(_id, kind, options) {
+      const signal = options?.signal;
+      assert.ok(signal);
+      signal.throwIfAborted();
+      if (kind === 'segment') {
+        started.resolve(signal);
+        await once(AbortSignal.any([signal, t.signal]), 'abort');
+        signal.throwIfAborted();
+      }
+      return new HttpResult(204);
+    } },
+  });
+  app.server.listen(0, '127.0.0.1');
+  await once(app.server, 'listening');
+  t.after(() => new Promise<Error | undefined>(resolve => { app.server.close(resolve); app.server.closeAllConnections(); }));
+  const root = `http://127.0.0.1:${listeningPort(app.server)}/Videos/${'1'.repeat(32)}`;
+  const client = new AbortController();
+  const pending = fetch(root + '/hls1/main/0.ts?runtimeTicks=0&actualSegmentLengthTicks=60000000', { signal: client.signal });
+  const discovery = await started.promise;
+  const cancelled = once(discovery, 'abort', { signal: t.signal });
+  client.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  await cancelled;
+  assert.equal((await fetch(root + '/main.m3u8')).status, 204);
+});
