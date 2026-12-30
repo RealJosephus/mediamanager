@@ -110,9 +110,13 @@ export async function runEmby(command: string | undefined, argv: readonly string
     throw new Error('Supply the previous stopped schema separately from the new PostgreSQL destination.');
   // Compare logical contents verified by the exporter. SQLite page numbers,
   // freelists and write counters can differ between exports of the same rows.
-  const fingerprint = (result: Awaited<ReturnType<typeof exportJellyfinSqlite>>) =>
-    createHash('sha256').update(JSON.stringify([result.nativeSchemaFingerprint, result.migrationHistoryRows,
+  const verifiedState: NonNullable<NonNullable<Parameters<typeof exportJellyfinSqlite>[1]>['verifiedState']> = result => {
+    // History counts alone cannot distinguish upgrades. Sequence values
+    // also affect the next native insert even when every row is identical.
+    exportedFingerprint = createHash('sha256').update(JSON.stringify([result.nativeSchemaFingerprint,
+      result.migrationHistory, result.sqliteSequence.map(({ name, seq }) => [name, String(seq)]),
       result.tables, result.portableMountContract])).digest('hex');
+  };
   let exportedFingerprint = '';
   const envKey = args['--admin-password-env'];
   if (envKey !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(envKey)) {
@@ -136,9 +140,11 @@ export async function runEmby(command: string | undefined, argv: readonly string
   return exchange({
     reuse,
     postgresFingerprint: () => exportedFingerprint,
-    restorePostgres: previous ? async (filename, serverId) => fingerprint(await exportJellyfinSqlite([
-      ...pgarg, '--schema', previous, '--expect-server-id', serverId, '--output', filename,
-    ], { environment })) : undefined,
+    restorePostgres: previous ? async (filename, serverId) => {
+      await exportJellyfinSqlite([...pgarg, '--schema', previous, '--expect-server-id', serverId, '--output', filename],
+        { environment, verifiedState });
+      return exportedFingerprint;
+    } : undefined,
     initialHttpPort,
     publicationKey: {
       ...initialHttpPort !== undefined && { initialHttpPort },
@@ -189,8 +195,7 @@ export async function runEmby(command: string | undefined, argv: readonly string
               await db.close();
             }
             const exported = await exportJellyfinSqlite([...common, '--output', filename,
-              '--intro-skipper-output', postgresSkipper], { environment });
-            exportedFingerprint = fingerprint(exported);
+              '--intro-skipper-output', postgresSkipper], { environment, verifiedState });
             const issues = await reconcileSkipperCopies(skipper, postgresSkipper, {
               files: (exported.introSkipperDatabases ?? []).map(name => ({ name })),
               baseline: exported.introSkipperCapture,

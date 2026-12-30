@@ -425,7 +425,10 @@ export function createMigrationService(environment: ProductionEnvironment, selec
                 const ownerId = plan.direction === 'from-emby' && typeof input.owner === 'string' ? input.owner : undefined;
                 await complete(active, original, plan, receipt, ownerId);
               } catch (error) {
-                if (fence && !await exists(plan.output)) await fence.cancel();
+                // Jellyfin creates the outer bundle before it can verify
+                // and publish the instance. A staging folder is not live.
+                const published = plan.direction === 'to-jellyfin' ? path.join(plan.output, 'instance') : plan.output;
+                if (fence && !await exists(published)) await fence.cancel();
                 active.result = { state: 'failed', problem: issue(error) };
               } finally {
                 delete input.password;

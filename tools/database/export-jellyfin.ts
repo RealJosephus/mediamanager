@@ -37,6 +37,7 @@ captured databases to the chosen directory alongside the Jellyfin database.
 `;
 
 interface ExportOptions {
+  verifiedState?: (result: Awaited<ReturnType<typeof exportCurrentSqlite>>) => void;
   relocation?: InstanceRelocation;
   environment?: NodeJS.ProcessEnv;
   openPostgres?: typeof PostgresDatabase.open;
@@ -47,6 +48,7 @@ interface ExportOptions {
 
 export async function exportJellyfinSqlite(argv: readonly string[], {
   environment = process.env,
+  verifiedState,
   relocation,
   openPostgres = options => PostgresDatabase.open(options),
   verifyPostgres = database => verifyPostgresTransferContract(database, {
@@ -118,6 +120,7 @@ export async function exportJellyfinSqlite(argv: readonly string[], {
   }
 
   if (!result) throw new Error('The transfer completed without a verification result.');
+  verifiedState?.(result);
   return {
     ok: true,
     operation: 'postgres-to-sqlite',
