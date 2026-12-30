@@ -87,7 +87,7 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   getStudioDto(name: string, options: UserOptions): unknown;
   queryPeople(input: PeopleQuery, options: UserOptions & { signal: AbortSignal }): unknown;
   getNamedItemDto(kind: string, name: string, options: UserOptions): unknown;
-  queryLatestItems(input: DomainQuery, options: UserOptions): unknown;
+  queryLatestItems(input: DomainQuery, options: UserOptions & { signal: AbortSignal }): unknown;
   queryResumeItems(input: URLSearchParams, options: UserOptions & { activeItemIds: unknown[]; signal?: AbortSignal;
     emby?: { includeNextUp: boolean; signal: AbortSignal } }): PromiseLike<ItemQueryResult>;
   getViews(input: DomainQuery, options: { user: UserSnapshot; embyClient?: boolean; signal: AbortSignal }): unknown;
@@ -1019,8 +1019,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     };
     const user = await requestUser(context);
     requireSupportedDtoFields(input, 'Latest media');
-    return library.queryLatestItems(input, { user });
-  });
+    return library.queryLatestItems(input, { user, signal: context.signal });
+  }, { abortOnDisconnect: true });
   add('GET', ['/UserItems/Resume', '/Users/{userId}/Items/Resume'], async context => {
     const user = await requestUser(context, { currentEmbyUser: true });
     const excludeActiveSessions = boolean(context, 'excludeActiveSessions', false);

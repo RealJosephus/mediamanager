@@ -18,6 +18,7 @@ type LatestItemsOptions = {
   limit?: number;
   startIndex?: number;
   channelQuery?: ChannelItemsQuery | null;
+  signal?: AbortSignal;
 };
 type LatestItemRow = { Id: Buffer; ChildCount: bigint };
 
@@ -28,8 +29,9 @@ type LatestItemRow = { Id: Buffer; ChildCount: bigint };
  */
 export async function queryPostgresLatestItems(database: PostgresDatabase, {
   query = {}, scope, userId, visibility, containerVisibility = visibility,
-  collectionType, groupItems = true, limit = 20, startIndex = 0, channelQuery,
+  collectionType, groupItems = true, limit = 20, startIndex = 0, channelQuery, signal,
 }: LatestItemsOptions = {}) {
+  signal?.throwIfAborted();
   const sql = nativeTextSql(database.schemaName);
   const items = `${q(database.schemaName)}.${q('BaseItems')}`;
   const ancestors = `${q(database.schemaName)}.${q('AncestorIds')}`;
@@ -216,9 +218,10 @@ export async function queryPostgresLatestItems(database: PostgresDatabase, {
   } else ctes.push(`page AS (SELECT "Id", 0::bigint AS "ChildCount", __latest_order AS __ordinal
     FROM latest ORDER BY __latest_order LIMIT ${cap})`);
   const text = `WITH RECURSIVE ${ctes.join(',\n')} SELECT * FROM page ORDER BY __ordinal${startIndex ? ' OFFSET ' + bind(startIndex) : ''}`;
-  const result = await database.client.query<LatestItemRow>({ text, values });
+  const result = await database.client.query<LatestItemRow>({ text, values, ...(signal && { signal }) });
+  signal?.throwIfAborted();
   const selected = result.rows.map(row => ({ id: decodeNativeTextBytes(row.Id), childCount: Number(row.ChildCount) }));
-  const rows = selected.length ? await database.rows('BaseItems', { whereIn: { Id: selected.map(row => row.id) } }) : [];
+  const rows = selected.length ? await database.rows('BaseItems', { whereIn: { Id: selected.map(row => row.id) }, signal }) : [];
   const byId = new Map(rows.map(row => [row.Id, row]));
   const entries = selected.flatMap(entry => {
     const row = byId.get(entry.id);

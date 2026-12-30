@@ -2915,16 +2915,16 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     });
   }
 
-  async queryLatestItems(input: LatestDiscoveryRequest = {}, { user }: UserQueryOptions = {}) {
+  async queryLatestItems(input: LatestDiscoveryRequest = {}, { user, signal }: UserRequestOptions = {}) {
     return this.#runWithStates(async db => {
       const configuration = () => {
         if (!user?.Configuration) throw new TypeError('Latest items require an authoritative user configuration.');
         return user.Configuration;
       };
-      const requestedRows = nonemptyId(input.parentId) ? await loadPostgresRowsByIds(db, [input.parentId]) : [];
-      const navigationRows = await loadPostgresNavigationRows(db, input.parentId);
-      const navigationGraph = await loadPostgresPageGraph(db, requestedRows, navigationRows);
-      const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationGraph });
+      const requestedRows = nonemptyId(input.parentId) ? await loadPostgresRowsByIds(db, [input.parentId], { signal }) : [];
+      const navigationRows = await loadPostgresNavigationRows(db, input.parentId, { signal });
+      const navigationGraph = await loadPostgresPageGraph(db, requestedRows, navigationRows, { signal });
+      const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationGraph, signal });
       const parent = navigation.byId.get(idKey(input.parentId));
       const selectPage = async () => {
         if (parent?.IsFolder && parent.Type !== 'Channel' && !await this.#postgresStandaloneVisible(db, parent, user, navigation,
@@ -2937,11 +2937,12 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
           }
           const access = this.channelViewsAccess;
           if (!access) return { rows: [], childCounts: [] };
+          signal?.throwIfAborted();
           return access.withLatestChannelItems({ User: user, ChannelIds: [parent.Id],
             IsPlayed: input.isPlayed ?? (configuration().HidePlayedInLatest ? false : undefined),
             Limit: (input.limit ?? 20) + (input.startIndex ?? 0), IncludeItemTypes: input.includeItemTypes ?? [], EnableTotalRecordCount: false },
             async channelQuery => channelQuery ? queryPostgresLatestItems(db, {
-              ...await this.#channelQueryContext(db, channelQuery, user), channelQuery,
+              ...await this.#channelQueryContext(db, channelQuery, user, signal), channelQuery, signal,
               groupItems: input.groupItems !== false, limit: input.limit ?? 20, startIndex: input.startIndex,
             }) : { rows: [], childCounts: [] });
         }
@@ -2998,7 +2999,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
             .map(id => [idKey(id), id])).values()];
           scope = topParentIds.length ? { topParentIds } : { ancestorIds: ancestorIds() };
         } else if (parents.length === 1 && ['BoxSet', 'Playlist'].includes(parents[0].Type)
-          && (await db.rows('LinkedChildren', { where: { ParentId: parents[0].Id }, columns: ['ParentId'], limit: 1 })).length) {
+          && (await db.rows('LinkedChildren', { where: { ParentId: parents[0].Id }, columns: ['ParentId'], limit: 1, signal })).length) {
           scope = { boxSetRepositoryId: parents[0].Id };
         } else scope = { ancestorIds: ancestorIds() };
         const parentType = parents.filter(item => isCollection(item) || item.Type === 'UserView')
@@ -3006,32 +3007,35 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         const containerVisibility = await this.#postgresVisibility(navigation, user);
         if (!containerVisibility || !user) throw new TypeError('Latest items require an authoritative viewer.');
         const { topParentIds: _topParentIds, libraryTopParentIds: _libraryTopParentIds, ...visibility } = containerVisibility;
-        return queryPostgresLatestItems(db, { query, scope, userId: user.Id, visibility, containerVisibility,
+        return queryPostgresLatestItems(db, { query, scope, userId: user.Id, visibility, containerVisibility, signal,
           collectionType: parentType, groupItems: input.groupItems !== false, limit: input.limit ?? 20, startIndex: input.startIndex });
       };
       const page = await selectPage();
+      signal?.throwIfAborted();
       if (!page.rows.length) return [];
       const graphRows = await loadPostgresPageGraph(db, page.rows, parent?.Type === 'Channel'
-        ? await loadPostgresNavigationRows(db, input.parentId) : navigationGraph);
-      const state = await this.load(db, user, { baseRows: graphRows });
+        ? await loadPostgresNavigationRows(db, input.parentId, { signal }) : navigationGraph, { signal });
+      const state = await this.load(db, user, { baseRows: graphRows, signal });
       const options = dtoOptions(input);
       if (options.enableUserData) state.folderStats = await this.#folderStats(db,
-        page.rows.filter(row => row.IsFolder).map(row => row.Id), user, state);
+        page.rows.filter(row => row.IsFolder).map(row => row.Id), user, state, { signal });
       if (!user) throw new TypeError('Latest item projection requires an authoritative viewer.');
       if (readerPolicy(user).AllowedTags?.length) options.fields.add('tags');
       const selections = page.rows.flatMap((row, index) => {
         const item = state.byId.get(idKey(row.Id));
         return item ? [{ item, childCount: page.childCounts[index] }] : [];
       });
+      signal?.throwIfAborted();
       await this.#prefetchPostgresDtos(selections.map(entry => entry.item), state, user, options);
       const dtos = [];
       for (const { item, childCount } of selections) {
+        signal?.throwIfAborted();
         const dto = await projectItem(item, state, user, options, this.options);
         if (childCount > 0) dto.ChildCount = childCount;
         dtos.push(dto);
       }
       return dtos;
-    }, { channelViews: Boolean(user && requestsItemField(input, 'ItemCounts')), channelItems: true });
+    }, { channelViews: Boolean(user && requestsItemField(input, 'ItemCounts')), channelItems: true, signal });
   }
 
   async queryNextUpEpisodes(input: NextUpDiscoveryRequest = {}, { user, signal }: UserRequestOptions = {}) {
@@ -5405,9 +5409,10 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return this.#runWithStates(() => operation(), { channelAccess });
   }
 
-  async #channelQueryContext(db: PostgresDatabase, query: ChannelItemsQuery, user: LibraryUser | null | undefined) {
+  async #channelQueryContext(db: PostgresDatabase, query: ChannelItemsQuery, user: LibraryUser | null | undefined, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     if (!user) return { userId: undefined, scope: {}, configuration: this.options.configuration };
-    const navigation = await this.load(db, user, { includeUserData: false, baseRows: await loadPostgresNavigationRows(db) });
+    const navigation = await this.load(db, user, { includeUserData: false, baseRows: await loadPostgresNavigationRows(db, undefined, { signal }), signal });
     let scope: ItemQueryScope = {};
     if (!nonemptyId(query.ParentId) && !query.ChannelIds?.length) {
       const folders = await this.navigationChildren(navigation, user);
