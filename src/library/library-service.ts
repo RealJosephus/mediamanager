@@ -4935,21 +4935,21 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return this.#readVisibleRecord(id, user, embyClient, item => this.#rememberRecord(item), signal);
   }
 
-  getPlaybackItemSources(id: unknown, { user = null }: { user?: LibraryUser | null } = {}) {
+  getPlaybackItemSources(id: unknown, { user = null, signal }: UserRequestOptions = {}) {
     // Project the versions against this request's visibility and user data.
     // Tuner and growing recording discovery must run outside the SQL scope.
     return this.#readVisibleRecord(id, user, false, async (item, state) => {
       const sources = item.SourceType === 'LiveTV' || item.Type === 'LiveTvChannel'
         ? undefined : await this.#projectMediaSources(item, state, user, []);
       return { item: this.#rememberRecord(item), sources };
-    });
+    }, signal);
   }
 
-  getPlaybackContext(id: unknown, { user = null }: { user?: LibraryUser | null } = {}) {
+  getPlaybackContext(id: unknown, { user = null, signal }: UserRequestOptions = {}) {
     return this.#readVisibleRecord(id, user, false, async (item, state) => {
       const data = user ? state.userData?.get(idKey(item.Id)) ?? await readUserData(state.db, user.Id, item) : undefined;
       return { item: this.#rememberRecord(item), data, originalLanguage: inheritedOriginalLanguage(item, state.byId) };
-    });
+    }, signal);
   }
 
   async getDeletionItem(id: unknown, { user = null, channelAccess, checkCanDelete = true, review = false }:
@@ -5320,15 +5320,17 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     });
   }
 
-  async getMediaSources(id: unknown, { user = null, dynamicSources = [] }: UserRequestOptions & { dynamicSources?: readonly LiveTvDiscoveredSource[] } = {}) {
+  async getMediaSources(id: unknown, { user = null, dynamicSources = [], signal }: UserRequestOptions & { dynamicSources?: readonly LiveTvDiscoveredSource[] } = {}) {
+    signal?.throwIfAborted();
     return this.#runWithStates(async db => {
       const normalized = guid(id);
-      const state = await this.#loadPostgresItemState(db, [normalized], user);
+      const state = await this.#loadPostgresItemState(db, [normalized], user, { signal });
       const item: DtoItem | undefined = state.byId.get(idKey(normalized));
       const visible = item && (!user || await this.#postgresStandaloneVisible(db, item, user, state));
       if (!visible) throw libraryError(404, 'Item not found.');
+      signal?.throwIfAborted();
       return this.#projectMediaSources(item, state, user, dynamicSources);
-    });
+    }, { signal });
   }
 
   async #projectMediaSources(item: DtoItem, state: LibraryQueryState, user: LibraryUser | null, dynamicSources: readonly LiveTvDiscoveredSource[]) {

@@ -194,12 +194,13 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
     const options = method === 'POST' || context.embyClient ? bindPlayback(context) : {};
     const id = itemId(context), viewer = await user(context, options.UserId);
     const info = await playback.info(id, { ...options, auth: context.auth, user: viewer,
-      posted: method === 'POST', embyClient: context.embyClient, remoteEndPoint: context.remoteEndPoint, request: context.request, signal: context.signal });
+      posted: method === 'POST', embyClient: context.embyClient, remoteEndPoint: context.remoteEndPoint, request: context.request,
+      signal: context.signal, onDisconnect: context.onDisconnect });
     const access = context.embyClient && id && viewer?.Policy.EnableMediaPlayback && !context.auth.IsApiKey && context.auth.Token
       ? { item: id, token: context.auth.Token } : undefined;
     const result = context.embyClient ? embyPlaybackSources(info, options.SubtitleStreamIndex, viewer, access) : info;
     return new HttpResult(200, result, { headers: { 'Cache-Control': 'private, no-store' } });
-  }, { body: method === 'POST', optionalBody: true, bindBody: validatePlaybackBody });
+  }, { body: method === 'POST', optionalBody: true, bindBody: validatePlaybackBody, abortOnDisconnect: true });
   for (const method of ['GET', 'HEAD']) add(method, '/Audio/{itemId}/universal', async context => {
     const id = itemId(context), options = context.queryInput;
     return playback.universalAudio(id, { ...options, auth: context.auth, embyClient: context.embyClient, user: await user(context, options.UserId),
@@ -208,9 +209,9 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
   add('POST', '/LiveStreams/Open', async context => {
     const options = openLiveStreamOptions(context);
     return playback.openLiveStream(options, { user: await user(context, options.UserId), auth: context.auth, embyClient: context.embyClient,
-      remoteEndPoint: context.remoteEndPoint, request: context.request, signal: context.signal });
+      remoteEndPoint: context.remoteEndPoint, request: context.request, signal: context.signal, onDisconnect: context.onDisconnect });
   }, { body: true, optionalBody: true, bindBody: bindOpenLiveStreamBody, bindQuery: bindOpenLiveStreamQuery,
-    bodyType: 'Jellyfin.Api.Models.MediaInfoDtos.OpenLiveStreamDto' });
+    bodyType: 'Jellyfin.Api.Models.MediaInfoDtos.OpenLiveStreamDto', abortOnDisconnect: true });
   add('POST', '/LiveStreams/MediaInfo', async context => {
     const source = await playback.liveStreamMediaInfo(context.body, {
       auth: context.auth, request: context.request, signal: context.signal,
@@ -228,13 +229,14 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
   add('GET', '/LiveTv/LiveStreamFiles/{streamId}/stream.{container}', context => playback.liveStreamFile(context.params.streamId,
     bindLiveStreamFileContainer(context.params.container)), { public: true });
   add('GET', '/Videos/{videoId}/{mediaSourceId}/Attachments/{index}', context => playback.attachment(guidValue(context.params.videoId,'videoId'),
-    context.params.mediaSourceId, integerValue(context.params.index,'index'), { user: context.auth.User }), { public:true });
+    context.params.mediaSourceId, integerValue(context.params.index,'index'), { user: context.auth.User, signal: context.signal }),
+    { public: true, abortOnDisconnect: true });
   add('GET', '/Videos/{videoId}/{mediaSourceId}/Attachments/{index}/Stream', context => {
     const user = context.auth.User;
     if (context.auth.IsApiKey || !user?.Policy.EnableMediaPlayback) throw httpError(403, 'Forbidden');
     return playback.attachment(guidValue(context.params.videoId, 'videoId'), context.params.mediaSourceId,
-      integerValue(context.params.index, 'index'), { user });
-  });
+      integerValue(context.params.index, 'index'), { user, signal: context.signal });
+  }, { abortOnDisconnect: true });
   // A cross-origin reader needs Date to assess a Last-Modified validator.
   // Expose transformation markers even on routes that only serve originals.
   const fileResponseHeaders = ['Content-Range', 'Accept-Ranges', 'Content-Length', 'ETag',
@@ -269,8 +271,8 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
       const mediaSourceId = context.embyClient ? singleQueryValue(context.query, 'mediaSourceId') : undefined;
       if (mediaSourceId !== undefined && !mediaSourceId.trim()) throw httpError(400, 'A download source cannot be empty.');
       return playback.download(itemId(context), { user: context.auth.User, auth: context.auth,
-        recordActivity: method === 'GET', mediaSourceId });
-    }, { policy: 'Download', corsExposeHeaders: fileResponseHeaders });
+        recordActivity: method === 'GET', mediaSourceId, signal: context.signal });
+    }, { policy: 'Download', corsExposeHeaders: fileResponseHeaders, abortOnDisconnect: true });
   }
   for (const kind of ['Videos', 'Audio'] as const) for (const method of ['GET', 'HEAD']) {
     add(method, [`/${kind}/{itemId}/stream`, `/${kind}/{itemId}/stream.{container}`], async context => {
@@ -334,22 +336,22 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
   add('GET', '/Videos/{routeItemId}/{routeMediaSourceId}/Audios/{routeIndex}/Stream.{routeFormat}', context => {
     const { routeItemId, routeMediaSourceId, routeIndex } = context.params;
     return playback.externalAudio(guidValue(routeItemId, 'routeItemId'), routeMediaSourceId,
-      integerValue(routeIndex, 'routeIndex'), { user: context.auth.User });
-  });
+      integerValue(routeIndex, 'routeIndex'), { user: context.auth.User, signal: context.signal });
+  }, { abortOnDisconnect: true });
   add('GET', '/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/subtitles.m3u8', context => {
     integerValue(context.params.index, 'index');
     const segmentLength = integerValue(query(context, 'segmentLength'), 'segmentLength');
     if (segmentLength == null) throw new BindingError('segmentLength', 'The segmentLength field is required.');
     return playback.subtitleHlsPlaylist(itemId(context), context.params.mediaSourceId, segmentLength, {
-      user: context.auth.User, embyClient: context.embyClient, accessToken: context.auth.Token,
+      user: context.auth.User, embyClient: context.embyClient, accessToken: context.auth.Token, signal: context.signal,
       vttTimestampMapMpegts: longValue(query(context, 'vttTimestampMapMpegts'), 'vttTimestampMapMpegts'),
     });
-  });
+  }, { abortOnDisconnect: true });
   for (const route of ['/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/Stream.{format}', '/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/{startPositionTicks}/Stream.{format}',
     '/Items/{itemId}/{mediaSourceId}/Subtitles/{index}/Stream.{format}', '/Items/{itemId}/{mediaSourceId}/Subtitles/{index}/{startPositionTicks}/Stream.{format}'] as const) {
     add('GET', route, async context => playback.subtitle(guidValue(query(context, 'itemId') ?? context.params.itemId, 'itemId'),
       query(context, 'mediaSourceId') ?? context.params.mediaSourceId, integerValue(query(context, 'index') ?? context.params.index, 'index'),
-      query(context, 'format') ?? context.params.format, { user: context.auth.User,
+      query(context, 'format') ?? context.params.format, { user: context.auth.User, signal: context.signal,
         readLyrics: context.embyClient && lyrics ? (id, streamIndex) =>
           lyrics.read(id, { user: context.auth.User, streamIndex, signal: context.signal }) : undefined,
         readLyricFile: context.embyClient && lyrics ? async (id, index, format) => {

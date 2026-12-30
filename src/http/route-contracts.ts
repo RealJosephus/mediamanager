@@ -44,6 +44,8 @@ export interface RouteContext<Body = unknown, QueryInput = unknown, Parameters e
   body: Body;
   queryInput: QueryInput;
   signal: AbortSignal;
+  /** Undo ownership granted by an action if the response never reaches the transport. */
+  onDisconnect?(release: () => Promise<void>): void;
 }
 
 export type RoutePolicy = string | readonly string[];

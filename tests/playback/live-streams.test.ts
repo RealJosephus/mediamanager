@@ -346,6 +346,31 @@ test('a fresh source with the same public ID replaces its visible input without 
   } finally { await value.close(); }
 });
 
+test('a late disconnect releases its own tuner reservation even after another open on the same device', async () => {
+  const value = fixture();
+  const owner = { ownerUserId: channelId, ownerDeviceId: 'player' };
+  const OpenToken = token('same-source');
+  const releases: Array<() => Promise<void>> = [];
+  try {
+    const { MediaSource } = await value.streams.open({ OpenToken, PlaySessionId: 'abandoned' },
+      { ...owner, onDisconnect: release => releases.push(release) });
+    const next = await value.streams.open({ OpenToken, PlaySessionId: 'active' }, owner);
+    const id = MediaSource.LiveStreamId;
+    assert.equal(next.MediaSource.LiveStreamId, id);
+    assert.equal(value.streams.snapshot()[0].ConsumerCount, 2);
+    assert.equal(releases.length, 1);
+    await releases[0]();
+    await releases[0]();
+    assert.equal(value.streams.snapshot()[0].ConsumerCount, 1);
+    const access = (playSessionId: string) => ({ userId: channelId, session: { deviceId: 'player', playSessionId } });
+    assert.equal(value.streams.getLiveStream(id, channelId, access('abandoned')), null);
+    assert.equal(value.streams.getLiveStream(id, channelId, access('active'))?.LiveStreamId, id);
+    await value.streams.closeLiveStream(id, access('active'));
+    assert.deepEqual(value.streams.snapshot(), []);
+    assert.ok(value.inputs[0].records.every(record => record.closes === 1));
+  } finally { await value.close(); }
+});
+
 test('an admitted probe cancellation falls back while retaining its public input until explicit close', async () => {
   const entered = Promise.withResolvers<void>(), request = new AbortController();
   let probeSignal: AbortSignal | undefined;

@@ -71,14 +71,14 @@ type PlaybackStorage = Pick<VirtualFileSystem, 'resolve' | 'openRead' | 'openRes
   & Partial<Pick<VirtualFileSystem, 'resolveStreamDelivery'>>;
 type PlaybackLibrary = {
   store: Pick<PostgresStore<PostgresDatabase>, 'run' | 'transaction'>;
-  getItemRecord(id: ItemId, options?: { user?: PlaybackUser }): PromiseLike<PlaybackItem>;
-  getPlaybackItemSources?(id: ItemId, options: { user?: PlaybackUser }): PromiseLike<{
+  getItemRecord(id: ItemId, options?: PlaybackAccess): PromiseLike<PlaybackItem>;
+  getPlaybackItemSources?(id: ItemId, options: PlaybackAccess): PromiseLike<{
     item: PlaybackItem; sources?: PlaybackSourcePayload[];
   }>;
-  getPlaybackContext(id: ItemId, options: { user?: PlaybackUser }): PromiseLike<{
+  getPlaybackContext(id: ItemId, options: PlaybackAccess): PromiseLike<{
     item: PlaybackItem; data?: UserDataState; originalLanguage: string | null;
   }>;
-  getMediaSources(id: ItemId, options: { user?: PlaybackUser; dynamicSources?: readonly LiveTvDiscoveredSource[] }): PromiseLike<PlaybackSourcePayload[]>;
+  getMediaSources(id: ItemId, options: PlaybackAccess & { dynamicSources?: readonly LiveTvDiscoveredSource[] }): PromiseLike<PlaybackSourcePayload[]>;
 };
 type PlaybackProbe = {
   bridge: Pick<ProbeReadBridge, 'lease'>;
@@ -116,13 +116,13 @@ interface PlaybackDependencies<Library extends PlaybackLibrary = PlaybackLibrary
     & Partial<Pick<LiveStreamsService, 'getTunerHostId'>>) | null | undefined;
 }
 
-export interface PlaybackAccess { user?: PlaybackUser }
+export interface PlaybackAccess { user?: PlaybackUser; signal?: AbortSignal }
 export interface PlaybackSessionOptions extends PlaybackAccess {
   auth: PlaybackAuth;
   embyClient?: boolean;
   remoteEndPoint?: string | null;
   request?: IncomingMessage;
-  signal?: AbortSignal;
+  onDisconnect?(release: () => Promise<void>): void;
 }
 export interface PlaybackInfoOptions extends PlaybackSessionOptions, RemuxOptions {
   posted?: boolean;
@@ -165,11 +165,9 @@ export interface PlaybackFileOptions extends PlaybackAccess {
   playback?: boolean;
   streamOptions?: PlaybackStreamingOptions;
   delivery?: StreamDeliverySelection;
-  signal?: AbortSignal;
 }
 export interface PlaybackStreamingOptions extends HlsOptions, PlaybackAccess {
   authenticated?: boolean;
-  signal?: AbortSignal;
   remoteEndPoint?: string | null;
   EnableTrickplay?: boolean;
   SegmentIndex?: number;
@@ -374,8 +372,8 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     // Always check item visibility before returning a policy error. Never
     // reuse a previous playlist or segment's visibility or version choice.
     const result = !liveId && !denied && this.library.getPlaybackItemSources
-      ? await this.library.getPlaybackItemSources(itemId, { user })
-      : { item: await this.library.getItemRecord(itemId, { user }), sources: undefined };
+      ? await this.library.getPlaybackItemSources(itemId, { user, signal })
+      : { item: await this.library.getItemRecord(itemId, { user, signal }), sources: undefined };
     signal?.throwIfAborted();
     if (denied) throw httpError(403, deniedMessage);
     if ((liveId || result.item.Type === 'LiveTvChannel') && user && !user.Policy.IsAdministrator && user.Policy.EnableLiveTvAccess === false) {
@@ -388,7 +386,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     signal?.throwIfAborted();
     const restricted = item.Path && item.SourceType === 'LiveTV' && user && !user.Policy.IsAdministrator && user.Policy.EnableLiveTvAccess === false;
     const dynamicSources = initial || restricted ? [] : await this.getLiveTvMediaSources?.()?.getMediaSources(item, { signal }) ?? [];
-    let sources = initial ?? await this.library.getMediaSources(item.Id, { user, dynamicSources });
+    let sources = initial ?? await this.library.getMediaSources(item.Id, { user, dynamicSources, signal });
     signal?.throwIfAborted();
     const primary = sources[0];
     const shortcut = /\.strm$/iu.test(item.Path ?? '');
@@ -398,7 +396,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       else if (this.probe) await this.probe.refresh(item.Id, { force: true, signal, enableRemoteContentProbe: true, metadataRefreshMode: 'FullRefresh' });
       else throw httpError(503, 'Media probing has not been configured.');
       signal?.throwIfAborted();
-      sources = await this.library.getMediaSources(item.Id, { user, dynamicSources });
+      sources = await this.library.getMediaSources(item.Id, { user, dynamicSources, signal });
       signal?.throwIfAborted();
     }
     for (const source of sources) applySubtitleIndexDefaults(source.MediaStreams);
@@ -407,7 +405,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
 
   async universalAudio(itemId: ItemId, { user, auth, embyClient, remoteEndPoint, signal, ...options }: UniversalAudioOptions) {
     let item: PlaybackItem;
-    try { item = await this.library.getItemRecord(itemId, { user }); }
+    try { item = await this.library.getItemRecord(itemId, { user, signal }); }
     catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
     const profile = universalAudioProfile(options.Containers ?? [], options);
     let sources = await this.sources(item, user, { signal });
@@ -491,16 +489,16 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
   // MediaInfoController and LibraryController explicitly return NotFound
   // for both absent and inaccessible items. Keep this boundary around the
   // lookup only. Failures while opening the media have their own semantics.
-  async #controllerItem(itemId: ItemId, user: PlaybackUser) {
-    try { return await this.library.getItemRecord(itemId, { user }); }
+  async #controllerItem(itemId: ItemId, user: PlaybackUser, signal?: AbortSignal) {
+    try { return await this.library.getItemRecord(itemId, { user, signal }); }
     catch (error) {
       if (failureProperty(error, 'status') === 404) throw notFound();
       throw error;
     }
   }
 
-  async info(itemId: ItemId, { user, auth, posted = false, embyClient = false, remoteEndPoint, request, signal, ...options }: PlaybackInfoOptions) {
-    const item = await this.#controllerItem(itemId, user);
+  async info(itemId: ItemId, { user, auth, posted = false, embyClient = false, remoteEndPoint, request, signal, onDisconnect, ...options }: PlaybackInfoOptions) {
+    const item = await this.#controllerItem(itemId, user, signal);
     const selectedId = options.MediaSourceId?.trim() ? sourceIdKey(options.MediaSourceId) : undefined;
     let sources: PlaybackSourcePayload[];
     if (options.LiveStreamId?.trim()) {
@@ -562,7 +560,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       const source = selectedId ? sources.find(value => value.Id === options.MediaSourceId) : sources[0];
       if (source?.RequiresOpening && !source.LiveStreamId?.trim()) {
         const opened = await this.openLiveStream({ ...options, OpenToken: source.OpenToken, ItemId: itemId, PlaySessionId: result.PlaySessionId },
-          { user, auth, embyClient, remoteEndPoint, request, signal });
+          { user, auth, embyClient, remoteEndPoint, request, signal, onDisconnect });
         result.MediaSources = [opened.MediaSource];
       }
     }
@@ -604,10 +602,10 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     source.Path = published + relative;
   }
 
-  async openLiveStream(options: OpenPlaybackStream, { user, auth, embyClient, remoteEndPoint, request, signal }: PlaybackSessionOptions) {
+  async openLiveStream(options: OpenPlaybackStream, { user, auth, embyClient, remoteEndPoint, request, signal, onDisconnect }: PlaybackSessionOptions) {
     const liveStreams = this.getLiveStreams?.();
     if (!liveStreams) throw httpError(503, 'Live streams have not been configured.');
-    const opened = await liveStreams.open(options, { signal, ownerUserId: auth?.UserId ?? user?.Id ?? null, ownerDeviceId: auth?.DeviceId });
+    const opened = await liveStreams.open(options, { signal, onDisconnect, ownerUserId: auth?.UserId ?? user?.Id ?? null, ownerDeviceId: auth?.DeviceId });
     const source = opened.MediaSource;
     if (!source) throw httpError(500, 'The requested live stream is unavailable.');
     applySubtitleIndexDefaults(source.MediaStreams);
@@ -615,7 +613,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       if (options.UserId && !/^0{32}$/u.test(options.UserId.replaceAll('-', '')) && !user) throw httpError(500, 'Object reference not set to an instance of an object.');
       const itemId = options.ItemId && !/^0{32}$/u.test(options.ItemId.replaceAll('-', '')) ? options.ItemId : null;
       const profile = options.DeviceProfile ?? deviceProfile(this.sessions.getDeviceCapabilities(auth.DeviceId ?? null)?.DeviceProfile);
-      const context = itemId ? await this.library.getPlaybackContext(itemId, { user }) : null;
+      const context = itemId ? await this.library.getPlaybackContext(itemId, { user, signal }) : null;
       const item = context?.item ?? null;
       if (user) selectDefaultTracks(source, item ?? { MediaType: 'Video' }, user, context?.data, context?.originalLanguage);
       this.#publishedLivePath(source, request);
@@ -650,7 +648,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
         if (auth.IsApiKey) return;
         const user = auth.User;
         if (!user?.Policy.EnableLiveTvAccess || !user.Policy.EnableMediaPlayback) throw httpError(403, 'Forbidden');
-        const item = await this.library.getItemRecord(channelId, { user });
+        const item = await this.library.getItemRecord(channelId, { user, signal });
         if (item.Type !== 'LiveTvChannel') throw httpError(404, 'Live stream not found.');
       },
     });
@@ -678,7 +676,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const window = delivery?.window;
     const playback = playing || !!window;
     if (window && (!authenticated || !user)) throw httpError(401, 'Authentication is required for Matroska filtering.');
-    let item = playback ? await this.library.getItemRecord(itemId, { user }) : await this.#controllerItem(itemId, user);
+    let item = playback ? await this.library.getItemRecord(itemId, { user, signal }) : await this.#controllerItem(itemId, user, signal);
     if (playback && user && !user.Policy.EnableMediaPlayback) throw httpError(403, 'Media playback is not allowed.');
     const filtering = () => window ? { matroskaProxy: this.#getMatroskaProxy?.(), relay: this.#relay } : undefined;
     const selected = mediaSourceId ? sourceIdKey(mediaSourceId) : idKey(item.Id);
@@ -698,7 +696,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     if (playback || version) {
       // Resolve the source on the visible parent. A channel can use an opaque
       // provider ID with no corresponding BaseItem, even for its first source.
-      const sources = await this.library.getMediaSources(item.Id, { user });
+      const sources = await this.library.getMediaSources(item.Id, { user, signal });
       source = sources.find(value => sourceKey(value) === selected) ?? (channel && !mediaSourceId ? sources[0] : undefined);
       // Recording and channel URLs can outlive the selected source. Never
       // substitute the archived file for a reader using the old identity.
@@ -706,7 +704,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       if (window && !uniqueStaticSource(source, sources)) {
         throw httpError(409, 'A unique static media source is required for Matroska windows.');
       }
-      if (version && !channel) item = await this.library.getItemRecord(source?.Id ?? undefined, { user });
+      if (version && !channel) item = await this.library.getItemRecord(source?.Id ?? undefined, { user, signal });
     }
     if (playback) {
       // Static playback resolves media sources without probing. Native Video
@@ -736,12 +734,12 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       : vfsStreamResult(storage, access, { contentType, includeEntityTag: !playback, filename: downloadName });
   }
 
-  async download(itemId: ItemId, { user, auth = {}, recordActivity = true, mediaSourceId }:
+  async download(itemId: ItemId, { user, auth = {}, recordActivity = true, mediaSourceId, signal }:
     PlaybackAccess & { auth?: ActivityAuth; recordActivity?: boolean; mediaSourceId?: string } = {}) {
     if (!nonemptyId(itemId)) throw httpError(400, "Guid can't be empty. (Parameter 'id')");
     let item: PlaybackItem;
     try {
-      item = await this.library.getItemRecord(itemId, { user });
+      item = await this.library.getItemRecord(itemId, { user, signal });
       if (!canDownloadItem(item, user)) throw httpError(400, 'Item does not support downloading');
       // An Emby edition selection must resolve through this movie's own library
       // sources. A channel provider ID is never authority to read another item.
@@ -752,11 +750,11 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
         if (VIDEO_TYPES.has(item.Type)) {
           // A growing recording also has a file and an item ID. Its static
           // sources remain placeholders until the recorder finishes.
-          const sources = await this.library.getMediaSources(item.Id, { user });
+          const sources = await this.library.getMediaSources(item.Id, { user, signal });
           const source = sources.find(entry => entry.Id && sourceKey(entry) === selected);
           if (!source?.Id || !uniqueStaticSource(source, sources)) return notFound();
           if (alternate) {
-            item = await this.library.getItemRecord(source.Id, { user });
+            item = await this.library.getItemRecord(source.Id, { user, signal });
             if (!VIDEO_TYPES.has(item.Type) || idKey(item.Id) !== selected) return notFound();
             if (!canDownloadItem(item, user)) throw httpError(400, 'Item does not support downloading');
           }
@@ -939,15 +937,15 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     return this.hls?.eventArtifact(playlistId, filename ?? '', isPlaylist, access);
   }
 
-  async externalAudio(itemId: ItemId, mediaSourceId: string, index: number | undefined, { user }: PlaybackAccess = {}) {
+  async externalAudio(itemId: ItemId, mediaSourceId: string, index: number | undefined, { user, signal }: PlaybackAccess = {}) {
     if (!nonemptyId(itemId)) throw httpError(400, "Guid can't be empty. (Parameter 'id')");
     let item: PlaybackItem;
-    try { item = await this.library.getItemRecord(itemId, { user }); }
+    try { item = await this.library.getItemRecord(itemId, { user, signal }); }
     catch (error) {
       if (failureProperty(error, 'status') === 404) return new HttpResult(404, 'Item not found.', { text: true });
       throw error;
     }
-    const source = (await this.library.getMediaSources(item.Id, { user })).find(candidate => candidate.Id === mediaSourceId);
+    const source = (await this.library.getMediaSources(item.Id, { user, signal })).find(candidate => candidate.Id === mediaSourceId);
     if (!source) return new HttpResult(404, 'Media source not found.', { text: true });
     const stream = mediaStreams(source, 'find').find(entry => hasStreamType(entry, 'Audio') && entry.Index === index);
     if (!stream) return new HttpResult(404, 'Audio stream not found.', { text: true });
@@ -976,10 +974,10 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
   }
 
   async subtitleHlsPlaylist(itemId: ItemId, mediaSourceId: string, segmentLength: number,
-    { user, accessToken, embyClient, vttTimestampMapMpegts }: PlaybackAccess & { accessToken?: string | null; embyClient?: boolean; vttTimestampMapMpegts?: bigint } = {}) {
-    const item = await this.library.getItemRecord(itemId, { user });
+    { user, accessToken, embyClient, vttTimestampMapMpegts, signal }: PlaybackAccess & { accessToken?: string | null; embyClient?: boolean; vttTimestampMapMpegts?: bigint } = {}) {
+    const item = await this.library.getItemRecord(itemId, { user, signal });
     if (item.MediaType !== 'Video') throw httpError(404, 'Video item not found.');
-    const source = (await this.library.getMediaSources(item.Id, { user })).find(source => sourceKey(source) === sourceIdKey(mediaSourceId));
+    const source = (await this.library.getMediaSources(item.Id, { user, signal })).find(source => sourceKey(source) === sourceIdKey(mediaSourceId));
     if (!source) throw notFound();
     let text: string;
     try { text = subtitlePlaylist(source, segmentLength, accessToken, vttTimestampMapMpegts, embyClient); }
@@ -994,8 +992,9 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
 
   async subtitle(itemId: ItemId, mediaSourceId: string | undefined, index: number | undefined, requestedFormat: string | undefined,
     options: SubtitleRequestOptions = {}) {
-    const item = await this.library.getItemRecord(itemId, { user: options.user });
-    const source = (await this.library.getMediaSources(item.Id, { user: options.user })).find(source => sourceKey(source) === (mediaSourceId && sourceIdKey(mediaSourceId)));
+    const access = { user: options.user, signal: options.signal };
+    const item = await this.library.getItemRecord(itemId, access);
+    const source = (await this.library.getMediaSources(item.Id, access)).find(source => sourceKey(source) === (mediaSourceId && sourceIdKey(mediaSourceId)));
     if (!source) throw httpError(404, 'Subtitle stream not found.');
     if (index != null) applySubtitleIndexDefaults(source.MediaStreams);
     const streams = mediaStreams(source, 'find');
@@ -1130,14 +1129,14 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     }));
   }
 
-  async attachment(itemId: ItemId, mediaSourceId: string, index: number | undefined, { user }: PlaybackAccess = {}) {
+  async attachment(itemId: ItemId, mediaSourceId: string, index: number | undefined, { user, signal }: PlaybackAccess = {}) {
     let item: PlaybackItem;
-    try { item = await this.library.getItemRecord(itemId, { user }); }
+    try { item = await this.library.getItemRecord(itemId, { user, signal }); }
     catch (error) {
       if (failureProperty(error, 'status') !== 404) throw error;
       return notFound();
     }
-    const source = (await this.library.getMediaSources(item.Id, { user })).find(source => sourceKey(source) === sourceIdKey(mediaSourceId));
+    const source = (await this.library.getMediaSources(item.Id, { user, signal })).find(source => sourceKey(source) === sourceIdKey(mediaSourceId));
     if (!source) return new HttpResult(404, `MediaSource ${mediaSourceId} not found`);
     const attachment = requireSourceValue(source.MediaAttachments, 'find').find(value => requireSourceValue(value, 'Index').Index === index);
     if (!attachment) return new HttpResult(404, `MediaSource ${mediaSourceId} has no attachment with stream index ${index}`);

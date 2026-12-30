@@ -22,7 +22,12 @@ function viewerKey(value?: string | null) {
 const defaultIdleLeaseTimeoutMs = 120_000;
 
 interface LiveOpenRequest { OpenToken?: string | null; PlaySessionId?: string | null }
-interface LiveOpenSignal { signal?: AbortSignal; ownerUserId?: string | null; ownerDeviceId?: string | null }
+interface LiveOpenSignal {
+  signal?: AbortSignal;
+  ownerUserId?: string | null;
+  ownerDeviceId?: string | null;
+  onDisconnect?(release: () => Promise<void>): void;
+}
 interface LiveAccess {
   userId?: string | null;
   isAdmin?: boolean;
@@ -61,7 +66,7 @@ interface LiveStreamOptions {
       source: LiveTvCandidate; currentLiveStreams: readonly LiveTvConsumer[]; signal: AbortSignal;
     }): PromiseLike<LiveTvConsumer>;
   };
-  library: { itemCreation: { getItemById(id: string): PromiseLike<LiveTvChannelItem | null | undefined> } };
+  library: { itemCreation: { getItemById(id: string, options?: { signal?: AbortSignal }): PromiseLike<LiveTvChannelItem | null | undefined> } };
   probe: Pick<LiveStreamProbe, 'addMediaInfo'>;
   getLocalApiUrl(): string;
   getRetainedDirectory?(): string | null | undefined;
@@ -255,8 +260,8 @@ export class LiveStreamsService {
     return this.#read(entry, options);
   }
 
-  open(request: LiveOpenRequest, { signal, ownerUserId, ownerDeviceId }: LiveOpenSignal = {}) {
-    return this.#open(request, { signal, ownerUserId, ownerDeviceId, privateOwner: false });
+  open(request: LiveOpenRequest, { signal, ownerUserId, ownerDeviceId, onDisconnect }: LiveOpenSignal = {}) {
+    return this.#open(request, { signal, ownerUserId, ownerDeviceId, onDisconnect, privateOwner: false });
   }
 
   openOwned(request: LiveOpenRequest, { signal }: LiveOpenSignal = {}) {
@@ -265,7 +270,7 @@ export class LiveStreamsService {
 
   #open(request: LiveOpenRequest, options: LiveOpenSignal & { privateOwner: true }): Promise<OwnedLiveOpen>;
   #open(request: LiveOpenRequest, options: LiveOpenSignal & { privateOwner: false }): Promise<LiveOpenedSource>;
-  #open(request: LiveOpenRequest, { signal, ownerUserId, ownerDeviceId, privateOwner }: LiveOpenSignal & { privateOwner: boolean }): Promise<LiveOpenedSource | OwnedLiveOpen> {
+  #open(request: LiveOpenRequest, { signal, ownerUserId, ownerDeviceId, onDisconnect, privateOwner }: LiveOpenSignal & { privateOwner: boolean }): Promise<LiveOpenedSource | OwnedLiveOpen> {
     return this.#admit(async () => {
       signal?.throwIfAborted();
       const lifetime = new AbortController(), combined = AbortSignal.any([lifetime.signal, this.#lifetime.signal]);
@@ -282,7 +287,8 @@ export class LiveStreamsService {
           const channelId = second < 0 ? token.slice(first + 1) : token.slice(first + 1, second);
           let originalStreamId = second < 0 ? null : token.slice(second + 1);
           if (ordinalIgnoreCaseEquals(channelId, originalStreamId ?? '')) originalStreamId = null;
-          const channel = await this.library.itemCreation.getItemById(guid(channelId));
+          const channel = await this.library.itemCreation.getItemById(guid(channelId), { signal: combined });
+          combined.throwIfAborted();
           if (channel?.Type !== 'LiveTvChannel') throw libraryError(500, 'The requested item is not a live TV channel.');
           if (!ordinalIgnoreCaseEquals(channel.ServiceName, this.tuners.name)) throw libraryError(500, 'Sequence contains no matching element.');
           const candidates = await this.tuners.getChannelStreamMediaSources(channel.ExternalId, { signal: combined });
@@ -333,16 +339,20 @@ export class LiveStreamsService {
         const ownedLifetime = AbortSignal.any([combined, current.lifetime.signal]);
         const combinedProbe = signal ? AbortSignal.any([ownedLifetime, signal]) : ownedLifetime;
         await current.buffer?.waitUntilReady(combinedProbe);
+        // A shared tuner can have several opens for the same device. Never
+        // resolve a dropped response by looking up the latest owner by ID.
+        onDisconnect?.(() => this.#serial(() => this.#release(current, consumer)));
         ready = true;
         const probing = Promise.resolve().then(() => this.probe.addMediaInfo(current.source, { cacheKey: request.OpenToken, signal: combinedProbe, tunerHostId: consumer.lease.tunerHostId,
           ...(consumer.lease.stream ? { openRead: (options: LiveOpenSignal) => this.#read(current, options) } : {}) }));
         current.probes.add(probing); const finished = () => { current.probes.delete(probing); this.#scheduleIdleReap(current); }; probing.then(finished, finished);
         try { await probing; }
         catch (error) {
-          if (ownedLifetime.aborted || privateOwner && signal?.aborted) throw error;
+          if (ownedLifetime.aborted || (privateOwner || onDisconnect) && signal?.aborted) throw error;
           this.#report(error); addLiveMediaInfo(current.source);
         }
         ownedLifetime.throwIfAborted();
+        if (onDisconnect) signal?.throwIfAborted();
         if (privateOwner) {
           signal?.throwIfAborted();
           return Object.freeze({ MediaSource: cloneNativeValue(current.source), tunerHostId: consumer.lease.tunerHostId,

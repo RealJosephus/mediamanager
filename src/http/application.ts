@@ -354,6 +354,7 @@ export async function createApplication(services?: ApplicationServices) {
     };
     let phase = 'admission';
     let disconnect: AbortController | undefined;
+    let disconnectReleases: Array<() => Promise<void>> | undefined;
     if (closing) { response.writeHead(503); response.end(); return; }
     activeRequests++;
     const record = metrics?.begin(request.method);
@@ -593,7 +594,8 @@ export async function createApplication(services?: ApplicationServices) {
           else if (!response.writableFinished) request.once('aborted', requestAborted);
           signal = AbortSignal.any([signal, disconnect.signal]);
         }
-        const result = await route.run({ request, requestInfo, url, query: url.searchParams, queryInput, params, auth, embyPath, embyClient, remoteEndPoint, body, signal });
+        const result = await route.run({ request, requestInfo, url, query: url.searchParams, queryInput, params, auth, embyPath, embyClient, remoteEndPoint, body, signal,
+          onDisconnect: disconnect ? release => { (disconnectReleases ??= []).push(release); } : undefined });
         if (result instanceof BinaryResult) {
           phase = 'response-stream';
           const abortStream = () => response.destroy();
@@ -631,6 +633,14 @@ export async function createApplication(services?: ApplicationServices) {
       // end() can leave bytes queued in the transport after the route and its
       // resource scope finished. A disconnected client also ends ownership.
       await written.promise;
+      // The action may finish granting a resource after the socket has closed.
+      // Drain its own leases only after both the action and transport settle.
+      if (disconnect?.signal.aborted && disconnectReleases) {
+        for (const release of disconnectReleases) {
+          try { await release(); }
+          catch (error) { onError(error, { request, phase: 'disconnect' }); }
+        }
+      }
       if (--activeRequests === 0) { idle?.resolve(); idle = undefined; }
     }
   };

@@ -15,6 +15,8 @@ import path from 'node:path';
 import os from 'node:os';
 import { createTestRuntime } from '../helpers/runtime.ts';
 import { PostgresDatabase } from '../../src/database/postgres.js';
+import { quoteIdentifier } from '../../src/database/model.js';
+import pg from 'pg';
 import { createPostgresTestDatabase, dropPostgresTestDatabase } from '../database/postgres-fixture.ts';
 import { md5Guid } from '../../src/core/identity.js';
 import { parseLosslessJson, stringifyNativeJson } from '../../src/core/json.js';
@@ -178,8 +180,8 @@ test('production PG official M3U raw HTTP readers compose with Session HTTP, Web
     const denied = 'User is not permitted to access this live stream.';
     for (const invalid of ['', ' ', null, 18, {}]) assert.equal((await inspect(first, invalid)).status, 400);
     rejected(await inspect(second, identity), 403, denied);
-    const existing = (client: typeof first) => request(client, '/Items/' + channel.Id + '/PlaybackInfo',
-      { method: 'POST', body: { LiveStreamId: identity } });
+    const existing = (client: typeof first, LiveStreamId: unknown = identity) => request(client, '/Items/' + channel.Id + '/PlaybackInfo',
+      { method: 'POST', body: { LiveStreamId } });
     rejected(await existing(second), 403, denied);
     assert.equal((await existing(first)).status, 200);
     const unrelated = { ItemId: channel!.Id, MediaSourceId: fixtureValue(warmed, 'Id'), LiveStreamId: identity,
@@ -216,6 +218,49 @@ test('production PG official M3U raw HTTP readers compose with Session HTTP, Web
     const held = source.records[1]; assert.equal(held.mode, 'held'); assert.equal(held.bytesWritten, source.prefixLength);
     assert.equal(observe('two public opens, no readers')[0].ConsumerCount, 2);
     assert.equal(runtime.liveStreams.snapshot()[0].ReaderCount, 0, 'A real typed-cache hit must not open a probe reader.');
+    // Take the lock after tuner registration so discovery and item creation
+    // run normally. The response never delivers its new public owner.
+    const table = quoteIdentifier(database.schemaName) + '."BaseItems"';
+    const lock = new pg.Client({ connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES });
+    await lock.connect();
+    const context = runtime.library.getPlaybackContext.bind(runtime.library);
+    const intercept = t.mock.method(runtime.library, 'getPlaybackContext', async (...args: Parameters<typeof context>) => {
+      await lock.query('LOCK TABLE ' + table + ' IN ACCESS EXCLUSIVE MODE');
+      return context(...args);
+    });
+    try {
+      const readers = async () => (await lock.query(`SELECT DISTINCT pid FROM pg_locks WHERE NOT granted
+        AND relation = $1::regclass AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`, [table])).rows.length;
+      for (const [route, body] of [
+        ['/LiveStreams/Open', { OpenToken: openToken, ItemId: channel!.Id }],
+        ['/Items/' + channel!.Id + '/PlaybackInfo', { AutoOpenLiveStream: true }],
+      ] as const) {
+        await lock.query('BEGIN');
+        const controller = new AbortController();
+        const pending = fetch(origin + route, { method: 'POST', signal: controller.signal,
+          headers: { Authorization: authorization(first), 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+          .then(response => response.status, (error: Error) => error.name);
+        try {
+          await until(readers, count => count === 1, route + ' waits for track selection');
+          assert.equal(observe(route + ' awaiting response')[0].ConsumerCount, 3);
+          controller.abort();
+          assert.equal(await pending, 'AbortError');
+          await until(readers, count => count === 0, route + ' releases the database reader');
+          await until(() => runtime!.liveStreams!.snapshot(), rows => rows.length === 1 && rows[0].ConsumerCount === 2,
+            route + ' releases only the abandoned owner');
+        } finally {
+          controller.abort();
+          await lock.query('ROLLBACK');
+        }
+        assert.equal((await existing(first, liveId)).status, 200);
+        assert.equal((await existing(second, liveId)).status, 200);
+        assert.equal(source.records.length, 2);
+        assert.equal(held.closed, false);
+      }
+    } finally {
+      intercept.mock.restore();
+      await lock.end();
+    }
     assert.deepEqual(await readFile(cacheFile), cacheBytes);
     report.filesBeforePlayback = await fileSnapshot(root);
     const hostLockPath = path.join(programDataPath, 'plugins', 'node', 'host.lock');

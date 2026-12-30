@@ -171,11 +171,13 @@ resumeTest('Disconnecting library readers cancels blocked catalog queries before
   const relation = quoteIdentifier(database.schemaName) + '."BaseItems"';
   const lock = new pg.Client({ connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES });
   await lock.connect();
-  async function waitForReaders(expected: number, route: string) {
+  async function waitForReaders(expected: number, route: string, response?: () => string | number | undefined) {
     const deadline = Date.now() + 15_000;
     for (;;) {
       const { rows } = await lock.query(`SELECT DISTINCT pid FROM pg_locks WHERE NOT granted
         AND relation = $1::regclass AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`, [relation]);
+      const status = response?.();
+      if (status !== undefined) assert.fail(`${route}: returned ${status} before acquiring the lock`);
       if (rows.length === expected) return;
       assert.ok(Date.now() < deadline, `${route}: expected ${expected} blocked reader(s), saw ${rows.length}`);
       await delay(25, undefined, { signal: t.signal });
@@ -184,7 +186,7 @@ resumeTest('Disconnecting library readers cancels blocked catalog queries before
   try {
     await lock.query('BEGIN');
     await lock.query('LOCK TABLE ' + relation + ' IN ACCESS EXCLUSIVE MODE');
-    for (const route of ['/UserItems/Resume?MediaTypes=Video', `/Users/${viewer.Id}/Items/Resume?MediaTypes=Video`,
+    for (const read of ['/UserItems/Resume?MediaTypes=Video', `/Users/${viewer.Id}/Items/Resume?MediaTypes=Video`,
       `/emby/Users/${viewer.Id}/Items/Resume?MediaTypes=Video`, '/Shows/NextUp', '/Shows/Upcoming',
       `/Shows/${series}/Seasons`, `/Shows/${series}/Episodes`, `/emby/Shows/Missing?ParentId=${series}`,
       `/emby/Shows/NextUp?SeriesId=${series}`, `/emby/AudioBooks/NextUp?AlbumId=${series}`,
@@ -204,21 +206,40 @@ resumeTest('Disconnecting library readers cancels blocked catalog queries before
       `/MusicGenres/InstantMix?Id=${ids.audio}&UserId=${viewer.Id}`,
       `/MusicGenres/Unfinished/InstantMix?UserId=${viewer.Id}`,
       `/emby/Items/${ids.audio}/InstantMix?UserId=${viewer.Id}`,
+      `/Items/${ids.primary}/PlaybackInfo`, `/emby/Items/${ids.primary}/PlaybackInfo?UserId=${viewer.Id}`,
+      ...['', '/emby'].map(prefix => ({ route: `${prefix}/Items/${ids.primary}/PlaybackInfo`,
+        body: { UserId: viewer.Id, MediaSourceId: ids.alternate, AutoOpenLiveStream: true } })),
+      `/Audio/${ids.audio}/universal`, `/Audio/${ids.audio}/master.m3u8?mediaSourceId=${ids.audio}`,
+      `/Items/${ids.primary}/File`, `/Items/${ids.primary}/Download`,
+      `/emby/Items/${ids.primary}/Download?MediaSourceId=${ids.alternate}`,
+      `/Videos/${ids.primary}/original.mkv`, `/Videos/${ids.primary}/stream.mkv?Static=true`,
+      `/Videos/${ids.primary}/master.m3u8`, `/Videos/${ids.primary}/main.m3u8`,
+      `/Videos/${ids.primary}/hls1/main/0.ts?runtimeTicks=100000000&actualSegmentLengthTicks=30000000`,
+      `/Videos/${ids.primary}/${ids.primary}/Audios/1/Stream.aac`,
+      `/Videos/${ids.primary}/${ids.primary}/Subtitles/2/subtitles.m3u8?segmentLength=6`,
+      `/Videos/${ids.primary}/${ids.primary}/Subtitles/2/Stream.vtt`,
+      `/Items/${ids.primary}/${ids.primary}/Subtitles/2/0/Stream.srt`,
+      `/Videos/${ids.primary}/${ids.primary}/Attachments/0`,
+      `/Videos/${ids.primary}/${ids.primary}/Attachments/0/Stream`,
       `/Items/Counts?UserId=${viewer.Id}`, '/emby/Items/Counts',
       `/Users/${viewer.Id}/Items?IncludeItemTypes=Book&Recursive=true`,
       `/Users/${viewer.Id}/Items?IncludeItemTypes=Photo,PhotoAlbum&Recursive=true`,
       `/emby/Users/${viewer.Id}/Items?IncludeItemTypes=Audio&ParentId=${series}`,
       `/Artists?UserId=${viewer.Id}`, `/MusicGenres?UserId=${viewer.Id}&IncludeItemTypes=Audio`]) {
+      const { route, body } = typeof read === 'string' ? { route: read, body: undefined } : read;
       const controller = new AbortController();
-      const pending = request(route, { token, signal: controller.signal })
-        .then(response => response.status, (error: Error) => error.name);
+      const method = body ? 'POST' : 'GET', label = method + ' ' + route;
+      let received: string | number | undefined;
+      const pending = request(route, { token, signal: controller.signal, method, body })
+        .then(response => response.status, (error: Error) => error.name)
+        .then(status => { received = status; return status; });
       try {
-        await waitForReaders(1, route);
+        await waitForReaders(1, label, () => received);
       } finally {
         controller.abort();
       }
       assert.equal(await pending, 'AbortError');
-      await waitForReaders(0, route);
+      await waitForReaders(0, label);
     }
   } finally {
     await lock.query('ROLLBACK').finally(() => lock.end());
