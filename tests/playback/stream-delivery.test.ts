@@ -90,7 +90,8 @@ test('original downloads preserve capped resume coordinates and reject successfu
   }
   assert.deepEqual(Buffer.concat(saved), file);
   assert.deepEqual(reads, [3, 6, 9].map(offset => ['bytes=' + offset + '-', tag, 'identity']));
-  for (contentType of ['text/html; charset=utf-8', 'application/problem+json', 'application/xml']) {
+  for (contentType of ['text/html; charset=utf-8', 'application/problem+json', 'application/xml',
+    'application/vnd.api+json; charset=UTF-8', 'text/json']) {
     for (const method of ['GET', 'HEAD']) for (const range of [false, true]) {
       const response = await fetch(app, { method, headers: range ? { Range: 'bytes=3-', 'If-Range': tag } : {} });
       assert.equal(response.status, 502);
