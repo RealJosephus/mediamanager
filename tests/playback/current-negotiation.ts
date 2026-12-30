@@ -35,6 +35,21 @@ export async function selectionHistory(origin: string, accessToken: string, user
     return { PlaySessionId, audio: source.DefaultAudioStreamIndex, subtitle: source.DefaultSubtitleStreamIndex };
   };
   const history = [];
+  const negotiate = async (choice: object, query = '') => {
+    const response = await fetch(origin + '/Items/' + movieId + '/PlaybackInfo' + query, {
+      method: 'POST', headers, body: JSON.stringify({ DeviceProfile: {
+        MaxStreamingBitrate: 50000000,
+        DirectPlayProfiles: [{ Type: 'Video', Container: 'mkv', VideoCodec: 'hevc', AudioCodec: 'aac,eac3' }],
+        SubtitleProfiles: [{ Format: 'subrip', Method: 'Embed' }, { Format: 'srt', Method: 'External' }],
+      }, ...choice }),
+    });
+    assert.equal(response.status, 200);
+    const { MediaSources } = await response.json();
+    assert.equal(MediaSources.length, 1);
+    const [source] = MediaSources;
+    assert.equal(source.Id, movieId);
+    return [source.DefaultAudioStreamIndex, source.DefaultSubtitleStreamIndex];
+  };
   for (const [audio, subtitles] of [[true, true], [true, false], [false, true], [false, false]] as const) {
     await post('/Users/' + userId + '/Configuration', { ...configuration, RememberAudioSelections: audio,
       RememberSubtitleSelections: subtitles, PlayDefaultAudioTrack: true, SubtitleMode: 'Always', SubtitleLanguagePreference: 'eng' });
@@ -43,7 +58,16 @@ export async function selectionHistory(origin: string, accessToken: string, user
       AudioStreamIndex: 2, SubtitleStreamIndex: -1, PositionTicks: 0, IsPaused: true, CanSeek: true };
     for (const suffix of ['', '/Progress', '/Stopped']) await post('/Sessions/Playing' + suffix, report);
     const reopened = await defaults();
-    history.push({ remember: [audio, subtitles], selected: [reopened.audio, reopened.subtitle] });
+    const requested = { AudioStreamIndex: reopened.audio === 2 ? 1 : 2, SubtitleStreamIndex: reopened.subtitle === -1 ? 3 : -1 };
+    const automatic = await negotiate({});
+    const unpinned = await negotiate(requested);
+    const queryOnly = await negotiate({}, '?AudioStreamIndex=' + requested.AudioStreamIndex + '&SubtitleStreamIndex=' + requested.SubtitleStreamIndex);
+    const pinned = await negotiate({ ...requested, MediaSourceId: movieId });
+    assert.deepEqual(unpinned, automatic);
+    assert.deepEqual(queryOnly, automatic);
+    assert.equal(pinned[0], requested.AudioStreamIndex);
+    assert.notDeepEqual(pinned, automatic);
+    history.push({ remember: [audio, subtitles], selected: [reopened.audio, reopened.subtitle], automatic, unpinned, queryOnly, pinned });
   }
   return history;
 }

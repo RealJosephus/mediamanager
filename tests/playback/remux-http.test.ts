@@ -248,6 +248,15 @@ test('native progressive remux HTTP, packet hashes, shared output, multi-version
     const edition = await info({ profile: directProfile, options: { MediaSourceId: alternate, EnableTranscoding: false } });
     assert.equal(edition.MediaSources.length, 1);
     assert.equal(edition.MediaSources[0].Id, alternate);
+    const tracks = async (choice: object) => {
+      const { MediaSources } = await info({ profile: directProfile, options: { MediaSourceId: undefined, ...choice } });
+      return MediaSources.map((source: { Id: string; DefaultAudioStreamIndex?: number; DefaultSubtitleStreamIndex?: number }) =>
+        [source.Id, source.DefaultAudioStreamIndex, source.DefaultSubtitleStreamIndex]);
+    };
+    const automaticTracks = await tracks({});
+    assert.deepEqual(automaticTracks.map(([source]: string[]) => source), [id, alternate]);
+    assert.deepEqual(await tracks({ AudioStreamIndex: 2, SubtitleStreamIndex: -1 }), automaticTracks);
+    assert.deepEqual(await tracks({ MediaSourceId: id, AudioStreamIndex: 2, SubtitleStreamIndex: -1 }), [[id, 2, -1]]);
     const [attachment] = edition.MediaSources[0].MediaAttachments;
     const recorded = extracted.sources[0].source.MediaAttachments[0];
     assert.equal(attachment.FileName, recorded.FileName);

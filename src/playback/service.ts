@@ -523,8 +523,10 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       const requested = options.MaxStreamingBitrate ?? profile.MaxStreamingBitrate;
       const max = limit != null && limit > 0 && this.isLocalNetwork && !this.isLocalNetwork(remoteEndPoint) ? Math.min(requested ?? limit, limit) : requested;
       for (const source of sources) {
+        // Jellyfin's MediaInfoHelper only applies stream indexes to an
+        // explicitly selected source. Emby also sends them for the default cut.
         const specific = selectedId ? selectedId === sourceKey(source)
-          : item.Type !== 'LiveTvChannel' && (sources.length === 1 || sourceKey(source) === idKey(item.Id));
+          : embyClient && item.Type !== 'LiveTvChannel' && (sources.length === 1 || sourceKey(source) === idKey(item.Id));
         const policy = user.Policy;
         const mediaEncoder = this.hls?.mediaEncoder ?? this.remux?.mediaEncoder;
         negotiateSource(source, item, profile, { ...options, embyClient, ...remoteTranscodingOptions(source, policy),
