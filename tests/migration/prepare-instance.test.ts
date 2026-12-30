@@ -36,6 +36,7 @@ import { runEmby } from '../../tools/database/emby.ts';
 import { exportJellyfinSqlite } from '../../tools/database/export-jellyfin.ts';
 import { prepareInstance } from '../../tools/database/prepare-instance.ts';
 import { dropPostgresTestDatabase, postgresTestConnectionString } from '../database/postgres-fixture.ts';
+import { waitForLibraryScan } from '../helpers/wait-for-reviewed-scan.ts';
 import { exchangeFixture, exchangeId, stoppedEmby } from './emby-exchange-fixture.ts';
 
 export const requiredValidationServices = ['postgres'];
@@ -471,9 +472,11 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   skip: !postgresTestConnectionString, timeout: 120000,
 }, async t => {
   const fixture = await exchangeFixture(t);
-  // The real server creates library roots on first start. Returning these
-  // new items needs the same per-item key table as a native Emby catalog.
-  fixture.emby.exec('CREATE TABLE UserDataKeys2(Id INTEGER PRIMARY KEY, UserDataKey TEXT UNIQUE)');
+  // First start creates library roots. A native catalog records their
+  // playback keys and the transitive ancestry of their children.
+  fixture.emby.exec(`CREATE TABLE UserDataKeys2(Id INTEGER PRIMARY KEY, UserDataKey TEXT UNIQUE);
+    CREATE TABLE AncestorIds2(ItemId INTEGER NOT NULL, AncestorId INTEGER NOT NULL, Distance INTEGER NOT NULL,
+      PRIMARY KEY(ItemId, AncestorId));`);
   const users = fixture.emby.prepare('INSERT INTO accounts.LocalUsersv2 VALUES(?,?,?)');
   users.run(1, toBlob(exchangeId(1)), JSON.stringify({ Name: 'Viewer', Password: 'never print credentials' }));
   users.run(2, toBlob(exchangeId(2)), JSON.stringify({ Name: 'Alice', Password: createHash('sha1').update(randomUUID()).digest('hex'),
@@ -767,6 +770,16 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   } finally { await runtime.close(); }
   const returned = path.join(fixture.directory, 'Returned');
   const exported = await runEmby('export', ['--source', instance, '--output', returned, ...args]);
+  const catalog = new DatabaseSync(path.join(returned, 'data/library.db'), { readOnly: true });
+  try {
+    assert.ok(catalog.prepare('SELECT 1 FROM MediaItems LIMIT 1').get());
+    assert.equal(catalog.prepare(`SELECT 1 FROM MediaItems child JOIN MediaItems parent ON child.ParentId=parent.Id
+      WHERE NOT EXISTS (SELECT 1 FROM AncestorIds2 a WHERE a.ItemId=child.Id AND a.AncestorId=parent.Id AND a.Distance=1)
+      LIMIT 1`).get(), undefined);
+    assert.equal(catalog.prepare(`SELECT 1 FROM AncestorIds2 a LEFT JOIN MediaItems item ON item.Id=a.ItemId
+      LEFT JOIN MediaItems ancestor ON ancestor.Id=a.AncestorId
+      WHERE item.Id IS NULL OR ancestor.Id IS NULL OR (a.ItemId=a.AncestorId)<>(a.Distance=0) LIMIT 1`).get(), undefined);
+  } finally { catalog.close(); }
   assert.doesNotMatch(await readFile(exported.report, 'utf8'), /Emby\.Server\.Implementations\.Playlists\.PlaylistsFolder/);
   assert.equal(await readFile(path.join(returned, path.relative(source, reader), 'config.xml'), 'utf8'), playbackSettings);
   assert.equal((await runEmby('inspect', ['--source', returned])).counts.users, 7);
@@ -985,7 +998,14 @@ test('a new production instance completes startup and keeps its identity and acc
         assert.deepEqual((await (await get('/System/Info/Public?setup=true')).json()).SetupProgress,
           { HasAccount: true, HasPassword: true });
         assert.equal((await (await get('/System/Info/Public')).json()).SetupProgress, undefined);
-        assert.equal((await post('/Startup/Complete')).status, 204);
+        // Completing the wizard queues a real library scan. Listen before
+        // the HTTP request so even an empty, fast scan is observed.
+        const [scan, completed] = await Promise.all([
+          waitForLibraryScan(running.tasks, { signal: t.signal }), post('/Startup/Complete'),
+        ]);
+        assert.equal(completed.status, 204);
+        assert.ok(scan);
+        assert.equal(scan[0].Result.Status, 'Completed', scan[0].Result.ErrorMessage);
       }
       assert.equal((await get('/Startup/Configuration')).status, 401);
       const login = await post('/Users/AuthenticateByName', { Username: 'First Owner', Pw: password });
