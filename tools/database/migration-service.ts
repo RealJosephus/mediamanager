@@ -225,7 +225,8 @@ export function createMigrationService(environment: ProductionEnvironment, selec
         try {
           if (!await active.recheck()) return problem('mounts');
           await remember(active);
-          return { body: { id: active.id, direction: active.direction, activation: active.activation?.summary, ...active.result } };
+          return { body: { id: active.id, direction: active.direction, activation: active.activation?.summary,
+            ...active.resumable && { resumable: true }, ...active.result } };
         } catch (error) { return problem(issue(error)); }
         finally { active.expires = Date.now() + 2 * life; busy = false; }
       }
@@ -389,7 +390,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
             decided = true;
             queued = async () => {
               try {
-                const receipt = await executeMigration(args, original, plan, input, env, verifier);
+                const receipt = await executeMigration(args, original, plan, input, env, verifier, setup);
                 const ownerId = plan.direction === 'from-emby' && typeof input.owner === 'string' ? input.owner : undefined;
                 await complete(active, original, plan, receipt, ownerId);
               } catch (error) {

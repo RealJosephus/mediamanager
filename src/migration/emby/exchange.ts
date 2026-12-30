@@ -61,6 +61,7 @@ type Baseline = ExchangeBaseline & {
   target?: ExchangeRows;
 };
 interface ExchangeOptions {
+  initialHttpPort?: number;
   direction: ExchangeDirection;
   source: string;
   output: string;
@@ -310,6 +311,7 @@ function assertExchangeResult(value: unknown, output: string): asserts value is 
 }
 
 export async function exchange({
+  initialHttpPort = 8096,
   direction,
   source,
   output,
@@ -636,7 +638,7 @@ export async function exchange({
           // An empty directory created by the seed would look like an
           // independent edit to the target root's mode and timestamps.
           // Let mergeAssets create it from the stopped source when present.
-          await writeInitialSettings(target, 8096, !!createdAdminId, {
+          await writeInitialSettings(target, initialHttpPort, !!createdAdminId, {
             createMetadata: !await exists(inputAssets.directory),
             preferences: await startupPreferences(captured),
           });

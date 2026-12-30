@@ -14,6 +14,7 @@ import { runEmby } from './emby.ts';
 import { jellyfinInstallations } from './jellyfin-layout.ts';
 import { migrateInstance } from './migrate-instance.ts';
 import { planStorage } from './plan-storage.ts';
+import { inspectInstanceConfiguration } from '../../src/configuration.js';
 import { prepareInstance } from './prepare-instance.ts';
 import { connectReceiver, ReceiverError } from './ssh-receiver.ts';
 
@@ -315,7 +316,7 @@ export async function storageRecovery(args: MigrationOptions, original: Input, p
 }
 
 export async function executeMigration(args: MigrationOptions, original: Input, saved: Plan, input: Input, env: NodeJS.ProcessEnv,
-  adminVerifier?: string) {
+  adminVerifier?: string, startup = false) {
   if (input.confirm !== true || input.maintenance !== true || saved.metadataMode === 'reuse' && input.exclusive !== true)
     reject('confirm');
   const plan = await planMigration(args, original, env);
@@ -366,8 +367,13 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
       const reviewedAdministrators = owner ? plan.embyAccounts
         .filter(a => a.id === input.owner || a.administrator && a.canKeepPassword)
         .map(({ id, name }) => ({ id, name })) : undefined;
+      // Keep the first-run browser on the selected server's HTTP port.
+      const initialHttpPort = startup && direction === 'from-emby'
+        ? Number((await inspectInstanceConfiguration(args['--instance']!)).networkConfiguration?.InternalHttpPort) : undefined;
+      if (initialHttpPort !== undefined && (!Number.isInteger(initialHttpPort) || initialHttpPort < 1 || initialHttpPort > 65535))
+        reject('port');
       const result = await runEmby(direction === 'from-emby' ? 'import' : 'export', command, variables,
-        { adminVerifier, reviewedAdministrators });
+        { adminVerifier, reviewedAdministrators, initialHttpPort });
       receipt = { output: result.output, report: result.report, issues: result.issues, conflicts: result.conflicts,
         administratorIds: reviewedAdministrators?.map(a => a.id),
         ...'restoredServerId' in plan && plan.restoredServerId && { restoredServerId: plan.restoredServerId },

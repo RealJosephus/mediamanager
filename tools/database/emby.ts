@@ -38,7 +38,7 @@ const usage = [
   'On a fresh import, other active local administrators with transferable credentials and policies keep their roles and passwords.',
   'When --accounts list shows restoredServerId, omit the administrator options. The previous MediaManager logins will be restored.',
 ].join('\n');
-type ExchangeHooks = Pick<Parameters<typeof exchange>[0], 'afterDatabaseCommit' | 'adminVerifier' | 'reviewedAdministrators'>;
+type ExchangeHooks = Pick<Parameters<typeof exchange>[0], 'afterDatabaseCommit' | 'adminVerifier' | 'reviewedAdministrators' | 'initialHttpPort'>;
 type Inspection = Awaited<ReturnType<typeof inspectEmby>> & { managerAccounts?: { id: string; name: string }[] };
 
 async function inspectAccounts(argv: readonly string[], environment: NodeJS.ProcessEnv): Promise<Inspection> {
@@ -72,7 +72,7 @@ export function runEmby(command: 'import' | 'export', argv: readonly string[], e
 export function runEmby(command: string | undefined, argv: readonly string[], environment?: NodeJS.ProcessEnv, hooks?: ExchangeHooks):
   Promise<Inspection | Awaited<ReturnType<typeof exchange>>>;
 export async function runEmby(command: string | undefined, argv: readonly string[], environment = process.env,
-  { afterDatabaseCommit, adminVerifier, reviewedAdministrators }: ExchangeHooks = {}) {
+  { afterDatabaseCommit, adminVerifier, reviewedAdministrators, initialHttpPort }: ExchangeHooks = {}) {
   if (command === 'inspect') return inspectAccounts(argv, environment);
   if (command !== 'import' && command !== 'export') throw new Error(usage);
   const args = parseNamedOptions(argv, {
@@ -116,7 +116,9 @@ export async function runEmby(command: string | undefined, argv: readonly string
       ).value
     : undefined;
   return exchange({
+    initialHttpPort,
     publicationKey: {
+      ...initialHttpPort !== undefined && { initialHttpPort },
       connection: createHash('sha256').update(connectionString).digest('hex'),
       schema: args['--schema'],
       contract,
