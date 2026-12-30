@@ -23,7 +23,7 @@ export type CollectedAssets = {
   directory: string; extra: boolean; identities: string[]; roots: readonly AssetRoot[]; captured: CapturedAssets;
 };
 type AssetProjection = Pick<CollectedAssets, 'directory' | 'identities' | 'roots' | 'captured'>
-  & { targetLibrary?: string; libraryRoots?: readonly string[]; reviewedLibraries?: readonly ReviewedLibrary[] };
+  & { targetLibrary?: string; libraryRoots?: readonly string[]; reviewedLibraries?: readonly ReviewedLibrary[]; handoff?: boolean };
 type AssetCollection = { instance: string; original: string; type: ExchangeEndpoint; stage: string; override?: string; shared?: string;
   roots: readonly AssetRoot[]; rows?: Iterable<ExchangeEntry>; report: ExchangeReport };
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -405,19 +405,28 @@ export async function projectAssetRows(rows: ExchangeRows, assets: AssetProjecti
           }
         }
         if (rel == null) {
-          if (!location) report('external', 'item', key.slice(5), field, 'file reference retained: ' + raw);
+          if (!location) {
+            if (assets.handoff && !/^(?:https?:\/\/|data:)/iu.test(raw))
+              report('missing', 'item', key.slice(5), field, 'unverified local file, review the media mount: ' + identity);
+            else report('external', 'item', key.slice(5), field, 'file reference retained: ' + raw);
+          }
           projected.push(sub);
           continue;
         }
         if (!rel || rel.split('/').some((s) => !s || s === '.' || s === '..' || /[:\\]/u.test(s)))
           throw new Error('Invalid relative metadata asset: ' + rel);
         const targetPath = '%MetadataPath%' + path.sep + rel.split('/').join(path.sep);
-        if (!(await lstat(path.join(assets.directory, rel)).then(stat => stat.isFile(), (error: unknown) => {
+        if (assets.handoff) {
+          const root = assets.directory;
+          const status = await mountedAsset([{ root, identityRoot: root }], path.join(root, rel), field === 'Streams' ? sub : undefined);
+          if (status !== 'mounted') report('missing', 'item', key.slice(5), field, status === 'unpaired'
+            ? 'paired subtitle unavailable: ' + companionSubtitle(rel, sub) : rel);
+        } else if (!(await lstat(path.join(assets.directory, rel)).then(stat => stat.isFile(), (error: unknown) => {
           if (failureProperty(error, 'code') === 'ENOENT' || failureProperty(error, 'code') === 'ENOTDIR') return false;
           throw error;
         })))
           report('missing', 'item', key.slice(5), field, rel);
-        if (field === 'Streams') {
+        if (!assets.handoff && field === 'Streams') {
           const pair = companionSubtitle(rel, sub);
           if (pair && !(await hasSubtitleCompanion(path.join(assets.directory, pair))))
             report('missing', 'item', key.slice(5), field, 'paired subtitle unavailable: ' + pair);

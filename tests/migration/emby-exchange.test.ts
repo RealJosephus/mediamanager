@@ -1337,6 +1337,13 @@ test('reviewed Emby media mounts keep sidecars in place and flag missing, incomp
   images.push({ Path: '/films-old/hidden.jpg' });
   await projectAssetRows(rows, assets, report);
   assert.deepEqual(issues, ['external/Images', 'missing/Chapters', 'missing/Streams']);
+  issues.length = 0;
+  await projectAssetRows(rows, { ...assets, handoff: true }, report);
+  assert.deepEqual(issues, ['missing/Images', 'missing/Chapters', 'missing/Streams']);
+  issues.length = 0;
+  await projectAssetRows(rows, { ...assets, handoff: true, reviewedLibraries: [] }, report);
+  assert.deepEqual(issues, ['missing/Images', 'missing/Images', 'missing/Chapters', 'missing/Streams']);
+  await assert.rejects(fs.access(assets.directory), { code: 'ENOENT' });
 });
 
 test('foreign UNC asset roots capture and rewrite mixed-separator paths with their physical spelling', async t => {

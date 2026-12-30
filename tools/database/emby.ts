@@ -4,7 +4,9 @@ import { createHash } from 'node:crypto';
 import { copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { canonicalPortableMountContract } from '../../src/storage/portable-mount-contract.js';
 import { exchange, inspectEmby, postgresInput } from '../../src/migration/emby/exchange.js';
-import { exists, fileHash, stateDirectory } from '../../src/migration/emby/files.js';
+import { directory, exists, fileHash, stateDirectory } from '../../src/migration/emby/files.js';
+import { localFolders } from '../../src/migration/library-storage-plan.js';
+import { pathApi } from '../../src/migration/mounted-asset.js';
 import { companionFiles } from '../../src/migration/intro-skipper.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { readServerIdentity } from '../../src/core/server-identity.js';
@@ -41,6 +43,7 @@ const usage = [
   'On a fresh import, other active local administrators with transferable credentials and policies keep their roles and passwords.',
   'When --accounts list shows restoredServerId, omit the administrator options. The previous MediaManager logins will be restored.',
   'For an offline handoff use --metadata reuse. Keep the original program data and the sole writable metadata directory.',
+  'Use --paths <JSON object> to map original media folders to approved local mounts for in-place file checks.',
   'For return to Emby supply --template with the retained original. For re-import supply --previous-schema with the stopped MediaManager schema.',
 ].join('\n');
 type ExchangeHooks = Pick<Parameters<typeof exchange>[0], 'afterDatabaseCommit' | 'adminVerifier' | 'reviewedAdministrators' |
@@ -91,6 +94,7 @@ export async function runEmby(command: string | undefined, argv: readonly string
       '--asset-roots',
       '--metadata-root',
       '--metadata',
+      '--paths',
       '--template-metadata-root',
       ...(command === 'import' ? ['--mount-contract', '--admin-user', '--admin-password-env', '--credits-end', '--previous-schema'] : []),
     ],
@@ -105,6 +109,16 @@ export async function runEmby(command: string | undefined, argv: readonly string
   const common = [...pgarg, '--schema', args['--schema']];
   const reuse = args['--metadata'] === 'reuse';
   if (args['--metadata'] !== undefined && !reuse && args['--metadata'] !== 'copy') throw new Error(usage);
+  if (args['--paths']) {
+    if (!reuse || reviewedLibraries) throw new Error(usage);
+    const folders = (await readStableJsonFile(args['--paths'], 'media folders', localFolders)).value;
+    reviewedLibraries = await Promise.all([...folders].sort(([a], [b]) => b.length - a.length).map(async ([identityRoot, root]) => {
+      const api = pathApi(identityRoot);
+      if (!api.isAbsolute(identityRoot) || api.parse(identityRoot).root === api.resolve(identityRoot))
+        throw new Error('Use an absolute media folder identity below a filesystem root.');
+      return { identityRoot, root: await directory(root) };
+    }));
+  }
   const previous = args['--previous-schema'];
   if (previous !== undefined && (!reuse || readExplicitPostgresSchema({ '--schema': previous }) === args['--schema']))
     throw new Error('Supply the previous stopped schema separately from the new PostgreSQL destination.');

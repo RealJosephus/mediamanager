@@ -670,6 +670,16 @@ test('a stopped Emby installation hands its one artwork tree to PostgreSQL and b
   const dir = fixture.directory;
   const originalText = 'Do not duplicate this unchanged text '.repeat(400);
   fixture.emby.exec('ALTER TABLE MediaItems ADD COLUMN PrivateImageHint BLOB');
+  fixture.emby.exec(`ALTER TABLE MediaStreams2 ADD COLUMN StreamType INTEGER;
+    ALTER TABLE MediaStreams2 ADD COLUMN Codec TEXT;
+    ALTER TABLE MediaStreams2 ADD COLUMN IsExternal INTEGER;
+    ALTER TABLE MediaStreams2 ADD COLUMN Path TEXT;
+    INSERT INTO MediaStreams2 VALUES (1,1,3,'srt',1,'/films/Mountain.en.srt')`);
+  const media = path.join(dir, 'Films'), mapping = path.join(dir, 'folders.json');
+  const subtitle = path.join(media, 'Mountain.en.srt');
+  await mkdir(media);
+  await writeFile(subtitle, '1\n00:02:00,000 --> 00:02:04,000\nAbove the lake.\n');
+  await writeFile(mapping, JSON.stringify({ '/films': media }));
   fixture.emby.prepare('INSERT INTO MediaItems(Id,guid,type,Name,Overview,PrivateImageHint,Images) VALUES(1,?,5,?,?,?,?)')
     .run(toBlob(exchangeId(1)), 'Mountain', originalText, Buffer.from([255, 0, 3]),
       '%MetadataPath%/poster.jpg*638514387012345679*Primary*240*360*6*private');
@@ -687,7 +697,7 @@ test('a stopped Emby installation hands its one artwork tree to PostgreSQL and b
     finally { await client.end(); }
   });
   const manager = path.join(dir, 'manager'), returned = path.join(dir, 'returned'), next = path.join(dir, 'next');
-  const flags = ['--metadata', 'reuse', '--postgres-url-env', 'MEDIAMANAGER_TEST_POSTGRES'];
+  const flags = ['--metadata', 'reuse', '--paths', mapping, '--postgres-url-env', 'MEDIAMANAGER_TEST_POSTGRES'];
   for (const name of ['library.db-wal', 'users.db-journal']) {
     const log = path.join(source, 'data', name);
     const pending = Buffer.from('pending native recovery');
@@ -726,6 +736,10 @@ test('a stopped Emby installation hands its one artwork tree to PostgreSQL and b
   assert.equal(reviews.length, 1);
   assert.ok(JSON.parse(await readFile(path.join(dir, reviews[0]), 'utf8')).issueCounts.missing > 0);
   await rename(poster + '-missing', poster);
+  await rename(subtitle, subtitle + '.offline');
+  await assert.rejects(handBack(), /prevent a lossless handoff/);
+  await absent(returned);
+  await rename(subtitle + '.offline', subtitle);
   await writeFile(poster, 'new image');
   await client.query(`UPDATE ${q(schema)}."BaseItems" SET "Name"='New title' WHERE "Name"='Mountain'`);
   await handBack();
@@ -739,6 +753,7 @@ test('a stopped Emby installation hands its one artwork tree to PostgreSQL and b
     assert.equal(row.Overview, originalText);
     assert.deepEqual([...Buffer.from(row.PrivateImageHint as Uint8Array)], [255, 0, 3]);
     assert.match(String(row.Images), /638514387012345679\*Primary\*240\*360\*6\*private/);
+    assert.equal(db.prepare('SELECT Path FROM MediaStreams2 WHERE ItemId=1').get()?.Path, '/films/Mountain.en.srt');
     db.exec("UPDATE MediaItems SET Name='Returning' WHERE Id=1");
   });
   const inbound = [...flags, '--source', returned, '--output', next, '--schema', other];
@@ -775,6 +790,8 @@ test('a stopped Emby installation hands its one artwork tree to PostgreSQL and b
   assert.equal((await client.query(`SELECT "Name" FROM ${q(other)}."BaseItems" WHERE "Name"='Returning'`)).rowCount, 1);
   assert.equal(await exchangeMetadataRoot(next, 'jellyfin'), artwork);
   assert.equal(await readFile(poster, 'utf8'), 'new image');
+  assert.match(await readFile(subtitle, 'utf8'), /Above the lake/);
+  await absent(path.join(artwork, 'migration-assets'));
   assert.deepEqual(await readFile(path.join(source, 'data/library.db')), before);
   await absent(path.join(next, state, 'origin'));
   await absent(path.join(next, 'data/data/jellyfin.db'));

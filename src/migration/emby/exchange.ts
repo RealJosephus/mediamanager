@@ -66,7 +66,7 @@ export class BlockedHandoff extends Error {
   }
 }
 type ProviderIndex<Entry> = Map<string, Map<string, Entry>>;
-type InputAssets = CollectedAssets & { targetLibrary: string; libraryRoots: string[]; reviewedLibraries?: readonly ReviewedLibrary[] };
+type InputAssets = CollectedAssets & { targetLibrary: string; libraryRoots: string[]; reviewedLibraries?: readonly ReviewedLibrary[]; handoff?: boolean };
 type AssetPaths = Record<string, string>;
 type Baseline = ExchangeBaseline & {
   source?: ExchangeRows;
@@ -377,6 +377,11 @@ export async function exchange({
   const shared = reuse ? await exchangeMetadataRoot(source, sourceType, metadataRoot) : undefined;
   if (shared && (inside(shared, output) || inside(output, shared) || assetRoots.length))
     throw new Error('Keep the metadata volume separate from the output and use existing media mounts.');
+  if (shared) for (const { root } of reviewedLibraries ?? []) {
+    if (path.parse(root).root === root || [source, shared, output, ...template ? [template] : []]
+      .some(folder => inside(root, folder) || inside(folder, root)))
+      throw new Error('Separate the media mount from the handoff data and output.');
+  }
   const artwork = shared ? await artworkIdentity(shared) : undefined;
   const sharedRevision = shared ? (await inspectExchangeInput(source, sourceType, shared, !!prepareSource)).revision : undefined;
   const direct = !!shared && !prepareSource;
@@ -532,6 +537,7 @@ export async function exchange({
         const targetLibrary = targetType === 'emby' ? '%RootFolderPath%' : libraryRoot(output, targetType);
         seedAssets = {
           ...collectedSeedAssets,
+          handoff: !!shared,
           reviewedLibraries,
           directory: shared ?? metadataDirectory(target, targetType),
           targetLibrary,
@@ -595,6 +601,7 @@ export async function exchange({
         });
         inputAssets = {
           ...collectedInputAssets,
+          handoff: !!shared,
           reviewedLibraries,
           targetLibrary,
           libraryRoots: [libraryRoot(source, sourceType), ...(baseline?.assets.libraryRoots.target ?? [])],
