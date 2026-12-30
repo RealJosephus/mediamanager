@@ -1,4 +1,4 @@
-import { BindingError, HttpResult, booleanValue, guidValue, httpError, noContent, queryValue } from './binding.js';
+import { BindingError, HttpResult, booleanValue, guidValue, httpError, noContent, queryValue, singleQueryValue } from './binding.js';
 import { BinaryResult } from './binary-result.js';
 import { bindPluginRepositories } from './server-configuration-binding.js';
 import { configurationCheck, configurationSnapshot } from './configuration-revision.js';
@@ -87,8 +87,8 @@ function installedSelection(digest: unknown, enabled: unknown, source?: unknown,
 }
 
 function selectedInstallation({ query }: Pick<RouteContext, 'query'>) {
-  const digest = queryValue(query, 'installedDigest'), enabled = queryValue(query, 'enabled');
-  const source = queryValue(query, 'installedSource'), automatic = queryValue(query, 'installedAutoUpdate');
+  const digest = singleQueryValue(query, 'installedDigest'), enabled = singleQueryValue(query, 'enabled');
+  const source = singleQueryValue(query, 'installedSource'), automatic = singleQueryValue(query, 'installedAutoUpdate');
   if (digest === undefined && enabled === undefined && source === undefined && automatic === undefined) return;
   if (automatic === '') throw httpError(400, 'The reviewed automatic update setting is required.');
   return installedSelection(digest, booleanValue(enabled, 'enabled'), source, booleanValue(automatic, 'installedAutoUpdate'));
@@ -155,13 +155,13 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     add('POST', '/Storage/Bindings', protect(context => settings(storage.bindPath(context.body))), body);
   }
   const repositories = () => configurationStore?.configuration.PluginRepositories ?? services.configuration?.PluginRepositories ?? [];
-  const packageId = (context: Pick<RouteContext, 'query'>) => {
-    const id = guidValue(queryValue(context.query, 'assemblyGuid'), 'assemblyGuid');
+  const packageId = (context: Pick<RouteContext, 'query'>, read = queryValue) => {
+    const id = guidValue(read(context.query, 'assemblyGuid'), 'assemblyGuid');
     return id === '00000000000000000000000000000000' ? undefined : id;
   };
   const installed = (context: Pick<RouteContext, 'params'>, version?: string | null) => plugins.installedByGuid(guidValue(context.params.pluginId, 'pluginId'), version);
   const installationId = (context: Pick<RouteContext, 'query'>) => {
-    const raw = queryValue(context.query, 'installationId');
+    const raw = singleQueryValue(context.query, 'installationId');
     if (raw === undefined) return;
     const id = guidValue(raw, 'installationId');
     if (!id || /^0+$/.test(id)) throw httpError(400, 'A nonempty installation ID is required.');
@@ -207,17 +207,18 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
   add('POST','/Packages/Installed/{name}',protect(async context=>{
     const classification = context.embyClient ? queryValue(context.query, 'updateClass') : undefined;
     if (classification && classification.toLowerCase() !== 'release') throw httpError(404, 'Plugin release channel not found.');
-    const reviewed = queryValue(context.query, 'checksum');
+    const reviewed = singleQueryValue(context.query, 'checksum');
     const previous = selectedInstallation(context);
-    const installOnly = booleanValue(queryValue(context.query, 'installOnly'), 'installOnly', false);
-    const retained = queryValue(context.query, 'retained');
+    const installOnly = booleanValue(singleQueryValue(context.query, 'installOnly'), 'installOnly', false);
+    const retained = singleQueryValue(context.query, 'retained');
     if (retained === '') throw httpError(400, 'A retained settings selection is required.');
-    const details = booleanValue(queryValue(context.query, 'includeNodeDetails'), 'includeNodeDetails', false);
+    const details = booleanValue(singleQueryValue(context.query, 'includeNodeDetails'), 'includeNodeDetails', false);
     if (installOnly && previous) throw httpError(400, 'Choose a first installation or an update.');
-    const receipt = await plugins.catalog.install(repositories(), { name: context.params.name, guid: packageId(context), installationId: installationId(context),
-      version: packageVersion(queryValue(context.query,'version')), repositoryUrl: queryValue(context.query,'repositoryUrl'),
+    const read = reviewed !== undefined || previous || installOnly ? singleQueryValue : queryValue;
+    const receipt = await plugins.catalog.install(repositories(), { name: context.params.name, guid: packageId(context, read), installationId: installationId(context),
+      version: packageVersion(read(context.query,'version')), repositoryUrl: read(context.query,'repositoryUrl'),
       ...(reviewed !== undefined && { checksum: checksum(reviewed) }),
-      installed: installOnly ? null : previous, retained: booleanValue(retained, 'retained'), catalogOwner: queryValue(context.query, 'catalogOwner'),
+      installed: installOnly ? null : previous, retained: booleanValue(retained, 'retained'), catalogOwner: singleQueryValue(context.query, 'catalogOwner'),
       requireUniqueBuild: context.embyClient,
       serverVersion: services.serverVersion },
     context.signal);
@@ -309,7 +310,7 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     return new HttpResult(200, pages, { headers: { 'Cache-Control': 'private, no-store' } });
   }), options);
   add('GET', '/Plugins/{pluginId}/ConfigurationPage', protect((context: PluginRouteContext) => {
-    const name = queryValue(context.query, 'name');
+    const name = singleQueryValue(context.query, 'name');
     if (!name) throw httpError(400, 'A plugin resource name is required.');
     const page = installedPages(context).find(resource => resource.name === name);
     if (!page) throw httpError(404, 'Plugin resource not found.');

@@ -81,6 +81,20 @@ export class BindingError extends Error {
 export function queryValue(query: QueryValues, name: string) {
   return [...query].find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1];
 }
+
+// Only use for explicit selections. Native controllers may accept repeated
+// query fields or bind the first occurrence of a scalar.
+export function singleQueryValue(query: QueryValues, name: string) {
+  const field = name.toLowerCase();
+  let result: string | undefined;
+  for (const [key, value] of query) {
+    if (key.toLowerCase() !== field) continue;
+    if (result !== undefined) throw new BindingError(name, 'Only one value may be selected.');
+    result = value;
+  }
+  return result;
+}
+
 export function booleanValue(value: string | undefined, name: string): boolean | undefined;
 export function booleanValue<Default>(value: string | undefined, name: string, defaultValue: Default): boolean | Default;
 export function booleanValue(value: string | undefined, name: string, defaultValue?: unknown): unknown {

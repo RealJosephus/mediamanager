@@ -1,4 +1,4 @@
-import { HttpResult, BindingError, member, queryValue, booleanValue, integerValue, guidValue, httpError } from './binding.js';
+import { HttpResult, BindingError, member, queryValue, singleQueryValue, booleanValue, integerValue, guidValue, httpError } from './binding.js';
 import { validatePlaybackBody } from './playback-binding.js';
 import { embyPlaybackSources } from './emby-dto.js';
 import type { LyricService } from '../lyrics/service.js';
@@ -266,12 +266,10 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
     add(method, '/Items/{itemId}/File', context => playback.file(itemId(context), { user: context.auth.User,
       signal: context.signal, delivery: delivery(context) }), { corsExposeHeaders: fileResponseHeaders, abortOnDisconnect: true });
     add(method, '/Items/{itemId}/Download', context => {
-      const sources = context.embyClient ? [...context.query].filter(([key]) => key.toLowerCase() === 'mediasourceid') : [];
-      if (sources.length > 1 || sources.length && !sources[0][1].trim()) {
-        throw httpError(400, 'A download source must be a single nonempty value.');
-      }
+      const mediaSourceId = context.embyClient ? singleQueryValue(context.query, 'mediaSourceId') : undefined;
+      if (mediaSourceId !== undefined && !mediaSourceId.trim()) throw httpError(400, 'A download source cannot be empty.');
       return playback.download(itemId(context), { user: context.auth.User, auth: context.auth,
-        recordActivity: method === 'GET', mediaSourceId: sources[0]?.[1] });
+        recordActivity: method === 'GET', mediaSourceId });
     }, { policy: 'Download', corsExposeHeaders: fileResponseHeaders });
   }
   for (const kind of ['Videos', 'Audio'] as const) for (const method of ['GET', 'HEAD']) {

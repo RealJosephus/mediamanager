@@ -311,6 +311,11 @@ test('only the authorized release source can update an enabled plugin across res
   assert.equal((await manifestInfo()).autoUpdate, true);
   assert.equal((await request('POST', policy, review)).status, 409);
   const disable = base + '/1.2.3/Disable?installedDigest=' + review.installedDigest + '&enabled=true&installedSource=';
+  for (const duplicate of ['Enabled=false', 'INSTALLEDDIGEST=' + 'a'.repeat(64), 'InstalledSource=none', 'installedAutoUpdate=false']) {
+    assert.equal((await request('POST', disable + review.source + '&installedAutoUpdate=true&' + duplicate)).status, 400);
+  }
+  assert.equal((await current()).NodePackage.enabled, true);
+  assert.equal((await manifestInfo()).autoUpdate, true);
   assert.equal((await request('POST', disable + 'none')).status, 409);
   assert.equal((await request('POST', disable + review.source)).status, 400);
   assert.equal((await request('POST', disable + review.source + '&installedAutoUpdate=')).status, 400);
@@ -511,8 +516,14 @@ test('Jellyfin repository and plugin HTTP actions persist, authenticate and oper
   assert.equal((await request('POST', pinned + '&installOnly=true&retained=true')).status, 409);
   assert.equal((await request('POST', pinnedUpdate)).status, 409);
   assert.equal((await request('POST', pinned + '&installOnly=true&includeNodeDetails=bad')).status, 400);
+  const reviewedInstall = pinned + '&installOnly=true&retained=false&catalogOwner=&includeNodeDetails=true';
+  for (const duplicate of ['CHECKSUM=' + 'a'.repeat(64), 'AssemblyGuid=' + pkg.guid, 'Version=1.2.4', 'repositoryURL=',
+    'InstallOnly=false', 'retained=true', 'CatalogOwner=Another', 'includeNodeDetails=false',
+    'installationId=' + pkg.guid + '&InstallationId=' + pkg.guid]) {
+    assert.equal((await request('POST', reviewedInstall + '&' + duplicate)).status, 400, duplicate);
+  }
   assert.deepEqual(host.nativeList(), []);
-  const first = await request('POST', pinned + '&installOnly=true&retained=false&catalogOwner=&includeNodeDetails=true');
+  const first = await request('POST', reviewedInstall);
   assert.equal(first.status, 200);
   assert.deepEqual(await first.json(), { id: 'example', guid: pkg.guid, version: manifest.version,
     digest: pkg.versions[0].checksum, enabled: true });
