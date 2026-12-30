@@ -84,21 +84,8 @@ var results = new List<object>();
 foreach (var scenario in input.EnumerateArray())
 {
     var configuration = DispatchProxy.Create<IServerConfigurationManager, ConfigurationProxy>();
-    ((ConfigurationProxy)(object)configuration).Data.DisplaySpecialsWithinSeasons = true;
-    BaseItem.ConfigurationManager = configuration;
-    BaseItem.Logger = NullLogger<BaseItem>.Instance;
-    BaseItem.FileSystem = DispatchProxy.Create<IFileSystem, FileSystemProxy>();
-    Video.RecordingsManager = DispatchProxy.Create<IRecordingsManager, RecordingsProxy>();
-
-    var library = DispatchProxy.Create<ILibraryManager, LibraryProxy>();
+    var library = CreateShowsCatalog(configuration);
     var libraryProxy = (LibraryProxy)(object)library;
-    BaseItem.LibraryManager = library;
-    var realLibrary = (LibraryManager)RuntimeHelpers.GetUninitializedObject(typeof(LibraryManager));
-    typeof(LibraryManager).GetProperty("Comparers", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(
-        realLibrary,
-        new IBaseItemComparer[] { new SortNameComparer(), new AiredEpisodeOrderComparer() });
-    libraryProxy.Real = realLibrary;
-    Seed(libraryProxy);
 
     var user = new User("shows-reader", "fixture-auth", "fixture-reset")
     {
@@ -1238,11 +1225,45 @@ static async Task<object> RecordGuidEmptyHttp()
         controller.GetNextUp(null, null, null, [], null, Guid.Empty, null, null, [], null, null, true, true, false));
     var seasonsSeries = await Run("seasons Guid.Empty series", "/Shows/00000000-0000-0000-0000-000000000000/Seasons", () =>
         controller.GetSeasons(Guid.Empty, null, [], null, null, null, null, null, [], null));
+    var episodesSeries = await Run("episodes Guid.Empty series", $"/Shows/{Guid.Empty}/Episodes", () =>
+        controller.GetEpisodes(Guid.Empty, null, [], null, null, null, null, null, null, null, null, null, [], null, null));
+    var episodesSeason = await Run("episodes Guid.Empty season", $"/Shows/{user.Id}/Episodes", () =>
+        controller.GetEpisodes(user.Id, null, [], null, Guid.Empty, null, null, null, null, null, null, null, [], null, null));
+
+    // Let the real controller reach the video lookup through an existing
+    // series. Only the valid series and its children come from the fixture.
+    var previousLibrary = BaseItem.LibraryManager;
+    var previousConfiguration = BaseItem.ConfigurationManager;
+    var previousFileSystem = BaseItem.FileSystem;
+    var previousRecordings = Video.RecordingsManager;
+    var previousLogger = BaseItem.Logger;
+    object episodesStart;
+    try
+    {
+        var catalog = CreateShowsCatalog(configuration);
+        var proxy = (LibraryProxy)(object)catalog;
+        proxy.UseRealEmptyVideoLookup = true;
+        controller = new TvShowsController(userManager, catalog, dtoService, manager);
+        var seriesId = proxy.Ids["series"];
+        episodesStart = await Run("episodes Guid.Empty start item", $"/Shows/{seriesId}/Episodes", () =>
+            controller.GetEpisodes(seriesId, null, [], null, null, null, null, Guid.Empty, null, null, null, null, [], null, null));
+    }
+    finally
+    {
+        BaseItem.LibraryManager = previousLibrary;
+        BaseItem.ConfigurationManager = previousConfiguration;
+        BaseItem.FileSystem = previousFileSystem;
+        Video.RecordingsManager = previousRecordings;
+        BaseItem.Logger = previousLogger;
+    }
     return new
     {
         actual = "pinned TvShowsController + TVSeriesManager + concrete LibraryManager + ExceptionMiddleware",
         nextUpParent,
-        seasonsSeries
+        seasonsSeries,
+        episodesSeries,
+        episodesSeason,
+        episodesStart
     };
 }
 
@@ -1559,9 +1580,8 @@ static object RecordSqliteRepository(string filename)
         };
 }
 
-static object RecordTvSeriesManager()
+static ILibraryManager CreateShowsCatalog(IServerConfigurationManager configuration)
 {
-    var configuration = DispatchProxy.Create<IServerConfigurationManager, ConfigurationProxy>();
     ((ConfigurationProxy)(object)configuration).Data.DisplaySpecialsWithinSeasons = true;
     BaseItem.ConfigurationManager = configuration;
     BaseItem.Logger = NullLogger<BaseItem>.Instance;
@@ -1576,6 +1596,14 @@ static object RecordTvSeriesManager()
         new IBaseItemComparer[] { new SortNameComparer(), new AiredEpisodeOrderComparer() });
     proxy.Real = realLibrary;
     Seed(proxy);
+    return library;
+}
+
+static object RecordTvSeriesManager()
+{
+    var configuration = DispatchProxy.Create<IServerConfigurationManager, ConfigurationProxy>();
+    var library = CreateShowsCatalog(configuration);
+    var proxy = (LibraryProxy)(object)library;
     var user = new User("shows-reader", "fixture-auth", "fixture-reset")
     {
         Id = Guid.Parse("91000000-0000-0000-0000-000000000090")
@@ -2354,6 +2382,7 @@ public class UserDataProxy : DispatchProxy
 
 public class LibraryProxy : DispatchProxy
 {
+    public bool UseRealEmptyVideoLookup;
     public Dictionary<string, BaseItem> Items = [];
     public Dictionary<string, Guid> Ids = [];
     public BaseItem[] Upcoming = [];
@@ -2371,6 +2400,8 @@ public class LibraryProxy : DispatchProxy
     {
         if (method!.Name == "GetItemById")
         {
+            if (UseRealEmptyVideoLookup && method.ReturnType == typeof(Video) && (Guid)args![0]! == Guid.Empty)
+                return Real.GetItemById<Video>(Guid.Empty);
             var item = Items.Values.FirstOrDefault(value => value.Id == (Guid)args![0]!);
             if (item is null) return null;
             return method.ReturnType.IsAssignableFrom(item.GetType()) ? item : null;

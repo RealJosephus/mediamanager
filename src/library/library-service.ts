@@ -3193,6 +3193,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     UserRequestOptions & { isApiKey?: boolean; forPlayback?: boolean } = {}) {
     return this.#runWithStates(async db => {
       const requestedId = input.seasonId ?? input.seriesId;
+      // The controller looks up the season instead of the route series when
+      // SeasonId is supplied. Only the ID passed to LibraryManager is required.
+      if (sameId(requestedId, EMPTY_ID)) throw libraryError(400, "Guid can't be empty (Parameter 'id')");
       const requestedRows = await loadPostgresRowsByIds(db, [requestedId], { signal });
       const navigationRows = await loadPostgresNavigationRows(db, requestedId, { signal });
       const targetGraph = await loadPostgresPageGraph(db, requestedRows, navigationRows, { signal });
@@ -3214,6 +3217,10 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
         series = target;
         mode = input.season === undefined ? 'series' : 'number';
       }
+
+      // StartItemId.HasValue triggers a video lookup even for an empty list.
+      // Check it after target visibility so a missing series still returns 404.
+      if (!forPlayback && sameId(input.startItemId, EMPTY_ID)) throw libraryError(400, "Guid can't be empty (Parameter 'id')");
 
       // Season.GetEpisodes short-circuits channel series before issuing its
       // repository query. Series.GetEpisodes supplies a preloaded episode list.

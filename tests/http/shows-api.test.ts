@@ -802,6 +802,10 @@ test('Shows API oracle binds designated sources, real DLL execution, inputs and 
     { name: 'next up Guid.Empty parent', status: 400, contentType: 'text/plain', body: 'Error processing request.' });
   assert.deepEqual(native.guidEmptyHttp.seasonsSeries,
     { name: 'seasons Guid.Empty series', status: 400, contentType: 'text/plain', body: 'Error processing request.' });
+  for (const [result, field] of [[native.guidEmptyHttp.episodesSeries, 'series'], [native.guidEmptyHttp.episodesSeason, 'season'],
+    [native.guidEmptyHttp.episodesStart, 'start item']]) {
+    assert.deepEqual(result, { name: 'episodes Guid.Empty ' + field, status: 400, contentType: 'text/plain', body: 'Error processing request.' });
+  }
   const seasonsDefault = nativeResult('seasons hide missing rows for the default user');
   assert.deepEqual(seasonsDefault.items, ['Specials', 'Season 1', 'Season 2', 'Unnumbered Season']);
   assert.equal(seasonsDefault.queries[0].user, 'shows-reader');
@@ -1530,6 +1534,19 @@ test('PostgreSQL: Shows Upcoming, NextUp, Episodes, Seasons and Similar preserve
   response = await fixture.request('/Shows/00000000-0000-0000-0000-000000000000/Seasons');
   assert.equal(response.status, 400); assert.equal(await response.text(), 'Error processing request.');
 
+  const emptyId = '00000000-0000-0000-0000-000000000000';
+  for (const [route, actual] of [
+    [`/Shows/${emptyId}/Episodes`, native.guidEmptyHttp.episodesSeries],
+    [`/Shows/${ids.series}/Episodes?SeasonId=${emptyId}`, native.guidEmptyHttp.episodesSeason],
+    [`/Shows/${ids.series}/Episodes?StartItemId=${emptyId}`, native.guidEmptyHttp.episodesStart],
+    [`/Shows/${ids.series}/Episodes?Season=99&StartItemId=${idKey(emptyId)}`, native.guidEmptyHttp.episodesStart],
+  ] as const) {
+    response = await fixture.request(route);
+    assert.equal(response.status, actual.status, route);
+    assert.equal(response.headers.get('content-type')?.split(';')[0], actual.contentType, route);
+    assert.equal(await response.text(), actual.body, route);
+  }
+
   response = await fixture.request(`/Shows/${ids.series}/Episodes?Fields=SortName,ParentId,SpecialEpisodeNumbers&EnableImages=false`);
   assert.equal(response.status, 200); body = await response.json();
   let expected = nativeResult('series episodes hide missing episodes for the default user');
@@ -1582,6 +1599,10 @@ test('PostgreSQL: Shows Upcoming, NextUp, Episodes, Seasons and Similar preserve
   body = await response.json();
   expected = nativeResult('season id ignores the route series id');
   assert.deepEqual(body.Items.map((entry: { Id: unknown }) => entry.Id), expected.items.map((key: string) => idKey(ids[key])));
+  response = await fixture.request(`/Shows/${emptyId}/Episodes?SeasonId=${ids.season2}&AdjacentTo=${emptyId}&EnableImages=false`, fixture.apiKey);
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).Items.map((entry: { Id: unknown }) => entry.Id),
+    expected.items.map((key: string) => idKey(ids[key])));
 
   response = await fixture.request(`/Shows/${ids.series}/Episodes?IsMissing=true&EnableImages=false`, fixture.apiKey);
   body = await response.json(); expected = nativeResult('isMissing is a post-selection filter');
@@ -1589,6 +1610,8 @@ test('PostgreSQL: Shows Upcoming, NextUp, Episodes, Seasons and Similar preserve
 
   response = await fixture.request('/Shows/00000000-0000-0000-0000-000000000099/Episodes');
   expected = nativeResult('missing series returns the native message');
+  assert.equal(response.status, expected.status); assert.equal(await response.json(), expected.error);
+  response = await fixture.request('/Shows/00000000-0000-0000-0000-000000000099/Episodes?StartItemId=' + emptyId);
   assert.equal(response.status, expected.status); assert.equal(await response.json(), expected.error);
   response = await fixture.request(`/Shows/${ids.series}/Episodes?SeasonId=00000000-0000-0000-0000-000000000099`);
   expected = nativeResult('missing season returns the dashed native id message');
