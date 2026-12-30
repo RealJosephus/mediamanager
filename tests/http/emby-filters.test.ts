@@ -107,9 +107,10 @@ test('duplicate films project visible provider matches and multiple versions bef
   const ItemValueId = randomUUID();
   await database.insert('ItemValues', { ItemValueId, Type: 4, Value: 'secret', CleanValue: 'secret' });
   await database.insert('ItemValuesMap', { ItemId: ids.hidden, ItemValueId });
-  const read = async (tail = '', token = readerLogin.AccessToken, path = '/Items', emby = true, duplicate = true) => {
+  const read = async (tail = '', token = readerLogin.AccessToken, path = '/Items', emby = true, duplicate: boolean | null = true) => {
     const response = await fetch(origin + (emby ? '/emby' : '') + path +
-      '?Recursive=true&IncludeItemTypes=Movie&SortBy=SortName&IsDuplicate=' + duplicate + tail, {
+      '?Recursive=true&IncludeItemTypes=Movie&SortBy=SortName' +
+      (duplicate === null ? '' : '&IsDuplicate=' + duplicate) + tail, {
       signal: t.signal, headers: { Authorization: 'MediaBrowser Client="' + (emby ? 'Emby Web' : 'Jellyfin Web') +
         '", Device="Test", DeviceId="duplicate-filter", Version="4.9.1.0", Token="' + token + '"' },
     });
@@ -122,8 +123,15 @@ test('duplicate films project visible provider matches and multiple versions bef
   const path = '/Users/' + readerLogin.User.Id + '/Items';
   assert.deepEqual(listed(await read('', undefined, path)), [id(namesake), id(ids.movie)]);
   assert.deepEqual(listed(await read('', login.AccessToken)), [id(namesake)]);
-  assert.deepEqual(listed(await read('', login.AccessToken, '/Items', true, false)), [id(ids.movie)]);
-  assert.deepEqual(listed(await read('', undefined, path, true, false)), []);
+  for (const [route, token] of [['/Items', login.AccessToken], [path, readerLogin.AccessToken]] as const) {
+    const ordinary = await read('', token, route, true, null);
+    assert.ok(listed(ordinary).includes(id(namesake)));
+    assert.ok(listed(ordinary).includes(id(ids.movie)));
+    assert.deepEqual(listed(await read('', token, route, true, false)), listed(ordinary));
+    const page = await read('&StartIndex=1&Limit=1', token, route, true, false);
+    assert.equal(page.TotalRecordCount, ordinary.TotalRecordCount);
+    assert.deepEqual(listed(page), listed(ordinary).slice(1, 2));
+  }
   assert.deepEqual(await read('', undefined, '/Items/Prefixes'), [{ Name: 'S' }, { Name: 'V' }]);
   assert.deepEqual(await read('&NameStartsWithOrGreater=V&Limit=0'), { Items: [], TotalRecordCount: 1 });
   const page = await read('&StartIndex=1&Limit=1');

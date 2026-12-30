@@ -419,7 +419,10 @@ export function parseQuery(input: URLSearchParams | Readonly<Record<string, unkn
       if (value == null || typeof value === 'string' && value.trim() === '') continue;
       const normalized = typeof value === 'string' ? value.trim().toLowerCase() : value;
       if (normalized !== true && normalized !== false && normalized !== 'true' && normalized !== 'false') { invalid(key); continue; }
-      query[key] = String(normalized).toLowerCase() === 'true';
+      const enabled = normalized === true || normalized === 'true';
+      // Emby Web clears the duplicate filter by sending false. An explicit
+      // false returns the ordinary grid, including multi-version movies.
+      if (key !== 'isduplicate' || enabled) query[key] = enabled;
     } else if (hasValue(integers, key)) {
       if (seenScalars.has(key)) continue;
       seenScalars.add(key);
