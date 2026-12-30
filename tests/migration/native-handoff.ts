@@ -17,6 +17,7 @@ import { resolveNativeTools } from '../../tools/compat/native-process-inputs.ts'
 import { migrateInstance } from '../../tools/database/migrate-instance.ts';
 import { planStorage } from '../../tools/database/plan-storage.ts';
 import { nativeInstanceInputs } from '../../tools/validation/native-instance-inputs.ts';
+import { validationExecutable } from '../../tools/validation/paths.ts';
 import { dropPostgresTestDatabase, postgresTestConnectionString } from '../database/postgres-fixture.ts';
 import { startNative, type ReferenceLaunch } from './helpers/running-jellyfin.ts';
 
@@ -31,6 +32,7 @@ export type HandoffDeployment = {
 export async function nativeHandoff(t: TestContext, deployment: HandoffDeployment = {}) {
   const { initialization } = await nativeInstanceInputs();
   const { ffmpeg } = await resolveNativeTools();
+  const mediaTools = { ...process.env, MEDIAMANAGER_FFMPEG: ffmpeg };
   const work = await realpath(await mkdtemp(path.join(tmpdir(), 'mm-native-return-')));
   t.after(() => rm(work, { recursive: true, force: true }));
   const original = path.join(work, 'original');
@@ -48,7 +50,8 @@ export async function nativeHandoff(t: TestContext, deployment: HandoffDeploymen
   const movies = path.join(work, 'Movies'), folder = path.join(movies, 'Winter (2026)');
   await mkdir(folder, { recursive: true });
   const movie = path.join(folder, 'Winter (2026).mkv');
-  const generate = (...args: string[]) => execFileSync(ffmpeg, ['-loglevel', 'error', '-f', 'lavfi', ...args]);
+  const generate = (...args: string[]) => execFileSync(validationExecutable('ffmpeg', mediaTools),
+    ['-loglevel', 'error', '-f', 'lavfi', ...args]);
   generate('-i', 'testsrc2=size=160x90:rate=3', '-t', '360', '-c:v', 'mpeg4', '-threads', '1', movie);
   const poster = (color: string) => generate('-i', 'color=' + color + ':size=120x180', '-frames:v', '1',
     '-threads', '1', '-c:v', 'png', '-f', 'image2pipe', 'pipe:1');
@@ -84,7 +87,7 @@ export async function nativeHandoff(t: TestContext, deployment: HandoffDeploymen
     assert.equal(film.UserData.PlaybackPositionTicks, seconds * 10000000);
     assert.equal(film.UserData.IsFavorite, favorite);
     const image = await (await call('Items/' + id + '/Images/Primary')).arrayBuffer();
-    const rgb = execFileSync(ffmpeg, ['-loglevel', 'error', '-i', 'pipe:0', '-vf', 'scale=1:1',
+    const rgb = execFileSync(validationExecutable('ffmpeg', mediaTools), ['-loglevel', 'error', '-i', 'pipe:0', '-vf', 'scale=1:1',
       '-frames:v', '1', '-threads', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], { input: Buffer.from(image) });
     assert.ok(red ? rgb[0] > 200 && rgb[2] < 40 : rgb[2] > 200 && rgb[0] < 40);
     const stream = await fetch(base + '/Videos/' + id + '/stream?Static=true&MediaSourceId=' + id, {

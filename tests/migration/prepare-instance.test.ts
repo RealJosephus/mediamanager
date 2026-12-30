@@ -828,22 +828,22 @@ test('preparation rejects ambiguous plans before creating a directory or opening
   await mkdir(instance);
 });
 
-test('standard Linux user installations keep their separate XDG data, settings and cache directories', {
-  skip: process.platform !== 'linux',
-}, async t => {
+test('per-user discovery keeps separate Linux XDG roots and nested Windows and macOS settings', async t => {
   const work = await realpath(await mkdtemp(path.join(tmpdir(), 'mm-xdg-')));
   t.after(() => rm(work, { recursive: true, force: true }));
-  const env = { XDG_DATA_HOME: path.join(work, 'files'), XDG_CONFIG_HOME: path.join(work, 'settings'),
+  const env = { LOCALAPPDATA: path.join(work, 'local'), XDG_DATA_HOME: path.join(work, 'files'), XDG_CONFIG_HOME: path.join(work, 'settings'),
     XDG_CACHE_HOME: path.join(work, 'cache') };
-  const data = path.join(env.XDG_DATA_HOME, 'jellyfin'), config = path.join(env.XDG_CONFIG_HOME, 'jellyfin');
-  const cache = path.join(env.XDG_CACHE_HOME, 'jellyfin');
+  const separate = process.platform !== 'win32' && process.platform !== 'darwin';
+  const data = process.platform === 'win32' ? path.join(env.LOCALAPPDATA, 'Jellyfin') : path.join(env.XDG_DATA_HOME, 'jellyfin');
+  const config = separate ? path.join(env.XDG_CONFIG_HOME, 'jellyfin') : path.join(data, 'config');
+  const cache = separate ? path.join(env.XDG_CACHE_HOME, 'jellyfin') : path.join(data, 'cache');
   await createInstanceSeed(work, randomUUID().replaceAll('-', ''));
   await writeInitialSettings(work, 8096, false);
-  await mkdir(env.XDG_DATA_HOME);
-  await mkdir(env.XDG_CONFIG_HOME);
-  await mkdir(cache);
+  await mkdir(path.dirname(data));
+  if (separate) await mkdir(env.XDG_CONFIG_HOME);
   await rename(path.join(work, 'data'), data);
   await rename(path.join(work, 'config'), config);
+  await mkdir(cache);
   const selection = createMigrationService({ ...env, MEDIAMANAGER_INSTANCE: path.join(work, 'current'),
     MEDIAMANAGER_POSTGRES: 'postgresql://unused.invalid/unused', MEDIAMANAGER_POSTGRES_SCHEMA: 'prior' });
   const direction = 'from-jellyfin';
