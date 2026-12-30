@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync, backup } from 'node:sqlite';
-import { access, copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
@@ -681,6 +681,11 @@ test('Emby import resumes its own empty schema after creation committed before t
   try {
     await assert.rejects(run(), /interrupted after schema creation/u);
     interrupted.mock.restore();
+    const builds = (await readdir(fixture.directory)).filter(name => /^\.mm-exchange-[0-9a-f]{32}$/u.test(name));
+    assert.equal(builds.length, 1);
+    const build = path.join(fixture.directory, builds[0], 'build');
+    await access(path.join(build, 'target/data/data/jellyfin.db'));
+    await assert.rejects(access(path.join(build, 'postgres-input.db')), { code: 'ENOENT' });
     observer = await open(options);
     assert.equal(await observer.readTransferReceipt(), null);
     const creation = await observer.getState('schemaCreation');

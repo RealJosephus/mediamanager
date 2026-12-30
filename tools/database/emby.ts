@@ -18,6 +18,9 @@ import { exportJellyfinSqlite } from './export-jellyfin.ts';
 import { reconcileSkipperCopies, snapshotJellyfinAndSkipper } from './intro-skipper-data.ts';
 import {
   parseNamedOptions,
+  inspectStoppedSqlite,
+  reserveStoppedSqlite,
+  SqliteRecoveryRequired,
   closeResources,
   combineOperationAndCleanupError,
   readStableJsonFile,
@@ -198,7 +201,14 @@ export async function runEmby(command: string | undefined, argv: readonly string
                 : await embyLibraryMounts(capturedSource));
             await writeFile(savedMounts(root), JSON.stringify(selected), { mode: 0o600 });
             await writeFile(mounts, JSON.stringify(selected), { mode: 0o600 });
-            const { main: snapshot, companions } = await snapshotJellyfinAndSkipper(filename, path.join(path.dirname(filename), 'introskipper'));
+            // The converted database is already a private, closed member of the
+            // publication. Only a journalled input needs a separate SQLite backup.
+            const staged = await inspectStoppedSqlite(filename).catch((error: unknown) => {
+              if (!(error instanceof SqliteRecoveryRequired)) throw error;
+            });
+            const { main: snapshot, companions } = await snapshotJellyfinAndSkipper(filename,
+              path.join(path.dirname(filename), 'introskipper'),
+              staged ? (file, options) => reserveStoppedSqlite(file, { ...options, expected: staged.before }) : undefined);
             const stable = path.join(work, 'postgres-input.db');
             const skipper = path.join(work, 'postgres-skipper');
             const hashes: Record<string, string> = {};
@@ -206,6 +216,7 @@ export async function runEmby(command: string | undefined, argv: readonly string
             try {
               if (companions.length) await mkdir(skipper, { mode: 0o700 });
               for (const { name, snapshot: file } of [{ name: '', snapshot }, ...companions]) {
+                if (!name && staged) continue;
                 const destination = name ? path.join(skipper, name) : stable;
                 await file.assertUnchanged();
                 await copyFile(file.filename, destination);
@@ -219,23 +230,31 @@ export async function runEmby(command: string | undefined, argv: readonly string
               const combined = combineOperationAndCleanupError(operationError, errors, 'SNAPSHOT_CLEANUP_FAILED');
               if (combined) throw combined;
             }
+            if (staged) {
+              // Never close a separate file descriptor while SQLite holds a POSIX reservation.
+              hashes[''] = await fileHash(filename);
+              await inspectStoppedSqlite(filename, staged.before);
+            }
             return hashes;
           }
         : undefined,
     finishTarget:
       command === 'import'
         ? async (root, work, inputHash, resuming, operationId) => {
-            const filename = path.join(work, 'postgres-input.db'),
+            // Interrupted older publications also carry a separate input.
+            const backup = path.join(work, 'postgres-input.db');
+            const separate = await exists(backup);
+            const filename = separate ? backup : path.join(root, 'data', 'data', 'jellyfin.db'),
               state = path.join(root, stateDirectory);
             const skipper = path.join(work, 'postgres-skipper');
             const hashes = inputHash;
             if (!hashes || typeof hashes[''] !== 'string') throw new Error('The prepared PostgreSQL input lacks its main SQLite digest');
             const companions = await companionFiles(skipper);
-            const assertUnchanged = async () => {
+            const assertUnchanged = async (includeMain = true) => {
               if ((await companionFiles(skipper)).length !== Object.keys(hashes).length - 1)
                 throw new Error('The prepared Intro Skipper database membership changed');
               for (const [name, hash] of Object.entries(hashes))
-                if (await fileHash(name ? path.join(skipper, name) : filename) !== hash)
+                if ((name || includeMain) && await fileHash(name ? path.join(skipper, name) : filename) !== hash)
                   throw new Error('The prepared PostgreSQL input changed' + (name ? ': ' + name : ''));
             };
             let reused: PostgresDatabase | undefined;
@@ -252,7 +271,19 @@ export async function runEmby(command: string | undefined, argv: readonly string
               ],
               {
                 environment,
-                createSourceSnapshot: async () => ({ filename, assertUnchanged, async close() {} }),
+                createSourceSnapshot: async (file, options) => {
+                  if (separate) return { filename, assertUnchanged, async close() {} };
+                  const { before } = await inspectStoppedSqlite(file);
+                  await assertUnchanged();
+                  const reserved = await reserveStoppedSqlite(file, { ...options, expected: before });
+                  return {
+                    ...reserved,
+                    async assertUnchanged() {
+                      await reserved.assertUnchanged();
+                      await assertUnchanged(false);
+                    },
+                  };
+                },
                 openPostgres: async (options) => {
                   try {
                     return await PostgresDatabase.open({ ...options, creationId: operationId });
