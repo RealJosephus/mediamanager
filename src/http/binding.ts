@@ -106,10 +106,18 @@ export function guidValue(value: unknown, name: string, defaultValue?: unknown):
 }
 
 // The native binder splits a single value and trims repeated values individually.
-export function commaStringValues(query: QueryValues, name: string): string[] {
+function delimitedStringValues(query: QueryValues, name: string, separator: ',' | '|'): string[] {
   const values = [...query].filter(([key]) => key.toLowerCase() === name.toLowerCase()).map(([, value]) => value);
-  const entries = values.length > 1 ? values : values[0]?.split(',').filter(value => value !== '') ?? [];
+  const entries = values.length > 1 ? values : values[0]?.split(separator).filter(value => value !== '') ?? [];
   return entries.map(clrTrim);
+}
+
+export function commaStringValues(query: QueryValues, name: string) {
+  return delimitedStringValues(query, name, ',');
+}
+
+export function pipeStringValues(query: QueryValues, name: string) {
+  return delimitedStringValues(query, name, '|');
 }
 
 export function commaGuidValues(query: QueryValues, name: string) {

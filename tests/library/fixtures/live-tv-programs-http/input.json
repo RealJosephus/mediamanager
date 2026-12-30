@@ -1110,6 +1110,36 @@
       ]
     },
     {
+      "name": "single genre list with empty entries and surrounding whitespace",
+      "action": "live-tv-programs",
+      "query": "genres=%7C%20Drama%20%7C%7CAbsent%7C",
+      "scope": [],
+      "omitScope": true,
+      "endpoints": [
+        "items"
+      ]
+    },
+    {
+      "name": "repeated genres with mixed parameter casing",
+      "action": "live-tv-programs",
+      "query": "genres=Absent&Genres=%20Adventure%20",
+      "scope": [],
+      "omitScope": true,
+      "endpoints": [
+        "items"
+      ]
+    },
+    {
+      "name": "literal pipe in a repeated genre",
+      "action": "live-tv-programs",
+      "query": "genres=Adventure%7CAbsent&genres=Drama",
+      "scope": [],
+      "omitScope": true,
+      "endpoints": [
+        "items"
+      ]
+    },
+    {
       "name": "genre ids",
       "action": "live-tv-programs",
       "query": "genreIds=80200000-0000-0000-0000-000000001201",

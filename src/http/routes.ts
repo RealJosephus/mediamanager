@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ScheduledTaskManager } from '../tasks/scheduled-task-manager.js';
 import { accountRevisionCheck, checkResourceRevision, configurationCheck, configurationSnapshot, entityTag, resourceSnapshot } from './configuration-revision.js';
 import { HttpResult, BindingError, noContent, notFound, badRequest, httpError, member, requireMember,
-  queryValue, booleanValue, integerValue, guidValue, commaStringValues, commaGuidValues, commaInt32Values } from './binding.js';
+  queryValue, booleanValue, integerValue, guidValue, commaStringValues, pipeStringValues, commaGuidValues, commaInt32Values } from './binding.js';
 import { validateUserBody } from './user-binding.js';
 import { embyListOptions } from './emby-list.js';
 import { embyChannelFilters, embyGuideWindow, embyTvPage } from './emby-live-tv.js';
@@ -707,7 +707,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     // No program query or library lookup is allowed for that viewer.
     if (tvRestricted(context)) return { Items: [], TotalRecordCount: 0 };
     const input: ControllerDtoQuery = { ...controllerDtoOptions(context), channelids: commaGuids(context, 'channelIds'),
-      genreids: commaGuids(context, 'genreIds'), genres: (query(context, 'genres') ?? '').split('|').filter(Boolean),
+      genreids: commaGuids(context, 'genreIds'), genres: pipeStringValues(context.query, 'genres'),
       startindex: integer(context, 'startIndex'), limit: integer(context, 'limit'),
       sortby: commaEnums(context, 'sortBy', itemSortNames).map(String),
       sortorder: commaEnums(context, 'sortOrder', ['Ascending', 'Descending']).map(String),

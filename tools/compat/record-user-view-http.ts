@@ -182,7 +182,7 @@ const scenarios: Readonly<Record<string, RecordingScenario | undefined>> = {
   },
   'live-tv-programs-http': {
     fixture: 'tests/library/fixtures/live-tv-programs-http/input.json',
-    expectedCases: 70,
+    expectedCases: 73,
     includeAggregateSnapshot: true,
     libraryTypeMarkers: true,
     liveTvView: true,

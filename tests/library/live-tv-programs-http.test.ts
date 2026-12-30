@@ -37,9 +37,13 @@ test('program list, POST and detail match full native HTTP and unchanged Postgre
   skip: !process.env.MEDIAMANAGER_TEST_NATIVE_INSTANCE || !process.env.MEDIAMANAGER_TEST_POSTGRES, timeout: 300000,
 }, nativeCallback(async (t, port) => {
   const { http, stages, root, nativeServerId } = await currentUserViewScenario('live-tv-programs-http', bytes, { signal: t.signal, port });
-  assert.equal(http.records.length, 70);
+  assert.equal(http.records.length, 73);
   const body = (name: string) => http.records.find((record) => record.name === name)?.response.bodyJson;
   assert.equal(fixtureValue(body('all programs'), "TotalRecordCount"), 11);
+  assert.deepEqual(body('repeated genres with mixed parameter casing'), body('genre names'));
+  const drama = body('single genre list with empty entries and surrounding whitespace');
+  assert.deepEqual(body('literal pipe in a repeated genre'), drama);
+  assert.deepEqual((drama as { Items: { Name: string }[] }).Items.map(item => item.Name), ['Guide movie']);
   assert.equal(fixtureValue(fixtureValue(body('series filter'), "Items"), "length"), 1);
   assert.equal(fixtureValue((body('series filter') as { Items: ArrayLike<unknown> }).Items[0], "Name"), 'Next day favorite');
   assert.deepEqual(body('series filter'), body('duplicate timer identity winner'));
