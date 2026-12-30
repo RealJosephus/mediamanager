@@ -11,7 +11,7 @@ import type { ProductionEnvironment } from '../../src/production-target.js';
 import { directory, exists, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
 import { describePlan, executeMigration, installationChoices, planMigration, ReviewError, reviewAccounts, reviewEmptyFolders, reviewFolders, storageRecovery } from './migration-plan.ts';
 import type { Input, Job } from './migration-plan.ts';
-import { executeRecovery, reviewRecovery, reviewRecoveryFolders, recoverySummary, type RecoveryPlan } from './recover-backup.ts';
+import { executeRecovery, reviewRecovery, reviewRecoveryFolders, recoveryLocation, recoverySummary, type RecoveryPlan } from './recover-backup.ts';
 import { setupResume } from './setup-resume.ts';
 
 type Plan = Awaited<ReturnType<typeof planMigration>>;
@@ -203,7 +203,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
       if (input.action === 'status') {
         if (task) return task.owner === owner ? { body: { id: task.id, direction: task.direction,
           activation: task.activation?.summary, ...task.resumable && { resumable: true }, ...task.result } } : problem('active');
-        if (restore) return selector ? { body: { state: 'idle' } } : problem('backup-managed');
+        if (restore) return selector ? { body: { state: 'idle', ...recoveryLocation(env, args['--workspace']) } } : problem('backup-managed');
         try {
           const template = input.direction === 'to-emby' && !await readEmbyImportManifest(instance);
           const installations = input.direction === 'to-emby' && !template ? []

@@ -767,6 +767,11 @@ test('a new production instance completes startup and keeps its identity and acc
     const activation = await planActivation(selector, selected, recovered, work, undefined, [], true);
     assert.ok(activation);
     const id = randomUUID(), direction = 'from-backup', status = { action: 'status', direction };
+    const plain = createMigrationService(selected, selector);
+    assert.deepEqual((await plain.request('setup:plain', status, undefined, true)).body, { state: 'idle', archive });
+    const relocated = createMigrationService({ ...selected, MEDIAMANAGER_RECOVERY_ARCHIVE: switched }, selector);
+    assert.deepEqual((await relocated.request('setup:relocated', status, undefined, true)).body,
+      { state: 'idle', archiveConfigured: true });
     const resume = setupResume(selected, selector, work);
     await resume.save({ id, direction, result: { state: 'done', receipt: recovered }, activation, expires: Date.now() + 60000 });
     const secret = (await resume.load())!.code;

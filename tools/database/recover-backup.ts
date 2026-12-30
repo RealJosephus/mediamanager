@@ -96,13 +96,23 @@ async function localMedia(definition: StorageConfiguration, replacement: boolean
   return media;
 }
 
+const defaultArchive = (workspace: string) => path.join(workspace, 'restore.zip');
+
+export function recoveryLocation(env: ProductionEnvironment, workspace: string) {
+  // An operator-specified archive may live outside the setup workspace.
+  // Do not publish that private path through the first-run API.
+  return env.MEDIAMANAGER_RECOVERY_ARCHIVE
+    ? { archiveConfigured: true as const }
+    : { archive: defaultArchive(workspace) };
+}
+
 /** Recovery consumes a file placed by the host operator, never an upload,
  * URL, SQL schema or path selected by an unauthenticated caller. */
 export async function reviewRecovery(env: ProductionEnvironment, workspace: string) {
   const root = await directory(workspace);
   const current = env.MEDIAMANAGER_INSTANCE;
   if (!current || root === path.parse(root).root || root.startsWith('\\\\') || inside(current, root)) throw new ReviewError('source');
-  const archivePath = env.MEDIAMANAGER_RECOVERY_ARCHIVE || path.join(root, 'restore.zip');
+  const archivePath = env.MEDIAMANAGER_RECOVERY_ARCHIVE || defaultArchive(root);
   if (!path.isAbsolute(archivePath) || !/\.zip$/iu.test(archivePath) ||
       !(await lstat(archivePath).catch(() => undefined))?.isFile()) throw new ReviewError('backup-missing');
   const source = await realpath(archivePath);
