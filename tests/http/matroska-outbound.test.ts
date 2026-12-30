@@ -129,8 +129,12 @@ test('built-in Matroska windows and original ranges use the configured exit thro
   const system = (await gateway('system', 'service:system!')).replace('://', '://service:system%21@');
   const manual = { Mode: 'manual', Url: await gateway('manual', 'player:manual!'), Bypass: [],
     Credentials: { Username: 'player', Password: 'manual!' } };
+  // The runtime uses the same environment to start its real FFmpeg probe.
+  // Preserve the runner's toolchain while isolating all proxy aliases.
+  const environment = Object.fromEntries(Object.entries(process.env)
+    .filter(([name]) => !/^(?:http|https|all|no)_proxy$/iu.test(name)));
   const { runtime, database, reader, request } = await createMetadataHttpFixture(t, {
-    environment: { HTTP_PROXY: system, HTTPS_PROXY: system, NO_PROXY: '' },
+    environment: { ...environment, HTTP_PROXY: system, HTTPS_PROXY: system, NO_PROXY: '' },
   });
   const origin = 'http://' + issuer;
   for (const identityRoot of [origin, 'https://' + cdn]) {
