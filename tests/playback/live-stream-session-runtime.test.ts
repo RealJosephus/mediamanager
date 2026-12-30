@@ -167,22 +167,32 @@ test('production PG official M3U raw HTTP readers compose with Session HTTP, Web
     assert.ok(typeof identity === 'string');
     const inspect = (client: typeof first, LiveStreamId: unknown, prefix = '') =>
       request(client, prefix + '/LiveStreams/MediaInfo', { method: 'POST', body: { LiveStreamId } });
+    // Domain rejections reach the runtime error observer. Match each one
+    // to the request that caused it and retain the clean shutdown check.
+    const rejected = (response: { status: number }, status: number, message: string) => {
+      assert.equal(response.status, status);
+      assert.deepEqual(errors.map(error => [failureProperty(error, 'status'), failureProperty(error, 'message')]),
+        [[status, message]]);
+      errors.shift();
+    };
+    const denied = 'User is not permitted to access this live stream.';
     for (const invalid of ['', ' ', null, 18, {}]) assert.equal((await inspect(first, invalid)).status, 400);
-    assert.equal((await inspect(second, identity)).status, 403);
+    rejected(await inspect(second, identity), 403, denied);
     const existing = (client: typeof first) => request(client, '/Items/' + channel.Id + '/PlaybackInfo',
       { method: 'POST', body: { LiveStreamId: identity } });
-    assert.equal((await existing(second)).status, 403);
+    rejected(await existing(second), 403, denied);
     assert.equal((await existing(first)).status, 200);
     const unrelated = { ItemId: channel!.Id, MediaSourceId: fixtureValue(warmed, 'Id'), LiveStreamId: identity,
       PlaySessionId: randomUUID().replaceAll('-', ''), PositionTicks: 0, PlayMethod: 'DirectStream' };
     for (const route of ['/Sessions/Playing', '/Sessions/Playing/Progress']) {
-      assert.equal((await request(second, route, { method: 'POST', body: unrelated })).status, 403);
+      rejected(await request(second, route, { method: 'POST', body: unrelated }), 403,
+        'The live stream does not belong to this playback.');
     }
     assert.equal(runtime.sessions.getSession(second.sessionId!).NowPlayingItem, null);
-    assert.equal((await request(second, '/Sessions/Playing/Stopped', { method: 'POST',
-      body: { ...unrelated, PositionTicks: -1 } })).status, 400);
+    rejected(await request(second, '/Sessions/Playing/Stopped', { method: 'POST',
+      body: { ...unrelated, PositionTicks: -1 } }), 400, "The PlaybackStopInfo's PositionTicks was negative. (Parameter 'info')");
     assert.equal((await existing(first)).status, 200, 'A rejected Stop must leave another viewer connected.');
-    assert.equal((await inspect(first, 'missing')).status, 404);
+    rejected(await inspect(first, 'missing'), 404, 'Live stream not found.');
     for (const prefix of ['', '/emby']) {
       const current = await inspect(first, identity.toUpperCase(), prefix);
       assert.equal(current.status, 200);
@@ -196,7 +206,7 @@ test('production PG official M3U raw HTTP readers compose with Session HTTP, Web
     assert.equal(runtime.liveStreams.snapshot()[0].ReaderCount, 0);
     assert.deepEqual(await readFile(cacheFile), cacheBytes);
     assert.equal((await request(first, '/LiveStreams/Close?liveStreamId=' + (warmed as Record<string, unknown>).LiveStreamId, { method: 'POST' })).status, 204);
-    assert.equal((await inspect(first, identity)).status, 404);
+    rejected(await inspect(first, identity), 404, 'Live stream not found.');
     assert.deepEqual(observe('actual ffprobe warm owner closed'), []);
     await mark('official-m3u-guide-real-open-ffprobe-cache');
     source.hold();
@@ -267,7 +277,7 @@ test('production PG official M3U raw HTTP readers compose with Session HTTP, Web
     const changeCount = firstSocket.record.messages.length;
     assert.equal((await request(first, '/Sessions/Playing/Stopped', { method: 'POST', body: playing(firstSource, firstPlay, exactPosition) })).status, 204);
     assert.equal(observe('first HTTP Stop leaves second public consumer')[0].ConsumerCount, 1);
-    assert.equal((await existing(first)).status, 403);
+    rejected(await existing(first), 403, denied);
     assert.equal((await existing(second)).status, 200, 'Stop must release the reporting viewer, not the most recent opener.');
     assert.equal(runtime.sessions.getSession(first.sessionId!).NowPlayingItem, null);
     assert.equal((runtime.sessions.getSession(second.sessionId!).NowPlayingItem as Record<string, unknown>).Id, channel!.Id);
