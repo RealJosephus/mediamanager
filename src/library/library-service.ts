@@ -2655,7 +2655,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const ids = [];
       for (const name of extra.studios) {
         signal?.throwIfAborted();
-        try { ids.push((await this.getStudio(name)).Id); } catch { /* A failed native selector is dropped. */ }
+        try { ids.push((await this.getStudio(name, signal)).Id); } catch { signal?.throwIfAborted(); }
       }
       extra.studioids = ids;
     }
@@ -3604,13 +3604,13 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     embyClient = false, aggregateFacets = false, homeSection, sessionQueue, signal, catalogIds, visitNativePage,
   }: ItemQueryRequestOptions, project: boolean | PageProjection<Result>) {
     const query = resolveOfficialRatingRanges(parseQuery(input, { allowNegativePaging: true, embyClient }), this.options.configuration);
-    const searchSignal = typeof project === 'function' || homeSection || sessionQueue || catalogIds || clrTrim(query.searchterm ?? '') ? signal : undefined;
+    signal?.throwIfAborted();
     const externalScores = !fromUserViewChildren && clrTrim(query.searchterm ?? '')
-      ? await this.#externalSearch({ ...query, limit: itemSearchLimit(query) }, user, searchSignal) : undefined;
+      ? await this.#externalSearch({ ...query, limit: itemSearchLimit(query) }, user, signal) : undefined;
     return this.#runWithStates(db => this.#queryItemsPostgres(db, query,
       { user, isApiKey, fromUserViewChildren, playedFolderScope, checkParentAccess, embyClient, aggregateFacets, homeSection,
-        project, signal: searchSignal, externalScores, sessionQueue, catalogIds, visitNativePage }),
-    { signal: searchSignal, channelViews: Boolean(user), channelItems: project === true && requestsItemField(query, 'CanDelete') });
+        project, signal, externalScores, sessionQueue, catalogIds, visitNativePage }),
+    { signal, channelViews: Boolean(user), channelItems: project === true && requestsItemField(query, 'CanDelete') });
   }
   async #queryItemsPostgres<Result>(db: PostgresDatabase,
     query: ReturnType<typeof resolveOfficialRatingRanges> & Pick<PostgresItemQuery, 'artistcleannames'>, {
@@ -3641,7 +3641,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     if (embyClient && query.albumids?.length) {
       // AlbumIds accepts a real album or a virtual book album but never
       // treats an arbitrary physical folder as an album.
-      const actual = await loadPostgresRowsByIds(db, query.albumids.filter(id => !spokenIds.has(idKey(id))));
+      const actual = await loadPostgresRowsByIds(db, query.albumids.filter(id => !spokenIds.has(idKey(id))), { signal });
       const keys = new Set(actual.filter(row => row.Type?.endsWith('.MusicAlbum')).map(row => idKey(row.Id)));
       query.albumids = query.albumids.filter(id => spokenIds.has(idKey(id)) || keys.has(idKey(id))).map(physical);
       if (!query.albumids.length) return { Items: [], TotalRecordCount: 0, StartIndex: query.startindex ?? 0 };
@@ -3700,7 +3700,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     // authorized snapshot for the parent, its entries and their handles.
     if (explicitParent && explicitParent.Type !== 'Playlist' && this.itemCreation) {
       const current = this.itemCreation.getCachedItemById(explicitParent.Id)
-        ?? (nonemptyId(query.parentid) ? await this.itemCreation.getItemById(explicitParent.Id) : null);
+        ?? (nonemptyId(query.parentid) ? await this.itemCreation.getItemById(explicitParent.Id, { signal }) : null);
       if (current) explicitParent = this.adoptLiveItem(navigation, current);
     }
     // The controller may rewrite an IncludeItemTypes=BoxSet/Playlist request
@@ -3723,31 +3723,33 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
 
     if (query.artists !== undefined) {
       const resolved = [];
-      const selectorIds = await queryPostgresArtistSelectorIds(db, query.artists);
-      const selectedRows = await loadPostgresRowsByIds(db, selectorIds.filter(nonemptyId));
+      const selectorIds = await queryPostgresArtistSelectorIds(db, query.artists, { signal });
+      const selectedRows = await loadPostgresRowsByIds(db, selectorIds.filter(nonemptyId), { signal });
       const selectedById = new Map(selectedRows.map(row => [idKey(row.Id), row]));
       let selectorsChanged = false;
       for (let index = 0; index < query.artists.length; index++) {
+        signal?.throwIfAborted();
         const name = query.artists[index];
         try {
           if (selectorsChanged) {
             // A preceding creation is visible to every later native lookup,
             // including an unfiltered blank selector. Keep the normal read-only
             // path batched and refresh only the still-pending bounded selectors.
-            const pendingIds = await queryPostgresArtistSelectorIds(db, query.artists.slice(index));
+            const pendingIds = await queryPostgresArtistSelectorIds(db, query.artists.slice(index), { signal });
             selectorIds.splice(index, pendingIds.length, ...pendingIds);
-            const pendingRows = await loadPostgresRowsByIds(db, pendingIds.filter(nonemptyId));
+            const pendingRows = await loadPostgresRowsByIds(db, pendingIds.filter(nonemptyId), { signal });
             for (const row of pendingRows) selectedById.set(idKey(row.Id), row);
             selectorsChanged = false;
           }
           const selector = await this.#getArtistPostgres(db, name, {
-            selectorResolved: true,
+            selectorResolved: true, signal,
             selectorRow: selectorIds[index] ? selectedById.get(idKey(selectorIds[index])) : null,
             onCreated: () => { selectorsChanged = true; },
           });
           resolved.push(selector.Id);
         } catch {
           // A failed selector leaves the effects of earlier selectors in place.
+          signal?.throwIfAborted();
         }
       }
       if (resolved.length) query.artistids = resolved;
@@ -3755,7 +3757,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       delete query.artists;
     }
     if (query.albums !== undefined) {
-      const resolved = await queryPostgresAlbumSelectorIds(db, query.albums);
+      const resolved = await queryPostgresAlbumSelectorIds(db, query.albums, signal);
       if (resolved.length) query.albumids = resolved;
       else delete query.albumids;
       delete query.albums;
@@ -3763,10 +3765,12 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     if (query.studios !== undefined) {
       const selectors = [];
       for (const name of query.studios) {
+        signal?.throwIfAborted();
         try {
-          selectors.push(await this.getStudio(name));
+          selectors.push(await this.getStudio(name, signal));
         } catch {
           // Match the controller's per-name failure boundary.
+          signal?.throwIfAborted();
         }
       }
       query.studioids = selectors.map(selector => selector.Id);
@@ -3912,16 +3916,20 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const Items: ItemDto[] = [];
       for (let after = 0n;;) {
         const next = await frame.withPage({ after }, async page => {
+          signal?.throwIfAborted();
           if (!page.entries.length) return null;
           const state = await this.load(db, user, {
-            baseRows: await loadPostgresItemGraph(db, page.entries.map(entry => entry.item.Id)),
+            baseRows: await loadPostgresItemGraph(db, page.entries.map(entry => entry.item.Id), { signal }), signal,
           });
           try {
             const items = page.entries.map(entry => this.adoptLiveItem(state, entry.item));
             state.folderStats = await this.#folderStats(db,
-              items.filter(item => item.IsFolder).map(item => item.Id), user, state);
+              items.filter(item => item.IsFolder).map(item => item.Id), user, state, { signal });
             await this.#prefetchPostgresDtos(items, state, user, options);
-            for (const item of items) Items.push(await projectItem(item, state, user, options, this.options));
+            for (const item of items) {
+              signal?.throwIfAborted();
+              Items.push(await projectItem(item, state, user, options, this.options));
+            }
             return page.after;
           } finally { await state.dispose({ session: db }); }
         });
@@ -4444,12 +4452,13 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return { Items: dtos, TotalRecordCount: total, StartIndex: page.startIndex };
   }
 
-  async #getArtistPostgres(db: PostgresDatabase, name: string, { selectorResolved = false, selectorRow = null, onCreated }: {
-    selectorResolved?: boolean; selectorRow?: NativeItemRow | null; onCreated?: () => unknown;
+  async #getArtistPostgres(db: PostgresDatabase, name: string, { selectorResolved = false, selectorRow = null, onCreated, signal }: {
+    selectorResolved?: boolean; selectorRow?: NativeItemRow | null; onCreated?: () => unknown; signal?: AbortSignal;
   } = {}): Promise<NativeItemEntity> {
+    signal?.throwIfAborted();
     if (!selectorResolved) {
-      const selectorId = await queryPostgresArtistSelectorId(db, name);
-      selectorRow = selectorId ? (await loadPostgresRowsByIds(db, [selectorId]))[0] : null;
+      const selectorId = await queryPostgresArtistSelectorId(db, name, signal);
+      selectorRow = selectorId ? (await loadPostgresRowsByIds(db, [selectorId], { signal }))[0] : null;
     }
     if (selectorRow) {
       const selector = mapRecord(selectorRow);
@@ -4458,7 +4467,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       return selector;
     }
     return this.#getItemByName(name, nativeArtistIdentity, 'MusicArtist',
-      'MediaBrowser.Controller.Entities.Audio.MusicArtist', { onCreated });
+      'MediaBrowser.Controller.Entities.Audio.MusicArtist', { onCreated, signal });
   }
 
   getArtist(name: unknown) {
@@ -4485,8 +4494,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return this.#getItemByName(name, nativePersonIdentity, 'Person', 'MediaBrowser.Controller.Entities.Person');
   }
 
-  getStudio(name: string) {
-    return this.#getItemByName(name, nativeStudioIdentity, 'Studio', 'MediaBrowser.Controller.Entities.Studio');
+  getStudio(name: string, signal?: AbortSignal) {
+    return this.#getItemByName(name, nativeStudioIdentity, 'Studio', 'MediaBrowser.Controller.Entities.Studio', { signal });
   }
 
   getMusicGenre(name: string | null, signal?: AbortSignal) {

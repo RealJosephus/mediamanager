@@ -123,6 +123,38 @@ test('PostgreSQL season Episodes supports a direct season and hydrates only retu
   assert.deepEqual(page.rows, [{ Id: ids.second }, { Id: ids.first }]);
 });
 
+test('season paging propagates cancellation through selection and hydration without returning partial results', async () => {
+  for (const phase of ['before', 'selection', 'hydration']) {
+    const owner = new AbortController();
+    const { signal } = owner;
+    const calls: string[] = [];
+    const database = {
+      ...databaseShape,
+      client: testDouble<import('../../src/database/postgres-contracts.js').PostgresClient>({
+        async query(plan: string | import('../../src/database/postgres-contracts.js').PostgresQueryConfig) {
+          assert.ok(typeof plan !== 'string');
+          assert.equal(plan.signal, signal);
+          calls.push('selection');
+          if (phase === 'selection') owner.abort();
+          return { rows: [{ Id: nativeTextBytes(ids.first), TotalRecordCount: '1' }] };
+        },
+      }),
+      async rows(name: unknown, options: unknown) {
+        assert.equal(name, 'BaseItems');
+        assert.deepEqual(options, { whereIn: { Id: [ids.first] }, signal });
+        calls.push('hydration');
+        owner.abort();
+        return [{ Id: ids.first }];
+      },
+    };
+    if (phase === 'before') owner.abort();
+    await assert.rejects(queryPostgresSeriesEpisodePage(database, {
+      mode: 'season', seasonId: ids.season, seriesKey: 'fixture-series', limit: 1, signal,
+    }), error => error === signal.reason);
+    assert.deepEqual(calls, phase === 'before' ? [] : phase === 'selection' ? ['selection'] : ['selection', 'hydration']);
+  }
+});
+
 test('PostgreSQL series Episodes rejects invalid modes and paging before querying', () => {
   assert.throws(() => Reflect.apply(buildPostgresSeriesEpisodePageQuery, undefined, [databaseShape, { mode: 'unknown' }]),
     /Unknown series episode query mode/u);

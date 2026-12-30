@@ -581,8 +581,10 @@ export function buildPostgresSeriesEpisodePageQuery(database: EpisodeQuerySchema
 }
 
 export async function queryPostgresSeriesEpisodeIds(database: EpisodeQueryDatabase, options: SeriesEpisodeOptions = {}) {
+  options.signal?.throwIfAborted();
   const plan = buildPostgresSeriesEpisodePageQuery(database, options);
   const result = await database.client.query<SeriesEpisodeSelection>({ text: plan.text, values: [...plan.values], signal: options.signal });
+  options.signal?.throwIfAborted();
   const ids = result.rows.filter(row => row.Id != null).map(row => decodeNativeTextBytes(row.Id)).filter(nonemptyId);
   const total = result.rows.length ? Number(result.rows[0].TotalRecordCount) : 0;
   if (!Number.isSafeInteger(total) || total < 0) throw new Error('PostgreSQL returned an invalid episode count.');
@@ -592,7 +594,9 @@ export async function queryPostgresSeriesEpisodeIds(database: EpisodeQueryDataba
 /** Execute an episode page and hydrate only its selected BaseItems rows. */
 export async function queryPostgresSeriesEpisodePage(database: EpisodeQueryDatabase, options: SeriesEpisodeOptions = {}) {
   const { ids, total, startIndex, plan } = await queryPostgresSeriesEpisodeIds(database, options);
-  const rows = ids.length ? await database.rows('BaseItems', { whereIn: { Id: ids }, signal: options.signal }) : [];
+  options.signal?.throwIfAborted();
+  const rows = ids.length ? await database.rows('BaseItems', { whereIn: { Id: ids }, ...(options.signal && { signal: options.signal }) }) : [];
+  options.signal?.throwIfAborted();
   const byId = new Map(rows.map(row => [idKey(row.Id), row]));
   return { rows: ids.map(id => byId.get(idKey(id))).filter(row => row !== undefined), total, startIndex, plan };
 }

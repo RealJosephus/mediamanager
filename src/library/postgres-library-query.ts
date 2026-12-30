@@ -318,7 +318,8 @@ export function buildPostgresValidationChildrenQuery(database: RepositorySchema,
  * album in Node.  A null selector represents a CLR-trimmed empty token and
  * therefore matches the first eligible album globally.
  */
-export async function queryPostgresAlbumSelectorIds(database: RepositoryQuery, names: readonly string[]) {
+export async function queryPostgresAlbumSelectorIds(database: RepositoryQuery, names: readonly string[], signal?: AbortSignal) {
+  signal?.throwIfAborted();
   if (!names.length) return [];
   const selectorNames = names.map(name => name === '' ? null : cleanValue(name));
   const baseItems = qualified(database, 'BaseItems');
@@ -345,13 +346,16 @@ export async function queryPostgresAlbumSelectorIds(database: RepositoryQuery, n
       ) selected ON TRUE
       ORDER BY requested."Ordinal"`,
     values: [selectorNames.map(value => value == null ? null : nativeTextBytes(value))],
+    ...(signal && { signal }),
   });
+  signal?.throwIfAborted();
   return result.rows.map(decodeRepositoryId).filter(hasRepositoryId);
 }
 
 /** Resolve native Artists selectors in request order without hydrating candidates. */
 export async function queryPostgresArtistSelectorIds(database: RepositoryQuery, names: readonly string[],
-  { matchCleanName = true } = {}) {
+  { matchCleanName = true, signal }: { matchCleanName?: boolean; signal?: AbortSignal } = {}) {
+  signal?.throwIfAborted();
   if (!names.length) return [];
   const normalize: (name: string) => string | null = matchCleanName ? name => clrTrim(name) === '' ? null : cleanValue(name)
     : name => name === '' ? null : lowerInvariant(name);
@@ -386,13 +390,15 @@ export async function queryPostgresArtistSelectorIds(database: RepositoryQuery, 
       ) selected ON TRUE
       ORDER BY requested."Ordinal"`,
     values: [normalizedNames.map(value => value == null ? null : nativeTextBytes(value))],
+    ...(signal && { signal }),
   });
+  signal?.throwIfAborted();
   return result.rows.map(decodeRepositoryId);
 }
 
 /** Resolve a direct artist lookup from the stored display name. */
-export async function queryPostgresArtistSelectorId(database: RepositoryQuery, name: string) {
-  return (await queryPostgresArtistSelectorIds(database, [name], { matchCleanName: false }))[0] ?? undefined;
+export async function queryPostgresArtistSelectorId(database: RepositoryQuery, name: string, signal?: AbortSignal) {
+  return (await queryPostgresArtistSelectorIds(database, [name], { matchCleanName: false, signal }))[0] ?? undefined;
 }
 
 /** Select the first FindArtists result consumed by DTO references and images. */
