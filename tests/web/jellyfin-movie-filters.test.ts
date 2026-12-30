@@ -64,7 +64,8 @@ test('Jellyfin Web combines scanned movie genres, tags, studios, years and ratin
     }
   };
   await grid([...ids.keys()], initial);
-  await page.locator('#moviesPage button[title="Filter"]:visible').click();
+  // AppLayout mounts the library toolbar above the page's main element.
+  await page.locator('button[title="Filter"]:visible').click();
   const filters = page.locator('#filter-popover');
   const select = async (section: string, label: string, names: string[]) => {
     const header = filters.locator('#filters' + section + '-header');

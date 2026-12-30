@@ -39,7 +39,7 @@ test('Jellyfin Web combines an undetermined audio track with both scanned subtit
   assert.deepEqual(facets.SubtitleLanguages.map(row => row.Value).sort(), ['por', 'spa']);
   const card = page.locator('#moviesPage .card[data-id="' + movie + '"]:visible').first();
   await card.waitFor();
-  await page.locator('#moviesPage button[title="Filter"]:visible').click();
+  await page.locator('button[title="Filter"]:visible').click();
   const filters = page.locator('#filter-popover');
   const select = async (value: string, subtitles: string[]) => {
     const option = filters.locator('input[type="checkbox"][value="' + value + '"]');
