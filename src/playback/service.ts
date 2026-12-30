@@ -26,7 +26,7 @@ import { readTrickplayResolutions } from './trickplay.js';
 import { guid, idKey, nonemptyId, VIDEO_TYPES } from '../library/records.js';
 import { canDownloadItem } from '../library/download-permission.js';
 import { substitutePath } from '../library/path-substitution.js';
-import { selectDefaultTracks } from '../library/media-streams.js';
+import { selectDefaultTracks, sourceRecordId } from '../library/media-streams.js';
 import { getMimeType } from '../http/mime-types.js';
 import { failureProperty, operationFailure } from '../core/operation-failure.js';
 import type { IncomingMessage } from 'node:http';
@@ -836,7 +836,8 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     }
     // Keyframe and preview rows belong to library GUIDs. A provider ID
     // still identifies the stream, but has no corresponding database row.
-    const sourceItemId = !options.LiveInput && source.Id && /^[\da-f]{32}$/u.test(sourceIdKey(source.Id)) ? guid(source.Id) : undefined;
+    const sourceItemId = !options.LiveInput && source.Id && /^[\da-f]{32}$/u.test(sourceIdKey(source.Id))
+      ? sourceRecordId(source) ?? (sourceKey(source) === idKey(item.Id) ? item.Id : guid(source.Id)) : undefined;
     let keyframeRequest: { itemId: string; extract: boolean } | undefined;
     if ((kind === 'main' || kind === 'segment') && sourceItemId && options.MediaSourceId?.trim()
       && mediaStreams<PlaybackStream | null>(source, 'some').some(stream => hasStreamType(stream, 'Video'))) {

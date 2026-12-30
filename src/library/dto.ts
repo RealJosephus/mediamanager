@@ -2,7 +2,7 @@ import path from 'node:path';
 import { metadataFieldName } from '../metadata/fields.js';
 import { md5Guid, getNewItemId, lowerInvariant } from '../core/identity.js';
 import { readUserData, userDataDto, supportsPlayed } from '../sessions/user-data.js';
-import { loadStreams, selectDefaultTracks } from './media-streams.js';
+import { bindSourceRecord, loadStreams, selectDefaultTracks } from './media-streams.js';
 import { withNativeNulls, withNativeFloats } from '../core/json.js';
 import { failureProperty } from '../core/operation-failure.js';
 import type { ItemSortConfiguration } from '../database/postgres-item-query-contracts.js';
@@ -503,7 +503,7 @@ async function mediaSource(item: DtoItem, queriedItem: DtoItem, type: MediaVersi
     const originalLanguage = inheritedOriginalLanguage(queriedItem, state.byId);
     selectDefaultTracks(source, queriedItem, user, state.userData?.get(idKey(queriedItem.Id)) ?? await readUserData(state.db, user.Id, queriedItem), originalLanguage);
   }
-  return source;
+  return bindSourceRecord(source, item.Id);
 }
 
 async function visibleChannelSources<Source extends DtoMediaSource>(item: DtoItem, sources: Source[], state: MediaSourceReadState,

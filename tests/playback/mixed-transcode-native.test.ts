@@ -1128,7 +1128,7 @@ for (const backend of backends) test(backend === 'software'
         expected: { bytes: fixture.hdrBytes.length, sha256: sha256(fixture.hdrBytes) } },
       { filename: fixture.externalAudio, contentType: 'audio/x-matroska',
         expected: { bytes: fixture.externalAudioBytes.length, sha256: sha256(fixture.externalAudioBytes) } },
-      ...fixture.extraSources.map(({ filename, bytes }) => ({ filename, contentType: 'video/mp4',
+      ...fixture.extraSources.map(({ filename, bytes }) => ({ filename, contentType: path.extname(filename) === '.mkv' ? 'video/x-matroska' : 'video/mp4',
         expected: { bytes: bytes.length, sha256: sha256(bytes) } })),
     ]);
     database = await createPostgresTestDatabase(null, 'mixed_transcode');

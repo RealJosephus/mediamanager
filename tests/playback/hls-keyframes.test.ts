@@ -13,6 +13,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createTestPlaybackService } from '../helpers/playback-service.ts';
+import { bindSourceRecord } from '../../src/library/media-streams.js';
 import { computeKeyframeSegments, formatHlsDurationTicks, hlsDurationUrlTicks, HlsService, hlsPlan, mainPlaylist, storedKeyframeData } from '../../src/playback/hls.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { tableDefinition } from '../../src/database/model.js';
@@ -90,32 +91,37 @@ test('the VOD playlist uses native keyframe boundaries and preserves one canonic
   assert.equal((emptyStored.match(/#EXTINF:/g) ?? []).length, 6, 'An invalid empty stored timeline falls back to the source runtime.');
 });
 
-test('PlaybackService reads native KeyframeData only for configured metadata extraction extensions', async t => {
+for (const recordId of ['A2222222-2222-2222-2222-22222222222B', 'a333333333333333333333333333333C']) test(
+  'PlaybackService reads native KeyframeData for the exact selected record ' + recordId, async t => {
+  const primaryId = 'A2222222-2222-2222-2222-22222222222B';
+  const sourceId = recordId.replaceAll('-', '').toLowerCase();
+  const options = { MediaSourceId: sourceId, VideoCodec: 'copy', AudioCodec: 'copy', SegmentContainer: 'ts', SegmentLength: 6 };
   const queries: Array<unknown[]> = [];
-  const row = { ItemId: itemId, TotalDuration: 350000000n, KeyframeTicks: '[0,104270000,208540000,312400000]' };
-  const source = structuredClone(reference.source);
+  const row = { ItemId: recordId, TotalDuration: 350000000n, KeyframeTicks: '[0,104270000,208540000,312400000]' };
+  const source = bindSourceRecord({ ...structuredClone(reference.source), Id: sourceId }, recordId);
+  assert.equal(JSON.stringify(source).includes(recordId), false);
   const library = {
     store: {
       run: async <Result>(operation: (database: PostgresDatabase) => Result | PromiseLike<Result>) =>
         operation(testDouble<PostgresDatabase>({ rows: async (table: string, request: unknown) => { queries.push([table, request]); return [row]; } })),
     },
-    getItemRecord: async () => ({ Id: itemId, MediaType: 'Video' }),
+    getItemRecord: async () => ({ Id: primaryId, MediaType: 'Video' }),
     getMediaSources: async () => [source]
   };
   const hls = { getEncodingOptions: () => ({ AllowOnDemandMetadataBasedKeyframeExtractionForExtensions: ['..MKV'] }),
     initialize: async () => true, plan: (source: Parameters<typeof hlsPlan>[0], args: Parameters<typeof hlsPlan>[1]) => hlsPlan(source, args), mediaTools: () => ({ configuration: {}, capabilities: {}, version: null, subtitleBurn: undefined, canOpenSidecar: undefined }) };
   const playback = createTestPlaybackService({ library: testDouble<NonNullable<NonNullable<Parameters<typeof createTestPlaybackService>[0]>["library"]>>(library), hls: testDouble<HlsService>(hls) });
-  const result = await playback.hlsStream(itemId, 'main', { ...options, QueryString: 'MediaSourceId=' + sourceId + '&SegmentContainer=ts' });
+  const result = await playback.hlsStream(primaryId, 'main', { ...options, QueryString: 'MediaSourceId=' + sourceId + '&SegmentContainer=ts' });
   const server = http.createServer((request, response) => result.send(request, response));
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(() => new Promise<Error | undefined>(resolve => server.close(resolve)));
   const response = await fetch(`http://127.0.0.1:${listeningPort(server)}/main.m3u8`);
   assert.equal(response.status, 200);
   assert.match(await response.text(), /#EXTINF:10\.427000[\s\S]+runtimeTicks=104270000&actualSegmentLengthTicks=104270000/);
-  assert.deepEqual(queries, [['KeyframeData', { where: { ItemId: itemId }, limit: 1 }]]);
+  assert.deepEqual(queries, [['KeyframeData', { where: { ItemId: recordId }, limit: 1 }]]);
 
   source.Path = 'Z:\\Hls\\source.mp4'; queries.length = 0;
-  const fallback = await playback.hlsStream(itemId, 'main', { ...options, QueryString: 'MediaSourceId=' + sourceId + '&SegmentContainer=ts' });
+  const fallback = await playback.hlsStream(primaryId, 'main', { ...options, QueryString: 'MediaSourceId=' + sourceId + '&SegmentContainer=ts' });
   const fallbackServer = http.createServer((request, response) => fallback.send(request, response));
   fallbackServer.listen(0, '127.0.0.1'); await once(fallbackServer, 'listening');
   t.after(() => new Promise<Error | undefined>(resolve => fallbackServer.close(resolve)));

@@ -5,6 +5,17 @@ import phrasesResource from './resources/stream-phrases.json' with { type: 'json
 import type { PostgresDatabase } from '../database/postgres.js';
 import type { PlaybackPreferences } from '../users/emby-preferences.js';
 
+// Jellyfin exposes compact lowercase GUIDs. Imported BaseItems and their
+// keyframes retain the exact database text, including for alternate cuts.
+const sourceRecords = new WeakMap<object, string>();
+export function bindSourceRecord<Source extends object>(source: Source, itemId: string): Source {
+  sourceRecords.set(source, itemId);
+  return source;
+}
+export function sourceRecordId(source: object) {
+  return sourceRecords.get(source);
+}
+
 type NullableText = string | null | undefined;
 const columns = ['Codec', 'Language', 'ChannelLayout', 'Profile', 'AspectRatio', 'Path', 'BitRate', 'Channels', 'SampleRate', 'Height', 'Width',
   'AverageFrameRate', 'RealFrameRate', 'Level', 'PixelFormat', 'BitDepth', 'IsAnamorphic', 'RefFrames', 'CodecTag', 'Comment', 'NalLengthSize',
