@@ -10,6 +10,7 @@ import { declareFileTestResource } from '../helpers/file-test-resource.ts';
 import { listeningPort } from '../helpers/listening-port.ts';
 import { runMediaTool } from '../helpers/media-tool.ts';
 import { administrator, selectDashboardFile } from './fixtures/dashboard/administrator.mts';
+import { observeHlsPlayback } from './fixtures/hls-playback.mts';
 import { configureLiveTv, prepareOriginal, serveOriginal, until } from './fixtures/live-tv/scenario.mts';
 
 export const requiredValidationServices = ['postgres', 'currentNativeSqlite', 'jellyfinWeb', 'browser'];
@@ -276,11 +277,20 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
       const url = new URL(response.url());
       return url.origin === fixture.origin && url.pathname === endpoint && response.request().method() === 'POST';
     });
+    await observeHlsPlayback(t, page, fixture.origin);
     const [negotiation, playing] = await Promise.all([
       posted(info), posted('/Sessions/Playing'),
       page.waitForFunction(() => {
         const video = document.querySelector<HTMLVideoElement>('video.htmlvideoplayer');
         return video && !video.paused && !video.error && video.readyState >= 2 && video.currentTime >= 2 && video.videoWidth === 320;
+      }).catch(async error => {
+        const clocks = await page.evaluate(() => Array.from(document.querySelectorAll('video'), video => ({
+          paused: video.paused, width: video.videoWidth, ready: video.readyState, error: video.error?.code,
+          time: video.currentTime, buffered: Array.from({ length: video.buffered.length },
+            (_, index) => [video.buffered.start(index), video.buffered.end(index)]),
+        })));
+        t.diagnostic(JSON.stringify({ clocks, runtimeErrors: fixture.errors.length }));
+        throw error;
       }),
       detail.locator('.btnPlay:visible').first().click(),
     ]);

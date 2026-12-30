@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { administrator } from './fixtures/dashboard/administrator.mts';
+import { observeHlsPlayback } from './fixtures/hls-playback.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
 
@@ -20,6 +21,7 @@ test('Jellyfin Web uses one universal audio session for HLS playback, reporting 
   await page.locator('button[aria-controls="library-view-menu"]').click();
   await page.getByRole('menuitem', { name: 'Songs', exact: true }).click();
   const universal = new RegExp('/Audio/' + track + '/universal$', 'iu');
+  await observeHlsPlayback(t, page, origin);
   const [head, master, variant, segment, started] = await Promise.all([
     wait('HEAD', universal), wait('GET', universal), wait('GET', /\/main\.m3u8$/iu),
     wait('GET', /\/hls1\/main\/\d+\.(ts|mp4)$/iu), wait('POST', /\/Sessions\/Playing$/iu),
@@ -97,6 +99,7 @@ for (const { mode, title, section, reason, description } of cases) {
       const target = new URL(response.url());
       return target.origin === origin && response.request().method() === 'POST' && path.test(target.pathname);
     });
+    await observeHlsPlayback(t, page, origin);
     const [info, started] = await Promise.all([
       posted(/\/PlaybackInfo$/iu), posted(/\/Sessions\/Playing$/iu),
       page.locator('#itemDetailPage:visible .btnPlay:visible').first().click(),
