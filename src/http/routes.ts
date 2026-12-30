@@ -88,7 +88,7 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   queryPeople(input: PeopleQuery, options: UserOptions & { signal: AbortSignal }): unknown;
   getNamedItemDto(kind: string, name: string, options: UserOptions): unknown;
   queryLatestItems(input: DomainQuery, options: UserOptions): unknown;
-  queryResumeItems(input: URLSearchParams, options: UserOptions & { activeItemIds: unknown[];
+  queryResumeItems(input: URLSearchParams, options: UserOptions & { activeItemIds: unknown[]; signal?: AbortSignal;
     emby?: { includeNextUp: boolean; signal: AbortSignal } }): PromiseLike<ItemQueryResult>;
   getViews(input: DomainQuery, options: { user: UserSnapshot; embyClient?: boolean }): unknown;
   getViewGroupingOptions(user: UserSnapshot): unknown;
@@ -1051,7 +1051,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
         }).filter(Boolean);
     }
     const resumeQuery = bindItemCollections(context, publicItemQueryEntries(context.query, { resumeItems: true }));
-    const result = await library.queryResumeItems(resumeQuery, { user, activeItemIds,
+    const result = await library.queryResumeItems(resumeQuery, { user, activeItemIds, signal: context.signal,
       ...(context.embyClient && { emby: { includeNextUp: boolean(context, 'includeNextUp', true), signal: context.signal } }) });
     if (!context.embyClient) return result;
     delete result.StartIndex;

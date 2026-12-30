@@ -5,8 +5,10 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import pg from 'pg';
 import { PostgresDatabase } from '../../src/database/postgres.js';
-import { tableDefinition } from '../../src/database/model.js';
+import { quoteIdentifier, tableDefinition } from '../../src/database/model.js';
 import { createTestRuntime } from '../helpers/runtime.ts';
 import { cleanValue } from '../../src/library/records.js';
 
@@ -23,7 +25,7 @@ interface ResumeItem {
 }
 
 interface ResumePage { TotalRecordCount: number; StartIndex: number; Items: ResumeItem[] }
-interface RequestOptions { method?: string; token?: string; body?: Record<string, unknown> }
+interface RequestOptions { method?: string; token?: string; body?: Record<string, unknown>; signal?: AbortSignal }
 interface ResponseBody<Body> { status: number; data: Body }
 
 function emptyRow(table: string) {
@@ -144,8 +146,8 @@ async function setup(t: import('node:test').TestContext, dialect: string) {
   function request(route: '/Users/AuthenticateByName', options: RequestOptions): Promise<ResponseBody<{ AccessToken: string }>>;
   function request(route: '/Sessions/Playing', options: RequestOptions): Promise<ResponseBody<unknown>>;
   function request(route: string, options?: RequestOptions): Promise<ResponseBody<ResumePage>>;
-  async function request(route: string, { method = 'GET', token, body }: RequestOptions = {}): Promise<ResponseBody<unknown>> {
-    const response = await fetch(origin + route, { method, headers: { Authorization: authorization(token), Accept: 'application/json',
+  async function request(route: string, { method = 'GET', token, body, signal }: RequestOptions = {}): Promise<ResponseBody<unknown>> {
+    const response = await fetch(origin + route, { method, signal, headers: { Authorization: authorization(token), Accept: 'application/json',
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) });
     const text = await response.text();
     let data: unknown = text;
@@ -161,6 +163,45 @@ function resumeTest(name: string, run: (context: test.TestContext, dialect: stri
   for (const dialect of ['postgres']) test(`${dialect}: ${name}`,
     { skip: dialect === 'postgres' && !process.env.MEDIAMANAGER_TEST_POSTGRES }, (t) => run(t, dialect));
 }
+
+resumeTest('Disconnecting a resume reader cancels a blocked navigation query before the lock is released', async (t, dialect) => {
+  const { database, request, token, viewer } = await setup(t, dialect);
+  const lock = new pg.Client({ connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES });
+  await lock.connect();
+  async function waitForReaders(expected: number, route: string) {
+    const deadline = Date.now() + 15_000;
+    for (;;) {
+      // The observer owns the lock and stays in the same transaction between polls.
+      await lock.query('SELECT pg_stat_clear_snapshot()');
+      const { rows } = await lock.query(`SELECT pid FROM pg_stat_activity WHERE
+        pg_backend_pid() = ANY(pg_blocking_pids(pid)) AND query LIKE '%navigation-root-ids%'`);
+      if (rows.length === expected) return;
+      assert.ok(Date.now() < deadline, `${route}: expected ${expected} blocked reader(s), saw ${rows.length}`);
+      await delay(25, undefined, { signal: t.signal });
+    }
+  }
+  try {
+    await lock.query('BEGIN');
+    await lock.query('LOCK TABLE ' + quoteIdentifier(database.schemaName) + '."BaseItems" IN ACCESS EXCLUSIVE MODE');
+    for (const route of ['/UserItems/Resume', `/Users/${viewer.Id}/Items/Resume`, `/emby/Users/${viewer.Id}/Items/Resume`]) {
+      const controller = new AbortController();
+      const pending = request(route + '?MediaTypes=Video', { token, signal: controller.signal })
+        .then(response => response.status, (error: Error) => error.name);
+      try {
+        await waitForReaders(1, route);
+      } finally {
+        controller.abort();
+      }
+      assert.equal(await pending, 'AbortError');
+      await waitForReaders(0, route);
+    }
+  } finally {
+    await lock.query('ROLLBACK').finally(() => lock.end());
+  }
+  const result = await request('/UserItems/Resume?IncludeItemTypes=Movie', { token });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data.Items.map(item => item.Name), ['Alternate 4K', 'Second', 'Owned']);
+});
 
 resumeTest('Resume HTTP routes enforce user scope and return resumable real versions in native order', async (t, dialect) => {
   const { runtime, request, token, viewer, other } = await setup(t, dialect);

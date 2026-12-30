@@ -4517,8 +4517,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }, { channelItems: requestsItemField(input, 'CanDelete') });
   }
 
-  async queryResumeItems(input: RequestQuery = {}, { user, activeItemIds = [], emby }:
-    UserQueryOptions & { activeItemIds?: readonly unknown[]; emby?: EmbyResumeOptions } = {}) {
+  async queryResumeItems(input: RequestQuery = {}, { user, activeItemIds = [], emby, signal = emby?.signal }:
+    UserRequestOptions & { activeItemIds?: readonly unknown[]; emby?: EmbyResumeOptions } = {}) {
+    signal?.throwIfAborted();
     if (!user) throw libraryError(400, 'userId is required');
     // Resume is inherently recursive. Neither native controller binds a
     // Recursive argument, including malformed values sent by generic clients.
@@ -4538,15 +4539,15 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       query.sortby = ['DatePlayed'];
       query.sortorder = ['Descending'];
     }
-    return this.#runWithStates(db => this.#queryResumeItemsPostgres(db, query, user, activeItemIds, emby),
-      { channelItems: requestsItemField(query, 'CanDelete') });
+    return this.#runWithStates(db => this.#queryResumeItemsPostgres(db, query, user, activeItemIds, emby, signal),
+      { channelItems: requestsItemField(query, 'CanDelete'), signal });
   }
 
   async #queryResumeItemsPostgres(db: PostgresDatabase, query: ProjectedItemQuery, user: LibraryUser,
-    activeItemIds: readonly unknown[], emby?: EmbyResumeOptions) {
+    activeItemIds: readonly unknown[], emby?: EmbyResumeOptions, signal?: AbortSignal) {
     const hasParent = nonemptyId(query.parentid);
-    const navigationRows = await loadPostgresNavigationRows(db, hasParent ? query.parentid : undefined);
-    const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows });
+    const navigationRows = await loadPostgresNavigationRows(db, hasParent ? query.parentid : undefined, { signal });
+    const navigation = await this.load(db, user, { includeUserData: false, baseRows: navigationRows, signal });
     const explicitParent = hasParent ? navigation.byId.get(idKey(query.parentid)) : null;
     if ((explicitParent?.Type === 'Playlist' || explicitParent?.Type === 'Channel')
       && !await this.#postgresStandaloneVisible(db, explicitParent, user, navigation)) {
@@ -4563,7 +4564,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       if (display?.Type === 'CollectionFolder') scope = { topParentIds: resolvedPhysicalFolderIds(display, navigation) };
       else scope = { ancestorId: nonemptyId(displayId) ? displayId : explicitParent.Id };
     } else if (explicitParent && ['BoxSet', 'Playlist'].includes(explicitParent.Type)) {
-      const linked = await db.rows('LinkedChildren', { where: { ParentId: explicitParent.Id }, columns: ['ParentId'], limit: 1 });
+      const linked = await db.rows('LinkedChildren', { where: { ParentId: explicitParent.Id }, columns: ['ParentId'], limit: 1, signal });
       scope = linked.length ? { linkedParentId: explicitParent.Id } : { ancestorId: explicitParent.Id };
     } else if (explicitParent) scope = { ancestorId: explicitParent.Id };
     else if (hasParent) scope = { parentId: query.parentid };
@@ -4575,24 +4576,24 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }
 
     let visibility = await this.#postgresVisibility(navigation, user);
+    signal?.throwIfAborted();
     if (emby) {
-      const { signal, includeNextUp } = emby;
-      signal.throwIfAborted();
+      const { includeNextUp } = emby;
       const excludedSearchRoots = emby.homeSection ? this.#excludedSearchRoots(navigation, user, emby.homeSection) : undefined;
       const plan = buildEmbyResumePage(db, query, { userId: user.Id, scope, visibility, activeItemIds, includeNextUp, excludedSearchRoots });
       const options = dtoOptions(query);
       if (readerPolicy(user).AllowedTags?.length) options.fields.add('tags');
       const Items: ItemDto[] = [];
       const { total, startIndex } = await visitPostgresItemPlanPages(db, plan, { signal }, async page => {
-        const baseRows = await loadPostgresPageGraph(db, page.rows, navigationRows);
-        const state = await this.load(db, user, { baseRows });
+        const baseRows = await loadPostgresPageGraph(db, page.rows, navigationRows, { signal });
+        const state = await this.load(db, user, { baseRows, signal });
         await withCleanup(async () => {
           const batch = page.rows.map(row => state.byId.get(idKey(row.Id))).filter(hasItem);
-          const visible = await this.#filterPostgresStandalonePage(db, batch, user, state);
+          const visible = await this.#filterPostgresStandalonePage(db, batch, user, state, { signal });
           await this.#prefetchPostgresDtos(visible, state, user, options);
           const spoken: SpokenProjection[] = [];
           for (const item of visible) {
-            signal.throwIfAborted();
+            signal?.throwIfAborted();
             const dto = await projectItem(item, state, user, options, this.options);
             if (item.Type === 'AudioBook') spoken.push(spokenProjection(item, dto, state));
             Items.push(dto);
@@ -4613,19 +4614,22 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       includeAlternateVersions: true,
       excludeVersionFamilyIds: activeItemIds,
       resumableMode: 'repository',
-      visibility,
+      visibility, signal,
     });
-    const graphRows = await loadPostgresPageGraph(db, page.rows, navigationRows);
-    const state = await this.load(db, user, { baseRows: graphRows });
+    const graphRows = await loadPostgresPageGraph(db, page.rows, navigationRows, { signal });
+    const state = await this.load(db, user, { baseRows: graphRows, signal });
     state.folderStats = await this.#folderStats(db,
-      page.rows.filter(row => row.IsFolder).map(row => row.Id), user, state);
+      page.rows.filter(row => row.IsFolder).map(row => row.Id), user, state, { signal });
     const options = dtoOptions(query);
     if (readerPolicy(user).AllowedTags?.length) options.fields.add('tags');
     const pagedItems = page.rows.map(row => state.byId.get(idKey(row.Id))).filter(hasItem);
-    const projectionItems = await this.#filterPostgresStandalonePage(db, pagedItems, user, state);
+    const projectionItems = await this.#filterPostgresStandalonePage(db, pagedItems, user, state, { signal });
     await this.#prefetchPostgresDtos(projectionItems, state, user, options);
     const dtos = [];
-    for (const item of projectionItems) dtos.push(await projectItem(item, state, user, options, this.options));
+    for (const item of projectionItems) {
+      signal?.throwIfAborted();
+      dtos.push(await projectItem(item, state, user, options, this.options));
+    }
     return {
       Items: dtos,
       TotalRecordCount: query.enabletotalrecordcount === false ? page.rows.length : page.total,
