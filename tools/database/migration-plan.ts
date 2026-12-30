@@ -12,7 +12,7 @@ import { inspectMetadata } from './migration-metadata.ts';
 import { directory, exists, fileHash, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
 import { readExplicitPostgresSchema, readExplicitPostgresUrl } from './cli-common.ts';
 import { runEmby } from './emby.ts';
-import { jellyfinInstallations } from './jellyfin-layout.ts';
+import { checkUnusedMetadata, jellyfinInstallations } from './jellyfin-layout.ts';
 import { migrateInstance } from './migrate-instance.ts';
 import { planStorage } from './plan-storage.ts';
 import { inspectInstanceConfiguration } from '../../src/configuration.js';
@@ -88,6 +88,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
   if (!inbound && (input.source !== undefined || !emby && input.installation !== undefined)) reject('source');
   if (direction !== 'to-emby' && input.templateFolder !== undefined) reject('template');
   const workspace = await directory(args['--workspace'] ?? homedir());
+  if (input.metadataFolder !== undefined && (!inbound || args['--metadata-root'])) reject('artwork');
   if (input.receiver === true) {
     const alias = args['--ssh-receiver'], instance = args['--instance'];
     const schema = readExplicitPostgresSchema({ '--schema': field(input.schema) });
@@ -148,13 +149,28 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
   if (!source) reject('source');
   source = await directory(source);
   if (inside(source, output) || inside(output, source)) reject('overlap');
+  // The host override describes an incoming installation only. A return must
+  // always use the running instance's current metadata, even on the same host.
+  let artwork = inbound ? args['--metadata-root'] : undefined;
+  if (input.metadataFolder !== undefined) {
+    const value = field(input.metadataFolder);
+    if (!value || path.isAbsolute(value) || value.includes(':') ||
+      value.split(/[\\/]/u).some(part => !part || part.startsWith('.'))) reject('artwork');
+    const candidate = path.resolve(workspace, value);
+    if (!inside(workspace, candidate) || candidate === workspace) reject('artwork');
+    artwork = await directory(candidate).catch(() => reject('artwork'));
+    const live = args['--instance'];
+    if (inside(artwork, source) || inside(source, artwork) || live && (inside(artwork, live) || inside(live, artwork)))
+      reject('overlap');
+  }
+  const artworkFlags = artwork ? ['--metadata-root', artwork] : [];
   const storageFlags = flags(['--paths', '--rclone-mounts']);
   if (!emby) {
     const metadata = input.reuse === true ? 'reuse' : 'copy';
     const detected = discovered ? [['--config', env.JELLYFIN_CONFIG_DIR], ['--cache', env.JELLYFIN_CACHE_DIR],
       ['--log', env.JELLYFIN_LOG_DIR]].flatMap(([key, value]) => key && value && !args[key] ? [key, value] : []) : [];
     const command = [...(inbound ? ['--jellyfin', source, '--mode', input.compact === true ? 'compact' : 'copy',
-      ...detected, ...flags(['--config', '--cache', '--log', '--metadata-root', '--mount-contract'])] : ['--return', source]),
+      ...detected, ...artworkFlags, ...flags(['--config', '--cache', '--log', '--mount-contract'])] : ['--return', source]),
       ...pg, '--metadata', metadata, ...storageFlags, '--output', output];
     const review = await migrateInstance(command, env, mappings(input));
     if (review.insufficientSpace) reject('space');
@@ -202,7 +218,11 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
     manifest.managerAccounts = details.managerAccounts ?? [];
     if (manifest.managerAccounts.length > manifest.embyAccounts.length) reject('accounts');
   }
-  const metadata = await exchangeMetadataRoot(source, inbound ? 'emby' : 'jellyfin', args['--metadata-root']);
+  const metadata = await exchangeMetadataRoot(source, inbound ? 'emby' : 'jellyfin', artwork);
+  if (input.metadataFolder !== undefined) {
+    const original = await exchangeMetadataRoot(source, 'emby');
+    if (inside(source, original) && original !== metadata && await exists(original)) await checkUnusedMetadata(original);
+  }
   if (inside(metadata, output) || inside(output, metadata)) reject('overlap');
   const storage = await planStorage([...(inbound ? ['--emby', source] : ['--instance', source, ...pg]), ...storageFlags], env, mappings(input));
   await checkStorageOutput(storage.folders);
@@ -216,7 +236,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
   const databaseBytes = inbound ? (await Promise.all(databases.map(file => lstat(file, { bigint: true }))))
     .reduce((sum, stat) => sum + stat.size, 0n).toString() : undefined;
   const { revision, ...size } = await inspectMetadata(metadata,
-    !args['--metadata-root'] && metadata === metadataDirectory(source, inbound ? 'emby' : 'jellyfin')).catch(() => reject('artwork'));
+    !artwork && metadata === metadataDirectory(source, inbound ? 'emby' : 'jellyfin')).catch(() => reject('artwork'));
   files.push(revision);
   if (template) {
     const art = await exchangeMetadataRoot(template, 'emby', args['--template-metadata-root']);
@@ -226,7 +246,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
     files.push(capture.revision);
   }
   const serverId = inbound ? String(details!.identity) : await readServerIdentity(path.join(source, 'data/data'));
-  const command = ['--source', source, '--output', output, ...pg, ...flags(['--metadata-root', '--asset-roots']),
+  const command = ['--source', source, '--output', output, ...pg, ...artworkFlags, ...flags(['--asset-roots']),
     ...inbound ? flags(['--mount-contract']) : [], ...template ? ['--template', template, ...flags(['--template-metadata-root'])] : []];
   return { ...base, ...manifest, source, serverId, restoredServerId, template, files, storage, metadata, metadataMode: 'convert',
     ...size, databaseBytes, metadataOutput: metadataDirectory(output, inbound ? 'jellyfin' : 'emby'),

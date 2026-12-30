@@ -21,7 +21,7 @@ type Task = { id: string; owner: string; direction: string; result: Job; expires
   activation?: Awaited<ReturnType<typeof planActivation>> };
 const life = 15 * 60_000;
 const setupFields = new Map<string, string[]>([
-  ['status', ['resume']], ['review', ['name', 'source', 'installation', 'compact', 'reuse', 'stopped']],
+  ['status', ['resume']], ['review', ['name', 'source', 'installation', 'metadataFolder', 'compact', 'reuse', 'stopped']],
   ['folders', ['id', 'paths']], ['execute', ['id', 'confirm', 'maintenance', 'exclusive', 'allowEmpty']],
   ['recheck', ['id', 'confirm']], ['cancel', ['id']], ['acknowledge', ['id']],
   ['activate', ['id', 'confirm', 'serverId', 'remote']],
@@ -66,6 +66,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
     '--log': env.MEDIAMANAGER_MIGRATION_LOG,
     '--cache': env.MEDIAMANAGER_MIGRATION_CACHE,
     '--metadata-root': env.MEDIAMANAGER_MIGRATION_METADATA,
+    '--template-metadata-root': env.MEDIAMANAGER_MIGRATION_EMBY_TEMPLATE_METADATA,
     '--rclone-mounts': env.MEDIAMANAGER_MIGRATION_MOUNTS,
     '--paths': env.MEDIAMANAGER_MIGRATION_PATHS,
     '--asset-roots': env.MEDIAMANAGER_MIGRATION_ASSETS,
@@ -211,6 +212,9 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           const suggestedName = await suggestFolder(args['--workspace'], input.direction);
           return { body: { state: 'idle', workspace: args['--workspace'],
             ...!setup && { schema, instance, receiver: args['--ssh-receiver'] },
+            ...['from-jellyfin', 'from-emby'].includes(String(input.direction)) && {
+              canMapMetadata: !args['--metadata-root'], metadataPath: args['--metadata-root'],
+            },
             ...suggestedName && { suggestedName }, ...installations.length && { installations },
             ...template && { template: true, templatePath: args['--template'] } } };
         } catch { return problem('source'); }
@@ -350,7 +354,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           const root = await directory(args['--workspace']);
           if (root === path.parse(root).root || root.startsWith('\\\\')) return problem('source');
           if (input.receiver !== undefined && typeof input.receiver !== 'boolean') return problem('receiver');
-          const fields = { direction, name, source, schema: target, compact, reuse, stopped, port,
+          const fields = { direction, name, source, schema: target, compact, reuse, stopped, port, metadataFolder: input.metadataFolder,
             receiver: input.receiver, installation: input.installation, templateFolder: input.templateFolder };
           return reviewed(owner, fields, await planMigration(args, fields, env), localOwner);
         }

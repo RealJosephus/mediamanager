@@ -147,6 +147,11 @@ test('migration review is bound to the operator and refuses replay, disconnectio
   assert.equal(await readFile(path.join(workspace, 'MediaManager-new-2.storage.json'), 'utf8'), 'preserve');
   assert.ok(!JSON.stringify(ready).includes(environment.MEDIAMANAGER_POSTGRES));
   const review = { action: 'review', direction: 'from-jellyfin', schema: 'setup', name: 'reviewed', compact: true };
+  await mkdir(path.join(workspace, 'separate'));
+  await writeFile(path.join(workspace, 'separate/poster.jpg'), 'selected artwork');
+  const mappedArt = await request({ ...review, stopped: true, metadataFolder: 'separate' });
+  assert.ok('metadata' in mappedArt.plan && mappedArt.plan.metadata === path.join(workspace, 'separate'));
+  await request({ action: 'cancel', id: mappedArt.id });
   const art = path.join(root, 'data/metadata/library/movie');
   await mkdir(art, { recursive: true });
   const image = path.join(art, 'poster.jpg');
@@ -307,6 +312,7 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   const status = { action: 'status', direction: review.direction };
   assert.deepEqual((await control.request(setup, status)).body, { problem: 'changed' });
   const welcome = (await control.request(setup, status, undefined, true)).body;
+  assert.ok('canMapMetadata' in welcome && welcome.canMapMetadata);
   assert.ok(!('schema' in welcome) && !('receiver' in welcome) && !('instance' in welcome));
   for (const extra of [{ direction: 'to-emby' }, { direction: 'create' }, { schema }, { receiver: true },
     { port: '8010' }, { templateFolder: 'test' }, { password }, { users: { guest: 'new' } }]) {
@@ -314,6 +320,17 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   }
   for (const folder of [source, '../other'])
     assert.deepEqual((await control.request(setup, { ...review, source: folder })).body, { problem: 'source' });
+  const external = path.join(fixture.directory, 'separate');
+  for (const metadataFolder of ['..', '../outside', source, 'missing', '.mediamanager-exchange', 'C:outside'])
+    assert.deepEqual((await control.request(setup, { ...review, metadataFolder })).body, { problem: 'artwork' });
+  await rename(path.join(source, 'metadata'), external);
+  const mapped = (await control.request(setup, { ...review, metadataFolder: 'separate' })).body as {
+    plan: { metadata: string; metadataFiles: number } };
+  assert.equal(mapped.plan.metadata, await realpath(external));
+  assert.equal(mapped.plan.metadataFiles, 1);
+  await rename(external, path.join(source, 'metadata'));
+  await mkdir(external);
+  assert.deepEqual((await control.request(setup, { ...review, metadataFolder: 'separate' })).body, { problem: 'metadata' });
   const start = (await control.request(setup, review)).body as { id: string;
     plan: { originalLogins: boolean; embyAccounts: unknown[]; managerAccounts: unknown[]; output: string;
       metadataOutput: string; metadataFiles: number; metadataBytes: string; databaseBytes: string } };
@@ -827,7 +844,8 @@ test('a new production instance completes startup and keeps its identity and acc
       JSON.stringify({ Name: 'First Owner', Policy: { IsAdministrator: true, IsDisabled: false } }));
     const template = await stoppedEmby(native);
     const workspace = await realpath(native.directory);
-    const target = createMigrationService({ ...selected, MEDIAMANAGER_MIGRATION_WORKSPACE: workspace });
+    const target = createMigrationService({ ...selected, MEDIAMANAGER_MIGRATION_WORKSPACE: workspace,
+      MEDIAMANAGER_MIGRATION_METADATA: path.join(workspace, 'old-source-artwork') });
     const review = { action: 'review', direction: 'to-emby', name: 'For Emby', templateFolder: 'emby', stopped: true };
     const status = (await target.request('session', { action: 'status', direction: 'to-emby' })).body as { template?: boolean };
     assert.equal(status.template, true);
@@ -838,9 +856,10 @@ test('a new production instance completes startup and keeps its identity and acc
       assert.equal(refused.restart, undefined);
     }
     const mapping = (await target.request('session', review)).body as { id: string; plan: {
-      template: string; source: string; embyAccounts: { id: string }[]; managerAccounts: { id: string }[] } };
+      template: string; source: string; metadata: string; embyAccounts: { id: string }[]; managerAccounts: { id: string }[] } };
     assert.equal(mapping.plan.template, await realpath(template));
     assert.equal(mapping.plan.source, instance);
+    assert.equal(mapping.plan.metadata, path.join(instance, 'data/metadata'));
     assert.equal(mapping.plan.embyAccounts[0]?.id, exchangeId(1));
     assert.equal(mapping.plan.managerAccounts.length, 1);
     const accepted = await target.request('session', { action: 'execute', id: mapping.id, confirm: true, maintenance: true,
