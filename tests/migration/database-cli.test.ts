@@ -684,8 +684,12 @@ test('Emby import resumes its own empty schema after creation committed before t
     const builds = (await readdir(fixture.directory)).filter(name => /^\.mm-exchange-[0-9a-f]{32}$/u.test(name));
     assert.equal(builds.length, 1);
     const build = path.join(fixture.directory, builds[0], 'build');
-    await access(path.join(build, 'target/data/data/jellyfin.db'));
-    await assert.rejects(access(path.join(build, 'postgres-input.db')), { code: 'ENOENT' });
+    await assert.rejects(access(path.join(build, 'target/data/data/jellyfin.db')), { code: 'ENOENT' });
+    const converted = path.join(build, 'postgres-input.db');
+    const original = await readFile(converted);
+    await writeFile(converted, 'changed during interruption');
+    await assert.rejects(run(), /prepared PostgreSQL input changed/u);
+    await writeFile(converted, original);
     observer = await open(options);
     assert.equal(await observer.readTransferReceipt(), null);
     const creation = await observer.getState('schemaCreation');
@@ -697,6 +701,8 @@ test('Emby import resumes its own empty schema after creation committed before t
     assert.equal(fixtureValue(result, "output"), output);
     assert.ok(await observer.readTransferReceipt());
     await access(path.join(output, 'data', 'data', 'device.txt'));
+    await assert.rejects(access(path.join(output, 'data/data/jellyfin.db')), { code: 'ENOENT' });
+    await assert.rejects(access(converted), { code: 'ENOENT' });
   } finally {
     const cleanup = new pg.Client({ connectionString: options.connectionString });
     try {

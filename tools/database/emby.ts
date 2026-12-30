@@ -1,9 +1,9 @@
 import { isCliEntry } from '../cli-entry.ts';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { canonicalPortableMountContract } from '../../src/storage/portable-mount-contract.js';
-import { exchange, inspectEmby } from '../../src/migration/emby/exchange.js';
+import { exchange, inspectEmby, postgresInput } from '../../src/migration/emby/exchange.js';
 import { exists, fileHash, stateDirectory } from '../../src/migration/emby/files.js';
 import { companionFiles } from '../../src/migration/intro-skipper.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
@@ -150,8 +150,6 @@ export async function runEmby(command: string | undefined, argv: readonly string
       command === 'export'
         ? async (root, filename, work) => {
             await mkdir(path.dirname(filename), { recursive: true });
-            // This is a private clone. The live database for a MediaManager instance is PostgreSQL.
-            for (const suffix of ['', '-wal', '-shm', '-journal']) await rm(filename + suffix, { force: true });
             const skipper = path.join(path.dirname(filename), 'introskipper');
             const postgresSkipper = path.join(work, 'postgres-skipper');
             const db = await PostgresDatabase.open({
@@ -211,7 +209,7 @@ export async function runEmby(command: string | undefined, argv: readonly string
             const { main: snapshot, companions } = await snapshotJellyfinAndSkipper(filename,
               path.join(path.dirname(filename), 'introskipper'),
               staged ? (file, options) => reserveStoppedSqlite(file, { ...options, expected: staged.before }) : undefined);
-            const stable = path.join(work, 'postgres-input.db');
+            const stable = postgresInput(work);
             const skipper = path.join(work, 'postgres-skipper');
             const hashes: Record<string, string> = {};
             let operationError;
@@ -236,6 +234,9 @@ export async function runEmby(command: string | undefined, argv: readonly string
               // Never close a separate file descriptor while SQLite holds a POSIX reservation.
               hashes[''] = await fileHash(filename);
               await inspectStoppedSqlite(filename, staged.before);
+              // Keep the conversion through crash recovery. Successful publication
+              // removes the private build, leaving PostgreSQL as the only live catalog.
+              await rename(filename, stable);
             }
             return hashes;
           }
@@ -243,11 +244,12 @@ export async function runEmby(command: string | undefined, argv: readonly string
     finishTarget:
       command === 'import'
         ? async (root, work, inputHash, resuming, operationId) => {
-            // Interrupted older publications also carry a separate input.
-            const backup = path.join(work, 'postgres-input.db');
-            const separate = await exists(backup);
-            const filename = separate ? backup : path.join(root, 'data', 'data', 'jellyfin.db'),
-              state = path.join(root, stateDirectory);
+            // Older pending jobs may have the catalog in the target, a
+            // separate snapshot, or both. Preserve their original input.
+            const prepared = postgresInput(work), catalog = path.join(root, 'data/data/jellyfin.db');
+            const filename = await exists(prepared) ? prepared : catalog;
+            const separate = filename === prepared && await exists(catalog);
+            const state = path.join(root, stateDirectory);
             const skipper = path.join(work, 'postgres-skipper');
             const hashes = inputHash;
             if (!hashes || typeof hashes[''] !== 'string') throw new Error('The prepared PostgreSQL input lacks its main SQLite digest');

@@ -27,6 +27,7 @@ import type { AssetRoot, CollectedAssets, ReviewedLibrary } from './assets.js';
 import {
   directory,
   exists,
+  fileHash,
   inside,
   stateDirectory,
   readEmbyExportManifest,
@@ -88,13 +89,19 @@ const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const jellyDb = (root: string) => path.join(root, 'data', 'data', 'jellyfin.db');
+export const postgresInput = (work: string) => path.join(work, 'postgres-input.db');
 
-async function verifyPreparedAdministrator(location: string, pending: PreparedPublication, username: string | undefined,
+async function verifyPreparedAdministrator(location: string, work: string, pending: PreparedPublication, username: string | undefined,
   password: string | undefined, verifier: string | undefined) {
   if (!username || pending.createdAdminId === null) return;
   let account: NativeRow | undefined;
-  const db = connect(location, 'jellyfin', true);
+  const moved = pending.inputHash && !await exists(jellyDb(location));
+  const filename = moved ? postgresInput(work) : jellyDb(location);
+  if (moved && (!(await lstat(filename)).isFile() || await fileHash(filename) !== pending.inputHash?.['']))
+    throw new Error('The prepared PostgreSQL input changed');
+  const db = new DatabaseSync(filename, { readOnly: true, allowExtension: false });
   try {
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON');
     account = db.prepare('SELECT Username,Password FROM Users WHERE Id=?').get(pending.createdAdminId);
   } finally { db.close(); }
   // With the original login, the request fingerprint binds the selected
@@ -368,7 +375,7 @@ export async function exchange({
     assertExchangeResult(result, output);
     const already = resuming && (await publication.validate(pending));
     if (resuming && direction === 'import') {
-      await verifyPreparedAdministrator(already ? output : target, pending, adminUser, adminPassword, adminVerifier);
+      await verifyPreparedAdministrator(already ? output : target, work, pending, adminUser, adminPassword, adminVerifier);
     }
     if (!already) {
       if (finishTarget) await finishTarget(target, work, pending.inputHash, resuming, pending.operationId);
@@ -382,7 +389,11 @@ export async function exchange({
     if (publication.pending) return await publish(publication.pending, true);
     const store = scratch = new CatalogStore();
     const prior = await openExchangeState(source, sourceType);
-    await cloneInstance(source, captured, sourceType, metadataRoot);
+    // A PostgreSQL export will build the current catalog in the captured
+    // instance. Do not copy a stale SQLite seed only to discard it.
+    const rebuild = sourceType === 'jellyfin' && prepareSource
+      ? new Set(['', '-wal', '-shm', '-journal'].map(suffix => 'data/data/jellyfin.db' + suffix)) : undefined;
+    await cloneInstance(source, captured, sourceType, metadataRoot, rebuild);
     const preparationIssues = prepareSource ? await prepareSource(captured, jellyDb(captured), work) : [];
     await assertInput(captured, sourceType);
     const sourceDb = connect(captured, sourceType, sourceType !== 'jellyfin');

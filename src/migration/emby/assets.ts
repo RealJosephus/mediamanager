@@ -283,9 +283,10 @@ function activeMetadata(instance: string, original: string, type: ExchangeEndpoi
 export async function exchangeMetadataRoot(source: string, type: ExchangeEndpoint, override?: string) {
   return activeMetadata(source, source, type, await readSetting(source, type), override);
 }
-export async function cloneInstance(source: string, target: string, type: ExchangeEndpoint, override?: string) {
+export async function cloneInstance(source: string, target: string, type: ExchangeEndpoint, override?: string,
+  exclude?: ReadonlySet<string>) {
   const metadataRoot = await exchangeMetadataRoot(source, type, override);
-  return cloneDirectory(source, target, { skipState: true, metadataRoot });
+  return cloneDirectory(source, target, { skipState: true, metadataRoot, exclude });
 }
 
 export async function collectAssets({ instance, original, type, stage, override, roots, rows = [], report }: AssetCollection): Promise<CollectedAssets> {
