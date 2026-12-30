@@ -305,6 +305,7 @@ export class SystemBackups {
         }
         await fs.writeFile(path.join(prepared, 'request.json'), JSON.stringify({ manifest: current, descriptor }), { flag: 'wx', mode: 0o600 });
       });
+      const operationId = await restoreOperationId(prepared);
       try { await fs.rename(prepared, this.pending); stage = null; }
       catch (error) {
         if (pendingConflictCodes.has(failureProperty(error, 'code')) && await fs.stat(this.pending).catch(() => null)) {
@@ -312,7 +313,7 @@ export class SystemBackups {
         }
         throw error;
       }
-      return reservation;
+      return { operationId, commit: () => reservation.commit(), cancel: () => reservation.cancel() };
     } catch (error) { failed = true; primary = error; reservation.cancel(); throw error; }
     finally {
       if (stage) {
@@ -324,6 +325,10 @@ export class SystemBackups {
         }
       }
     }
+  }
+
+  async restoreStatus() {
+    return { ServerId: this.serverId, LastCommitted: await this.store.run(db => db.getState('lastBackupRestore')) ?? null };
   }
 
   async restorePending() {

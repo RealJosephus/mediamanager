@@ -7,10 +7,12 @@ import type { RoutePublicContext, RouteRegistrar } from './route-contracts.js';
 import type { NetworkService } from '../network/network-service.js';
 import type { LifecycleControl } from '../system/lifecycle.js';
 
-export function lifecycleResponse(reservation: ReturnType<LifecycleControl['admit']>, { durable = false } = {}) {
+export function lifecycleResponse(reservation: ReturnType<LifecycleControl['admit']>,
+  { durable = false, operationId }: { durable?: boolean; operationId?: string } = {}) {
   return new BinaryResult(async (_request, response) => {
     try {
       const completed = finished(response, { cleanup: true });
+      if (operationId) response.setHeader('X-MediaManager-Restore', operationId);
       response.statusCode = 204; response.end();
       await completed;
       reservation.commit();

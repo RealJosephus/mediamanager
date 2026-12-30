@@ -7,7 +7,7 @@ import type { SystemBackups } from '../system/backups.js';
 import type { RouteRegistrar } from './route-contracts.js';
 
 interface BackupRouteServices {
-  backups?: Pick<SystemBackups, 'list' | 'manifest' | 'create' | 'stageRestore'>;
+  backups?: Pick<SystemBackups, 'list' | 'manifest' | 'create' | 'stageRestore' | 'restoreStatus'>;
   libraryScanLifecycle?: { isScanRunning: boolean };
   systemLifecycle?: LifecycleControl;
 }
@@ -44,6 +44,8 @@ export function registerBackupRoutes(add: RouteRegistrar, services: BackupRouteS
   add('POST', '/Backup/Restore', async ({ body, request }) => {
     const reservation = await backups().stageRestore(requireMember(body, 'ArchiveFileName'), services.systemLifecycle,
       configurationCheck(request, 'backup', archives => archives)).catch(rejectBackup);
-    return lifecycleResponse(reservation, { durable: true });
-  }, { policy, body: true });
+    return lifecycleResponse(reservation, { durable: true, operationId: reservation.operationId });
+  }, { policy, body: true, corsExposeHeaders: ['X-MediaManager-Restore'] });
+  add('GET', '/Backup/Restore/Status', async () => new HttpResult(200, await backups().restoreStatus(),
+    { headers: { 'Cache-Control': 'private, no-store' } }), { policy });
 }

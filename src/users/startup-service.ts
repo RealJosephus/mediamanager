@@ -113,6 +113,13 @@ export class StartupService<User extends StartupUser> {
     });
   }
 
+  setupProgress() {
+    return this.#run(async () => {
+      const user = await this.users.getFirstUser();
+      return { HasAccount: !!user, HasPassword: !!user?.Password };
+    });
+  }
+
   getUser(preview = false) {
     return this.#run(async () => {
       // Preserve the standard wizard's initialization on GET. A Client

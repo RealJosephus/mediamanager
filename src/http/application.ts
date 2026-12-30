@@ -216,7 +216,14 @@ export async function createApplication(services?: ApplicationServices) {
   const publicSystemInfo = (context: RouteContext) => ({ LocalAddress: services.getSmartApiUrl ? services.getSmartApiUrl(context.request) : publicAddress || `http://${context.request.headers.host}${baseUrl}`,
     ServerName: serverFriendlyName(services.configuration, serverName), Version: clientSystemVersion(context), ProductName: 'MediaManager', OperatingSystem: '', Id: serverId,
     StartupWizardCompleted: Boolean(services.configuration.IsStartupWizardCompleted) });
-  add('GET', '/System/Info/Public', publicSystemInfo, { public: true });
+  add('GET', '/System/Info/Public', async context => {
+    const info = publicSystemInfo(context);
+    if (!info.StartupWizardCompleted && context.query.get('setup') === 'true' && services.startup?.setupProgress &&
+        services.authentication.isLocalNetwork(context.remoteEndPoint)) {
+      return { ...info, SetupProgress: await services.startup.setupProgress() };
+    }
+    return info;
+  }, { public: true });
   registerClientNetworkRoutes(add, services);
   registerClientDiscoveryRoutes(add, { webClientUrl: services.webClientUrl, publicSystemInfo });
   const serveClient = services.webClientUrl ? undefined : await loadWebClient(services.webClientDirectory);

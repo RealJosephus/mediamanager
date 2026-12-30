@@ -327,8 +327,10 @@ test('task history restores to the scheduler filesystem while a mounted volume r
   await history.saveHistory({ Name: 'Newer scheduler history' });
   const lifecycle = { admit: () => ({ cancel() {} }) };
   await writeFile(mountedFile, 'Independent volume history');
-  await backups!.stageRestore(current.Path, testDouble<import('../../src/system/lifecycle.js').LifecycleControl>(lifecycle));
+  const pending = await backups!.stageRestore(current.Path, testDouble<import('../../src/system/lifecycle.js').LifecycleControl>(lifecycle));
+  assert.notEqual((await backups!.restoreStatus()).LastCommitted, pending.operationId);
   await assert.rejects(backups!.restorePending(), BackupRestored);
+  assert.equal((await backups!.restoreStatus()).LastCommitted, pending.operationId);
   assert.deepEqual(await history.loadHistory(), { Name: 'Scheduler history' });
   assert.equal(await readFile(mountedFile, 'utf8'), 'Independent volume history');
 });
@@ -350,7 +352,8 @@ test('restoring playlist XML keeps the archived change time read by the next met
 
 test('elevated Backup routes create, list and read genuine archives with selectable payloads', async t => {
   const { runtime, request, reader, errors } = await createMetadataHttpFixture(t);
-  const routes = [['GET', '/Backup'], ['GET', '/Backup/Manifest'], ['POST', '/Backup/Create'], ['POST', '/Backup/Restore'], ['GET', '/Storage/Status']] satisfies [unknown, unknown][];
+  const routes = [['GET', '/Backup'], ['GET', '/Backup/Manifest'], ['POST', '/Backup/Create'], ['POST', '/Backup/Restore'],
+    ['GET', '/Backup/Restore/Status'], ['GET', '/Storage/Status']] satisfies [unknown, unknown][];
   for (const [method, route] of routes) {
     assert.ok(runtime.implementedRoutes.includes(method + ' ' + route));
     for (const [token, status] of [[null, 401], [reader, 403]] satisfies [unknown, unknown][]) assert.equal((await request(route, { method, token })).status, status);

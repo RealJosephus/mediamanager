@@ -662,6 +662,8 @@ test('a new production instance completes startup and keeps its identity and acc
       if (setup) {
         const start = { action: 'status', startupServerId: info.Id, direction: 'from-jellyfin' };
         const entry = '/Startup/Import';
+        assert.deepEqual((await (await get('/System/Info/Public?setup=true')).json()).SetupProgress,
+          { HasAccount: false, HasPassword: false });
         assert.equal((await post('/System/Migrations', start)).status, 401);
         assert.equal((await post(entry, { ...start, direction: 'to-jellyfin' })).status, 403);
         assert.equal((await post(entry, { ...start, startupServerId: randomUUID() })).status, 403);
@@ -684,6 +686,9 @@ test('a new production instance completes startup and keeps its identity and acc
         assert.equal((await get('/Startup/User')).status, 200);
         assert.equal((await post(entry, { ...start, ticket })).status, 403);
         assert.equal((await post('/Startup/User', { Name: 'First Owner', Password: password })).status, 204);
+        assert.deepEqual((await (await get('/System/Info/Public?setup=true')).json()).SetupProgress,
+          { HasAccount: true, HasPassword: true });
+        assert.equal((await (await get('/System/Info/Public')).json()).SetupProgress, undefined);
         assert.equal((await post('/Startup/Complete')).status, 204);
       }
       assert.equal((await get('/Startup/Configuration')).status, 401);

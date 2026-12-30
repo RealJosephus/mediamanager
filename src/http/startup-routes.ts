@@ -6,7 +6,7 @@ import type { StartupService } from '../users/startup-service.js';
 
 type StartupRouteService = Pick<StartupService<{ Id: string; Username: string }>,
   'getConfiguration' | 'updateConfiguration' | 'updateRemoteAccess' | 'complete' | 'getUser' | 'updateUser'>
-  & Partial<Pick<StartupService<{ Id: string; Username: string }>, 'reserveImport'>>;
+  & Partial<Pick<StartupService<{ Id: string; Username: string }>, 'reserveImport' | 'setupProgress'>>;
 
 type NetworkSettings = Parameters<StartupRouteService['updateRemoteAccess']>[0];
 const string = { type: 'string', clrType: 'System.String', nullable: true } satisfies JsonModelRule;
