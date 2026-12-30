@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, realpath, rename, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { directory, exists } from '../../src/migration/emby/files.js';
+import { directory, exists, fileHash, inventory } from '../../src/migration/emby/files.js';
+import { inspectInstanceConfiguration } from '../../src/configuration.js';
+import { PostgresDatabase } from '../../src/database/postgres.js';
 import { handoffDirectory, offlineHandoff } from '../../src/migration/offline-handoff.js';
-import { publishProductionTarget, resolveProductionEnvironment } from '../../src/production-target.js';
+import { publishProductionTarget, readProductionTarget, resolveProductionEnvironment, verifyProductionDatabaseContract } from '../../src/production-target.js';
 import type { ProductionEnvironment } from '../../src/production-target.js';
 import { prepareInstance } from './prepare-instance.ts';
 import { validFolder } from './handoff-schema.ts';
@@ -76,54 +78,112 @@ export async function serverSelection(input: ProductionEnvironment, afterHandoff
   await mkdir(location, { recursive: true, mode: 0o700 });
   const base = await directory(location);
   const target = path.join(base, 'current.json');
-  let instance = path.join(base, 'server');
-  let old: string | undefined, previous: string | undefined;
-  let hint: { direction: string; folder: string } | undefined;
+  const instance = path.join(base, 'server');
   if (await exists(target)) {
     if (!(await lstat(target)).isFile() || await realpath(target) !== target) throw new Error('Invalid MediaManager target file.');
     if (!afterHandoff) return setupSelection(env, base, target);
-    // This is an explicit, local installer action. An ordinary restart must
-    // never expose a fresh unclaimed wizard or open the stopped database.
-    old = await readFile(target, 'utf8');
-    const selected = await resolveProductionEnvironment({ ...env, MEDIAMANAGER_TARGET: target });
-    const source = await directory(selected.MEDIAMANAGER_INSTANCE!);
-    const saved = await offlineHandoff(source);
-    if (!saved || typeof saved.status.id !== 'string' || !saved.status.id ||
-      (saved.status.receipt as { handedOff?: unknown })?.handedOff !== true || old !== await readFile(target, 'utf8'))
-      throw new Error('A completed offline handoff is required before reopening setup.');
-    previous = path.join(source, handoffDirectory, 'previous-target.json');
-    const { direction, receipt } = saved.status;
-    const output = (receipt as { output?: unknown }).output;
-    if (typeof output === 'string' && path.isAbsolute(output)) {
-      const workspace = env.MEDIAMANAGER_MIGRATION_WORKSPACE || base;
-      const emby = direction === 'to-emby';
-      const folder = path.relative(workspace, emby ? output : path.dirname(output));
-      if (validFolder(folder) && (emby || path.basename(output) === 'instance')) hint = { direction, folder };
-    }
-    // Concurrent callers of this same receipt must compete for one mkdir.
-    const key = createHash('sha256').update(saved.status.id).digest('hex').slice(0, 24);
-    instance = path.join(base, 'setup-' + key);
-    if (await exists(instance) || await exists(previous))
-      throw new Error('Setup after handoff already started. Inspect the previous target and setup folder before proceeding.');
-  } else {
-    if (afterHandoff) throw new Error('No managed handoff found. Start normally for a new installation.');
-    // An exclusive mkdir in prepareInstance prevents two concurrent first
-    // starts from initializing the same data. Never adopt partial state.
-    if (await exists(instance)) throw new Error('Found server data without current.json. Keep the server folder and database together. Restore the matching current.json or set MEDIAMANAGER_DATA_DIR to a separate empty directory for a new installation.');
+    return (await stageHandoffSetup(env, base)).publish();
   }
+  if (afterHandoff) throw new Error('No managed handoff found. Start normally for a new installation.');
+  if (await exists(instance)) throw new Error('Found server data without current.json. Keep the server folder and database together. Restore the matching current.json or set MEDIAMANAGER_DATA_DIR to a separate empty directory for a new installation.');
+  await checkSetupPort(port);
+  const schema = await createSetup(env, instance, port);
+  await publishProductionTarget(target, { instancePath: instance, postgresSchema: schema,
+    storageConfigurationPath: null, postgresUrlEnvironment: 'MEDIAMANAGER_POSTGRES' }, { environment: env });
+  return setupSelection(env, base, target);
+}
+
+async function checkSetupPort(port: string) {
   if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535)
     throw new Error('Invalid MEDIAMANAGER_HTTP_PORT. Choose a free port from 1 to 65535. The default is 8096.');
   await checkPort(Number(port));
+}
+
+async function createSetup(env: ProductionEnvironment, instance: string, port: string) {
   const schema = 'media_' + randomUUID().replaceAll('-', '');
   const result = await prepareInstance(['--new', instance, '--port', port,
     '--schema', schema, '--postgres-url-env', 'MEDIAMANAGER_POSTGRES'], env);
   if (!result.verified || result.schema !== schema || result.instancePath !== instance) throw new Error('First start failed verification.');
-  if (previous && old) {
-    if (old !== await readFile(target, 'utf8')) throw new Error('The active server changed during setup.');
-    if (hint) await writeFile(path.join(instance, 'config', sourceHint), JSON.stringify(hint), { mode: 0o600, flag: 'wx', flush: true });
-    await writeFile(previous, old, { mode: 0o600, flag: 'wx', flush: true });
+  return schema;
+}
+
+// Only an explicit local reinstall may consume this single-use selector.
+// The name binds the verified empty seed to its original selector and
+// handoff receipt. An interrupted or previously used directory is not enough.
+export async function stageHandoffSetup(env: ProductionEnvironment, base: string) {
+  const target = path.join(base, 'current.json');
+  if (managedSelector(env) !== target || !env.MEDIAMANAGER_POSTGRES) throw new Error('A managed installation is required.');
+  const port = env.MEDIAMANAGER_HTTP_PORT ?? '8096';
+  const old = await readFile(target, 'utf8');
+  const selected = await resolveProductionEnvironment({ ...env, MEDIAMANAGER_TARGET: target });
+  const source = await directory(selected.MEDIAMANAGER_INSTANCE!);
+  const saved = await offlineHandoff(source);
+  if (!saved || typeof saved.status.id !== 'string' || !saved.status.id ||
+    (saved.status.receipt as { handedOff?: unknown })?.handedOff !== true || old !== await readFile(target, 'utf8'))
+    throw new Error('A completed offline handoff is required before reopening setup.');
+  const previous = path.join(source, handoffDirectory, 'previous-target.json');
+  const { direction, receipt } = saved.status;
+  const output = (receipt as { output?: unknown }).output;
+  const workspace = env.MEDIAMANAGER_MIGRATION_WORKSPACE || base;
+  const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+  const key = 'setup-' + digest(saved.status.id).slice(0, 24);
+  const instance = path.join(base, key);
+  const changed = () => new Error('The handoff or prepared setup changed. Keep both instances and inspect the previous target and setup folder.');
+  const checkpoint = async (schema: string) => {
+    if (await directory(instance) !== instance) throw changed();
+    const root = await lstat(instance, { bigint: true });
+    const generation = digest(JSON.stringify([old, saved, workspace, port, schema, String(root.dev), String(root.ino), await inventory(instance)]));
+    return path.join(base, '.' + key + '-' + generation + '.json');
+  };
+  await checkSetupPort(port);
+  const candidates = (await readdir(base)).filter(name => name.startsWith('.' + key + '-') && name.endsWith('.json'));
+  let staged: string;
+  if (!await exists(instance)) {
+    if (candidates.length || await exists(previous)) throw changed();
+    // Concurrent callers compete for the same exclusive mkdir.
+    const schema = await createSetup(env, instance, port);
+    if (typeof output === 'string' && path.isAbsolute(output)) {
+      const emby = direction === 'to-emby';
+      const folder = path.relative(workspace, emby ? output : path.dirname(output));
+      if (validFolder(folder) && (emby || path.basename(output) === 'instance'))
+        await writeFile(path.join(instance, 'config', sourceHint), JSON.stringify({ direction, folder }),
+          { mode: 0o600, flag: 'wx', flush: true });
+    }
+    staged = await checkpoint(schema);
+    await publishProductionTarget(staged, { instancePath: instance, postgresSchema: schema,
+      storageConfigurationPath: null, postgresUrlEnvironment: 'MEDIAMANAGER_POSTGRES' }, { environment: env });
+  } else {
+    if (candidates.length !== 1) throw changed();
+    staged = path.join(base, candidates[0]);
   }
-  await publishProductionTarget(target, { instancePath: instance, postgresSchema: schema,
-    storageConfigurationPath: null, postgresUrlEnvironment: 'MEDIAMANAGER_POSTGRES' }, { environment: env });
-  return setupSelection(env, base, target);
+  const state = await lstat(staged);
+  if (!state.isFile() || state.size > 65536 || await realpath(staged) !== staged || process.platform !== 'win32' && (state.mode & 0o077))
+    throw changed();
+  const hash = await fileHash(staged);
+  const next = await readProductionTarget(staged);
+  if (next.instancePath !== instance || next.storageConfigurationPath !== null || next.postgresUrlEnvironment !== 'MEDIAMANAGER_POSTGRES'
+    || !/^media_[a-f0-9]{32}$/u.test(next.postgresSchema) || next.postgresSchema === selected.MEDIAMANAGER_POSTGRES_SCHEMA) throw changed();
+  const verify = async () => {
+    if (!(await lstat(target)).isFile() || await realpath(target) !== target || old !== await readFile(target, 'utf8') ||
+      JSON.stringify(saved) !== JSON.stringify(await offlineHandoff(source)) || staged !== await checkpoint(next.postgresSchema) ||
+      !(await lstat(staged)).isFile() || await realpath(staged) !== staged || await fileHash(staged) !== hash) throw changed();
+  };
+  await verify();
+  if (!await exists(previous)) await writeFile(previous, old, { mode: 0o600, flag: 'wx', flush: true });
+  const connectionString = env.MEDIAMANAGER_POSTGRES;
+  return { async publish() {
+    const settings = await inspectInstanceConfiguration(instance);
+    if (settings.configuration.IsStartupWizardCompleted || Number(settings.networkConfiguration?.InternalHttpPort) !== Number(port))
+      throw changed();
+    const db = await PostgresDatabase.open({ connectionString, schema: next.postgresSchema, deferRuntimeSchemaInitialization: true });
+    try {
+      const contract = await verifyProductionDatabaseContract(db, settings.serverId);
+      if (contract.mounts.length || (await db.rows('Users', { columns: ['Id'], limit: 1 })).length) throw changed();
+    } finally { await db.close(); }
+    await verify();
+    if (!(await lstat(previous)).isFile() || await realpath(previous) !== previous || await readFile(previous, 'utf8') !== old)
+      throw changed();
+    await rename(staged, target);
+    return setupSelection(env, base, target);
+  } };
 }
