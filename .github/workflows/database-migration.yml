@@ -260,16 +260,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker build --quiet - > "$RUNNER_TEMP/results/container-image.txt" <<'DOCKERFILE'
+          sudo apt-get install -y --no-install-recommends openssh-server openssh-client
+          docker build --quiet --build-arg MM_UID="$(id -u)" - > "$RUNNER_TEMP/results/container-image.txt" <<'DOCKERFILE'
           FROM ubuntu:24.04
+          ARG MM_UID
           RUN apt-get update && apt-get install -y --no-install-recommends \
             ca-certificates fonts-dejavu-core libicu74 libkrb5-3 libssl3t64 libsqlite3-0 libfontconfig1 \
-            libstdc++6 zlib1g libva2 libvdpau1 libdrm2 libx11-6 libgbm1 libgomp1
+            libstdc++6 zlib1g libva2 libvdpau1 libdrm2 libx11-6 libgbm1 libgomp1 openssh-client openssh-server \
+            && mkdir -p /run/sshd && useradd --non-unique --uid "$MM_UID" --gid users --no-create-home --home-dir /tmp --shell /bin/sh --password '*' mmtransfer
           DOCKERFILE
           export MEDIAMANAGER_CONTAINER_RUNTIME="$(cat "$RUNNER_TEMP/results/container-image.txt")"
           tap="$RUNNER_TEMP/results/container-handoff.tap"
           node --test --test-reporter=tap tools/ci/container-migration.ts | tee "$tap"
-          grep -Fxq '# pass 3' "$tap"
+          grep -Fxq '# pass 4' "$tap"
           grep -Fxq '# skipped 0' "$tap"
       - name: Build the previous reference and exchange stopped databases across generations
         shell: bash

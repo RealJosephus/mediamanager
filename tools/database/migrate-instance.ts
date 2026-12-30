@@ -59,7 +59,7 @@ export async function migrateInstance(argv: readonly string[], environment = pro
   const pg = schema && variable ? ['--schema', schema, '--postgres-url-env', variable] : [];
   const layout = await jellyfinLayout(source, returning, args, environment);
   const { paths, sqlite, serverId, roots, metadataMode } = layout;
-  await verifyMetadataVolume(layout.parent, serverId, paths.metadata, undefined, paths.config);
+  await verifyMetadataVolume(layout.parent, serverId, paths.metadata, undefined, paths.config, metadataMode === 'reuse' ? 'writer' : 'source');
   const volume = metadataMode === 'reuse' ? await metadataVolumeIdentity(paths.metadata!) : undefined;
   if (args['--expect-server-id'] && args['--expect-server-id'] !== serverId)
     throw new Error('The server identity changed. Review the installation again.');

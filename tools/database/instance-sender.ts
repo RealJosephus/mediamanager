@@ -21,7 +21,7 @@ const empty = (name: string): Source => ({ entry: { name, mode: 0o700, mtimeUs: 
 export async function reviewInstanceSource(source: string, greeting: InstanceGreeting) {
   const layout = await jellyfinLayout(source, true, {}, process.env);
   if (layout.serverId !== greeting.serverId) invalid();
-  await verifyMetadataVolume(layout.parent, layout.serverId, layout.paths.metadata, undefined, layout.paths.config);
+  await verifyMetadataVolume(layout.parent, layout.serverId, layout.paths.metadata, undefined, layout.paths.config, 'source');
   const library = await nativeLibraryRoots(layout.paths.data);
   if (library.unsupported || library.mounts.length !== greeting.libraries.length ||
     library.mounts.some(row => !greeting.libraries.includes(row.identityRoot) ||

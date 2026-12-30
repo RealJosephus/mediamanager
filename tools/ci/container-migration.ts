@@ -7,6 +7,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { nativeHandoff, type HandoffDeployment } from '../../tests/migration/native-handoff.ts';
 import { resolveNativeTools } from '../compat/native-process-inputs.ts';
+import { deliverInstallation } from './ssh-migration.ts';
 
 // Keep the designated Jellyfin build, isolated .NET installation and media
 // executables identical to the native test. The image provides only system
@@ -21,7 +22,7 @@ const write = (file: string) => ['--mount', 'type=bind,source=' + file + ',targe
 const docker = (...args: string[]) => execFileSync('docker', args, { timeout: 60000, encoding: 'utf8' }).trim();
 const present = (name: string) => docker('ps', '-aq', '--filter', 'name=^/' + name + '$');
 
-for (const [jellyfin, manager] of [['docker', 'native'], ['native', 'docker'], ['docker', 'docker']]) {
+for (const [jellyfin, manager] of [['native', 'native'], ['docker', 'native'], ['native', 'docker'], ['docker', 'docker']]) {
   test('Jellyfin ' + jellyfin + ' and MediaManager ' + manager + ' exchange the latest catalog and one artwork volume',
     { timeout: 300000 }, async t => {
       const containers: string[] = [];
@@ -39,7 +40,9 @@ for (const [jellyfin, manager] of [['docker', 'native'], ['native', 'docker'], [
         { env: { ...process.env, ...variables }, stdio: ['ignore', 'pipe', 'pipe'] });
         return { child, name };
       }
-      const deployment: HandoffDeployment = {};
+      const deployment: HandoffDeployment = {
+        delivery: source => deliverInstallation(t, runtime, manager === 'docker', jellyfin === 'docker', source),
+      };
       if (jellyfin === 'docker') deployment.reference = ({ movies, artwork }) => input => {
         assert.equal(input.dotnet, dotnet);
         assert.equal(input.args[0], dll);
@@ -81,7 +84,7 @@ for (const [jellyfin, manager] of [['docker', 'native'], ['native', 'docker'], [
         throw new Error('The managed container did not become ready');
       };
       await nativeHandoff(t, deployment);
-      assert.equal(containers.length, jellyfin === manager ? 4 : 2);
+      assert.equal(containers.length, (jellyfin === 'docker' ? 4 : 0) + (manager === 'docker' ? 2 : 0));
       for (const name of containers) assert.equal(present(name), '');
       t.diagnostic('Removed ' + containers.length + ' containers using ' + runtime);
     });

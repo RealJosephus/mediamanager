@@ -8,10 +8,10 @@ export const metadataVolumeMarker = '.mediamanager-metadata-volume.json';
 
 // Content changes during normal use. Check the directory itself, without
 // creating a sentinel in the user's artwork or accepting an empty remount.
-export async function metadataVolumeIdentity(folder: string) {
+export async function metadataVolumeIdentity(folder: string, accessMode: 'writer' | 'source' = 'writer') {
   const root = await directory(folder);
   if (root === path.parse(root).root) throw new Error('Use a dedicated metadata directory.');
-  await access(root, constants.W_OK | constants.R_OK);
+  await access(root, accessMode === 'source' ? constants.R_OK | constants.X_OK : constants.W_OK | constants.R_OK);
   const stat = await lstat(root, { bigint: true });
   if (!stat.ino) throw new Error('The metadata volume has no stable directory identity.');
   return createHash('sha256').update([stat.dev, stat.ino].join('/')).digest('hex');
@@ -25,7 +25,7 @@ export async function bindMetadataVolume(instance: string, serverId: string, ide
 }
 
 export async function verifyMetadataVolume(instance: string, serverId: string, folder?: string, expected?: string,
-  config = path.join(instance, 'config')) {
+  config = path.join(instance, 'config'), accessMode: 'writer' | 'source' = 'writer') {
   const marker = path.join(config, metadataVolumeMarker);
   const legacy = path.join(instance, metadataVolumeMarker);
   try {
@@ -38,8 +38,10 @@ export async function verifyMetadataVolume(instance: string, serverId: string, f
       expected = saved.identity;
     }
     if (expected === undefined) return;
-    if (!folder || await metadataVolumeIdentity(folder) !== expected) throw new Error();
+    if (!folder || await metadataVolumeIdentity(folder, accessMode) !== expected) throw new Error();
   } catch (cause) {
+    if (accessMode === 'source')
+      throw new Error('Reconnect the original metadata volume before copying this installation.', { cause });
     throw new Error('Reconnect the original writable metadata volume before opening this installation.', { cause });
   }
 }

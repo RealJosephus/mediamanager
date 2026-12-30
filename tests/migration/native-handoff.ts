@@ -24,6 +24,7 @@ type Volumes = { movies: string; artwork: string };
 export type HandoffDeployment = {
   reference?: (volumes: Volumes) => ReferenceLaunch;
   manager?: (volumes: Volumes, environment: NodeJS.ProcessEnv, port: number) => Promise<{ close(): Promise<void> }>;
+  delivery?: (source: Volumes & { instance: string; schema: string; serverId: string; work: string }) => Promise<string>;
 };
 
 export async function nativeHandoff(t: TestContext, deployment: HandoffDeployment = {}) {
@@ -172,7 +173,28 @@ export async function nativeHandoff(t: TestContext, deployment: HandoffDeploymen
   } finally { await restarted.stop(); }
   await restarted.assertStopped();
   const digest = await fileHash(db(returned.instancePath));
-  await visit(returned.instancePath, true);
+  const latest = await visit(returned.instancePath, true);
+  if (deployment.delivery) {
+    const local = await inventory(artwork, { attributes: true });
+    const target = await deployment.delivery({ ...volumes, ...latest, serverId, work });
+    const metadata = path.join(target, 'data/metadata');
+    assert.equal((await inspectInstanceConfiguration(target)).metadataPath, metadata);
+    assert.deepEqual((await inventory(metadata)).members, local.members);
+    const launchRemote = deployment.reference?.({ movies, artwork: metadata });
+    for (const cold of [false, true]) {
+      const remote = await startNative(target, port, token, { evidenceDirectory: work,
+        evidenceName: cold ? 'remote-restart' : 'remote-receipt', launch: launchRemote });
+      try {
+        if (!cold) {
+          await check(id, 180, false, true);
+          await write(id, 210, true, 'blue');
+        }
+        await check(id, 210, true, false);
+      } finally { await remote.stop(); }
+      await remote.assertStopped();
+    }
+    assert.deepEqual(await inventory(artwork, { attributes: true }), local);
+  }
   assert.equal(await fileHash(db(returned.instancePath)), digest);
   assert.equal(await fileHash(db(original)), originalDigest);
   assert.deepEqual(await inventory(movies), files);
