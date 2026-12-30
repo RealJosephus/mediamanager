@@ -10,6 +10,7 @@ import { PostgresDatabase } from '../../src/database/postgres.js';
 import { databaseDigest } from '../../src/migration/database-transfer.js';
 import { directory, fileHash, inside } from '../../src/migration/emby/files.js';
 import { rebaseSystemConfiguration } from '../../src/migration/instance-system-configuration.js';
+import { mediaFoldersUnchanged, reviewMediaDirectory } from '../../src/migration/library-storage-plan.js';
 import { createSqliteExportPathProjector, rewritePathCells } from '../../src/migration/sqlite-export-paths.js';
 import { verifyProductionDatabaseContract, type ProductionEnvironment } from '../../src/production-target.js';
 import type { StorageConfiguration } from '../../src/storage-bootstrap.js';
@@ -115,6 +116,18 @@ export async function reviewRecovery(env: ProductionEnvironment, workspace: stri
       (old.purpose ?? 'library') === (next.purpose ?? 'library') && old.identityRoot === next.identityRoot &&
       (old.style ?? 'posix') === (next.style ?? 'posix') && (old.caseSensitive ?? true) === (next.caseSensitive ?? true))))
       throw new ReviewError('mounts');
+    const media = [];
+    for (const prefix of definition.prefixes.filter(row => !row.purpose || row.purpose === 'library')) {
+      const mount = definition.mounts.find(row => row.path === prefix.accessRoot);
+      const provider = definition.instances.find(row => row.id === mount?.instanceId);
+      if (!mount || !provider) throw new ReviewError('mounts');
+      if (provider.type !== 'local') continue;
+      const folder = provider.config.root;
+      if (typeof folder !== 'string' || !path.isAbsolute(folder)) throw new ReviewError('mounts');
+      const checked = await reviewMediaDirectory(folder);
+      if (!checked.directoryId) throw new ReviewError('mounts');
+      media.push(checked);
+    }
     const encrypted = [...definition.instances, ...definition.streamProxies ?? []].some(row => row.credentials &&
       Object.keys(row.credentials).length);
     const key = encrypted ? await privateKey(env.MEDIAMANAGER_RECOVERY_KEY ||
@@ -124,7 +137,7 @@ export async function reviewRecovery(env: ProductionEnvironment, workspace: stri
       serverId, bytes, folders: definition.prefixes.filter(row => !row.purpose || row.purpose === 'library').length,
       replacement: !!replacement };
     if (await archive.currentRevision() !== revision) throw new ReviewError('changed');
-    return { source, revision, summary, output, schema, serverId, files, roots, definition, key, network, listener,
+    return { source, revision, summary, output, schema, serverId, files, roots, definition, key, network, listener, media,
       original: { programData, metadata }, target: { programData: programDataPath, metadata: metadataPath } };
   });
 }
@@ -171,6 +184,7 @@ export async function executeRecovery(plan: RecoveryPlan, env: ProductionEnviron
   const { source, output, schema, serverId, revision } = plan;
   const connectionString = env.MEDIAMANAGER_POSTGRES;
   if (!connectionString) throw invalid();
+  if (!await mediaFoldersUnchanged(plan.media)) throw new ReviewError('mounts');
   const stage = await mkdtemp(path.join(path.dirname(output), '.restore-'));
   let created = false, verified = false, db: PostgresDatabase | undefined;
   try {

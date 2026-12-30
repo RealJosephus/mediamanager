@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstat, open, readFile, realpath, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { inspectInstanceConfiguration } from '../../src/configuration.js';
@@ -107,8 +107,12 @@ export async function planActivation(selector: string, env: ProductionEnvironmen
     if (JSON.stringify(await verifyAccounts()) !== JSON.stringify(accounts)) throw new ReviewError('changed');
     if (!await mediaFoldersUnchanged(media)) throw new ReviewError('mounts');
   };
+  // Only the server keeps this check. A new process must verify the original
+  // selector, target files and account set before presenting the switch again.
+  const generationId = createHash('sha256').update(JSON.stringify([selected, captured, next, accounts])).digest('hex');
+  const resume = { generationId, media, loginAccountIds: result.loginAccountIds };
   return {
-    summary, verify,
+    summary, verify, resume,
     async prepare(failed: () => void): Promise<MigrationActivation> {
       await verify();
       const staged = path.join(path.dirname(selector), '.' + randomUUID() + '.json');

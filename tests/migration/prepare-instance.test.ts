@@ -12,6 +12,7 @@ import { startProductionInstance } from '../../src/main.js';
 import { SystemLifecycle } from '../../src/system/lifecycle.js';
 import { createMigrationService } from '../../tools/database/migration-service.ts';
 import { executeRecovery, reviewRecovery } from '../../tools/database/recover-backup.ts';
+import { setupResume } from '../../tools/database/setup-resume.ts';
 import { serverSelection } from '../../tools/database/first-start.ts';
 import { planActivation } from '../../tools/database/migration-switch.ts';
 import { planStorage } from '../../tools/database/plan-storage.ts';
@@ -725,6 +726,31 @@ test('a new production instance completes startup and keeps its identity and acc
     assert.notEqual(recovered.output, instance);
     await check(recovered.output, recovered.schema, false, recovered.storage);
     assert.equal(await fileHash(archive), hash);
+    const selector = path.join(work, 'before-switch.json');
+    await writeFile(selector, JSON.stringify({ instancePath: instance, postgresSchema: first,
+      postgresUrlEnvironment: 'MEDIAMANAGER_POSTGRES', storageConfigurationPath: null }), { flag: 'wx', mode: 0o600 });
+    const listener = path.join(recovered.output, 'config/network.xml');
+    await writeFile(listener, settings);
+    const activation = await planActivation(selector, selected, recovered, work, undefined, [], true);
+    assert.ok(activation);
+    const id = randomUUID(), direction = 'from-backup', status = { action: 'status', direction };
+    const resume = setupResume(selected, selector, work);
+    await resume.save({ id, direction, result: { state: 'done', receipt: recovered }, activation, expires: Date.now() + 60000 });
+    const secret = (await resume.load())!.code;
+    const control = createMigrationService(selected, selector);
+    const owner = 'setup:' + randomUUID();
+    assert.deepEqual((await control.request(owner, status, undefined, true)).body, { problem: 'resume' });
+    assert.deepEqual((await control.request(owner, { ...status, resume: randomUUID() })).body, { problem: 'resume-denied' });
+    await writeFile(listener, settings + '\n');
+    assert.deepEqual((await control.request(owner, { ...status, resume: secret })).body, { problem: 'changed' });
+    await writeFile(listener, settings);
+    const resumed = await control.request(owner, { ...status, resume: secret });
+    assert.equal((resumed.body as { id: string }).id, id);
+    assert.equal(JSON.stringify(resumed.body).includes(secret), false);
+    assert.deepEqual((await control.request('setup:another', { ...status, resume: secret }, undefined, true)).body,
+      { problem: 'resume-denied' });
+    await control.request(owner, { action: 'acknowledge', id, direction });
+    assert.equal(await resume.load(), undefined);
   }
   // A fresh MediaManager server has no sealed Emby origin. An operator
   // can provide the stopped installation in the workspace from Client.

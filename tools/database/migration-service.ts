@@ -12,15 +12,16 @@ import { directory, exists, inside, readEmbyImportManifest } from '../../src/mig
 import { describePlan, executeMigration, installationChoices, planMigration, ReviewError, reviewAccounts, reviewEmptyFolders, reviewFolders, storageRecovery } from './migration-plan.ts';
 import type { Input, Job } from './migration-plan.ts';
 import { executeRecovery, reviewRecovery, type RecoveryPlan } from './recover-backup.ts';
+import { setupResume } from './setup-resume.ts';
 
 type Plan = Awaited<ReturnType<typeof planMigration>>;
 type Review = { id: string; input: Input; plan: Plan; expires: number; owner: string };
-type Task = { id: string; owner: string; direction: string; result: Job; expires: number;
+type Task = { id: string; owner: string; direction: string; result: Job; expires: number; resumable?: boolean;
   recheck?: () => Promise<boolean>;
   activation?: Awaited<ReturnType<typeof planActivation>> };
 const life = 15 * 60_000;
 const setupFields = new Map<string, string[]>([
-  ['status', []], ['review', ['name', 'source', 'installation', 'compact', 'reuse', 'stopped']],
+  ['status', ['resume']], ['review', ['name', 'source', 'installation', 'compact', 'reuse', 'stopped']],
   ['folders', ['id', 'paths']], ['execute', ['id', 'confirm', 'maintenance', 'exclusive', 'allowEmpty']],
   ['recheck', ['id', 'confirm']], ['cancel', ['id']], ['acknowledge', ['id']],
   ['activate', ['id', 'confirm', 'serverId', 'remote']],
@@ -75,6 +76,11 @@ export function createMigrationService(environment: ProductionEnvironment, selec
   let recovery: { id: string; owner: string; plan: RecoveryPlan; expires: number } | undefined;
   let queued: (() => Promise<MigrationActivation | void>) | undefined;
   const setups = new Map<string, number>();
+  const resume = setupResume(env, selector, args['--workspace']);
+  async function remember(active: Task) {
+    active.expires = Date.now() + 2 * life;
+    if (active.owner.startsWith('setup:')) active.resumable = await resume.save(active).catch(() => false);
+  }
 
   function matchingOwner(plan: Plan, local?: LocalMigrationOwner) {
     if (plan.direction !== 'from-emby' || !local) return;
@@ -155,9 +161,40 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           return problem('request');
         for (const [key, until] of setups) if (until <= Date.now()) setups.delete(key);
         if (!setups.has(owner) && task?.owner !== owner && !(openSetup && input.action === 'status')) return problem('changed');
-        if (task && task.owner !== owner) return problem('active');
         if (!setups.has(owner) && setups.size >= 64 && task?.owner !== owner) return problem('active');
         setups.set(owner, Date.now() + 2 * life);
+        if (input.action === 'status' && task?.owner !== owner && (!task || task.resumable)) {
+          busy = true;
+          try {
+            const saved = await resume.load();
+            if (saved) {
+              if (saved.direction !== input.direction || task && task.id !== saved.id) return problem('active');
+              if (input.resume === undefined) return problem('resume');
+              if (typeof input.resume !== 'string' || input.resume !== saved.code) return problem('resume-denied');
+              const next: Task = task ?? { id: saved.id, direction: saved.direction, owner, expires: saved.expires,
+                result: { state: 'done', receipt: saved.receipt }, activation: await resume.reopen(saved) };
+              await next.activation?.verify();
+              if (!await resume.save(next)) return problem('changed');
+              setups.delete(next.owner);
+              next.resumable = true;
+              next.owner = owner;
+              task = next;
+              setups.set(owner, saved.expires);
+            } else if (input.resume !== undefined) return problem('changed');
+          } catch (error) { return problem(issue(error)); }
+          finally { busy = false; }
+        }
+        if (task && task.owner !== owner) return problem('active');
+        if (input.action === 'review' && !task) {
+          busy = true;
+          try { if (await resume.load()) return problem('active'); }
+          catch (error) { return problem(issue(error)); }
+          finally { busy = false; }
+          // A new review can supersede an abandoned preview. It cannot
+          // execute the old plan and never displaces a running operation.
+          if (pending?.owner.startsWith('setup:') && pending.owner !== owner) pending = undefined;
+          if (recovery && recovery.owner !== owner) recovery = undefined;
+        }
         if (input.action === 'review' && input.source && (typeof input.source !== 'string' ||
           path.isAbsolute(input.source) || input.source.split(/[\\/]/u).some(part => !part || part === '..' || part === '.')))
           return problem('source');
@@ -165,7 +202,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
       }
       if (input.action === 'status') {
         if (task) return task.owner === owner ? { body: { id: task.id, direction: task.direction,
-          activation: task.activation?.summary, ...task.result } } : problem('active');
+          activation: task.activation?.summary, ...task.resumable && { resumable: true }, ...task.result } } : problem('active');
         if (restore) return selector ? { body: { state: 'idle' } } : problem('backup-managed');
         try {
           const template = input.direction === 'to-emby' && !await readEmbyImportManifest(instance);
@@ -187,12 +224,19 @@ export function createMigrationService(environment: ProductionEnvironment, selec
         busy = true;
         try {
           if (!await active.recheck()) return problem('mounts');
+          await remember(active);
           return { body: { id: active.id, direction: active.direction, activation: active.activation?.summary, ...active.result } };
         } catch (error) { return problem(issue(error)); }
         finally { active.expires = Date.now() + 2 * life; busy = false; }
       }
       if (input.action === 'acknowledge') {
         if (!task || task.result.state === 'running' || task.owner !== owner || input.id !== task.id) return problem('changed');
+        if (task.resumable) {
+          busy = true;
+          try { await resume.clear(task.id); }
+          catch (error) { return problem(issue(error)); }
+          finally { busy = false; }
+        }
         task = undefined;
         setups.delete(owner);
         return { body: { state: 'idle' } };
@@ -226,7 +270,13 @@ export function createMigrationService(environment: ProductionEnvironment, selec
               busy = false;
             };
             queued = async () => {
-              try { return await activation.prepare(failed); }
+              try {
+                const change = await activation.prepare(failed);
+                return { ...change, async commit() {
+                  await change.commit();
+                  if (active.resumable) await resume.clear(active.id).catch(() => undefined);
+                } };
+              }
               catch { failed(); }
             };
           },
@@ -269,11 +319,11 @@ export function createMigrationService(environment: ProductionEnvironment, selec
               queued = async () => {
                 try {
                   const receipt = await executeRecovery(plan, env);
-                  active.activation = await planActivation(selector, env, receipt, args['--workspace'], undefined, [], true);
+                  active.activation = await planActivation(selector, env, receipt, args['--workspace'], undefined, plan.media, true);
                   active.result = active.activation ? { state: 'done', receipt } : { state: 'failed', receipt, problem: 'changed' };
                 } catch (error) {
                   active.result = { state: 'failed', problem: issue(error) };
-                } finally { active.expires = Date.now() + 2 * life; }
+                } finally { await remember(active); }
               };
             },
           } };
@@ -347,7 +397,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
               } finally {
                 delete input.password;
                 delete input.repeat;
-                active.expires = Date.now() + 2 * life;
+                await remember(active);
               }
             };
           },

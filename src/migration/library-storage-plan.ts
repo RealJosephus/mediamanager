@@ -106,6 +106,12 @@ async function mediaDirectoryId(root: string) {
 
 export type ReviewedMediaFolder = { root: string; status: string; directoryId?: string };
 
+export async function reviewMediaDirectory(root: string): Promise<ReviewedMediaFolder> {
+  const status = await checkFolder(root);
+  const directoryId = status === 'readable' || status === 'empty' ? await mediaDirectoryId(root) : undefined;
+  return { root, status, directoryId };
+}
+
 // A mount can disappear during a long conversion or while the administrator
 // reviews the result. A directory at the same path may now be a different one.
 export async function mediaFoldersUnchanged(folders: readonly ReviewedMediaFolder[]) {
