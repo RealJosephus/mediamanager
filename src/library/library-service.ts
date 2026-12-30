@@ -1675,7 +1675,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   }: Pick<VisibilityCheckOptions, "skipRelatedNameCheck" | "checkStandaloneParents"> & { signal?: AbortSignal } = {}): Promise<readonly Item[]> {
     signal?.throwIfAborted();
     if (!user || !items.length) return items;
-    if (checkStandaloneParents) return this.#filterPostgresStandaloneBatch(db, items, user, state);
+    if (checkStandaloneParents) return this.#filterPostgresStandaloneBatch(db, items, user, state, signal);
     const boxSetIds = items.filter(item => item.Type === 'BoxSet').map(item => item.Id);
     const linkTypes = boxSetIds.length ? await queryPostgresLinkTypes(db, boxSetIds, { signal }) : new Map();
     const modernBoxSets = new Set(items.filter(item => item.Type === 'BoxSet'
@@ -1745,13 +1745,15 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return items.filter(item => visible.has(idKey(item.Id)));
   }
 
-  async #filterPostgresStandaloneBatch<Item extends RatedItem>(db: PostgresDatabase, items: readonly Item[], user: LibraryUser | null | undefined, state: LibraryQueryState): Promise<readonly Item[]> {
+  async #filterPostgresStandaloneBatch<Item extends RatedItem>(db: PostgresDatabase, items: readonly Item[], user: LibraryUser | null | undefined,
+    state: LibraryQueryState, signal?: AbortSignal): Promise<readonly Item[]> {
+    signal?.throwIfAborted();
     if (!user || !items.length) return items;
     const selected: Item[] = [];
     for (let offset = 0; offset < items.length; offset += 128) {
       const page = items.slice(offset, offset + 128);
       const boxSetIds = page.filter(item => item.Type === 'BoxSet').map(item => item.Id);
-      const linkTypes = boxSetIds.length ? await queryPostgresLinkTypes(db, boxSetIds) : new Map();
+      const linkTypes = boxSetIds.length ? await queryPostgresLinkTypes(db, boxSetIds, { signal }) : new Map();
       const modern = page.map(item => item.Type === 'BoxSet'
         && !isLegacyBoxSet(item, linkTypes.has(idKey(item.Id)), this.options.programDataPath));
       const modernVisibility = new Map<number, ItemVisibilityResult>(), playlistAccess = new Map<number, ItemVisibilityResult>();
@@ -1774,6 +1776,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
           const visible = await readMany();
           for (const [index, position] of positions.entries()) outcomes.set(position, { visible: visible[index] });
         } catch (batchFailure) {
+          signal?.throwIfAborted();
           if (positions.length === 1) {
             outcomes.set(positions[0], { failed: true, failure: batchFailure }); return outcomes;
           }
@@ -1791,6 +1794,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       };
       const resolveCollectionFolders = this.#collectionFolderResolver(state);
       for (let index = 0; index < page.length; index++) {
+        signal?.throwIfAborted();
         const item = page[index];
         // Modern BoxSet.IsVisibleStandalone calls IsVisible directly. Reuse
         // one bounded query across intervening ordinary items, then consume
@@ -3566,16 +3570,19 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
 
   /** Visit hydrated children in native order while their linked records are live. */
   async visitItemList(input: RequestQuery & { PlayedFolderScope?: ItemQueryOptions['playedFolderScope'] },
-    { user = null, embyClient = false, checkParentAccess = true }: UserQueryOptions & { embyClient?: boolean; checkParentAccess?: boolean },
+    { user = null, embyClient = false, checkParentAccess = true, signal }: UserRequestOptions & { embyClient?: boolean; checkParentAccess?: boolean },
     visitNativePage: (items: readonly NativeItemEntity[]) => Promise<void>) {
     // Keep PlayedFolderScope out of the public binder, applying its predicate in SQL.
     const { PlayedFolderScope: playedFolderScope = null, ...publicInput } = input;
     const result = await this.#queryItems(publicInput, { user, fromUserViewChildren: true, playedFolderScope,
-      checkParentAccess, embyClient, visitNativePage }, false);
+      checkParentAccess, embyClient, visitNativePage, signal }, false);
     // Virtual menus and the plain user root can return native children directly.
     const items = failureProperty(result, 'Items');
     if (!Array.isArray(items) || !items.every(isNativeItemEntity)) throw new TypeError('An internal item list requires native entities.');
-    for (let start = 0; start < items.length; start += 128) await visitNativePage(items.slice(start, start + 128));
+    for (let start = 0; start < items.length; start += 128) {
+      signal?.throwIfAborted();
+      await visitNativePage(items.slice(start, start + 128));
+    }
   }
 
   /** Consume an internal item query relationally after its normal dispatch and
@@ -4482,8 +4489,8 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return this.#getItemByName(name, nativeStudioIdentity, 'Studio', 'MediaBrowser.Controller.Entities.Studio');
   }
 
-  getMusicGenre(name: string | null) {
-    return this.#getItemByName(name, nativeMusicGenreIdentity, 'MusicGenre', 'MediaBrowser.Controller.Entities.Audio.MusicGenre');
+  getMusicGenre(name: string | null, signal?: AbortSignal) {
+    return this.#getItemByName(name, nativeMusicGenreIdentity, 'MusicGenre', 'MediaBrowser.Controller.Entities.Audio.MusicGenre', { signal });
   }
 
   getYear(year: unknown) {
@@ -4496,11 +4503,14 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
 
   async #getItemByName<Name extends string | null>(name: Name,
     identify: (name: Name, options: CurrentLibraryOptions) => { Id: string; Path: string }, type: string, nativeType: string,
-    { onCreated }: { onCreated?: () => unknown } = {}): Promise<NativeItemEntity> {
+    { onCreated, signal }: { onCreated?: () => unknown; signal?: AbortSignal } = {}): Promise<NativeItemEntity> {
+    signal?.throwIfAborted();
     const identity = identify(name, this.options);
     return this.store.serializeWrites(async db => {
-      const existing = this.itemCreation ? await this.itemCreation.getItemById(identity.Id)
-        : mapRecord((await loadPostgresRowsByIds(db, [identity.Id]))[0]);
+      const existing = this.itemCreation ? await this.itemCreation.getItemById(identity.Id, { signal })
+        : mapRecord((await loadPostgresRowsByIds(db, [identity.Id], { signal }))[0]);
+      // Once creation starts the directory and native item belong to the library.
+      signal?.throwIfAborted();
       if (existing?.Type === type) {
         existing.Path = this.options.expandPath?.(existing.Path) ?? existing.Path;
         return existing;
@@ -4520,21 +4530,22 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   }
 
   async queryInstantMix(input: InstantMixRequest = {},
-    { user = null, playlistOnly = false, beforeProjection }: ProjectionRequestOptions & { playlistOnly?: boolean } = {}) {
+    { user = null, playlistOnly = false, beforeProjection, signal }: ProjectionRequestOptions & { playlistOnly?: boolean } = {}) {
+    signal?.throwIfAborted();
     return this.#runWithStates(async db => {
       let source = null;
       if (input.genreName === undefined) {
         if (!nonemptyId(input.itemId)) throw libraryError(400, 'Error processing request.');
         try {
           if (this.itemCreation) {
-            source = await this.itemCreation.getItemById(input.itemId);
+            source = await this.itemCreation.getItemById(input.itemId, { signal });
             if (source && user && source.Type !== 'UserRootFolder') {
               const state = await this.#loadPostgresItemState(db,
-                [source.Id, source.ParentId, source.OwnerId].filter(nonemptyId), user, { includeUserData: false });
+                [source.Id, source.ParentId, source.OwnerId].filter(nonemptyId), user, { includeUserData: false, signal });
               if (!await this.#postgresStandaloneVisible(db, source, user, state)) source = null;
             }
             if (!source) throw libraryError(404, 'Item not found.');
-          } else source = await this.getItemRecord(input.itemId, { user });
+          } else source = await this.getItemRecord(input.itemId, { user, signal });
         }
         catch (error) {
           if (failureProperty(error, 'status') === 404) Object.assign(Object(error), { instantMixNotFound: true });
@@ -4544,20 +4555,24 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
           throw Object.assign(libraryError(404, 'Item not found.'), { instantMixNotFound: true });
         }
       }
-      const mixed = source ? await queryPostgresInstantMix(db, this, source, user)
-        : await queryPostgresInstantMixGenres(db, this, [input.genreName ?? null], user);
+      const mixed = source ? await queryPostgresInstantMix(db, this, source, user, { signal })
+        : await queryPostgresInstantMixGenres(db, this, [input.genreName ?? null], user, { signal });
+      signal?.throwIfAborted();
       const total = mixed.length;
       const selected = input.limit === undefined ? mixed : mixed.slice(0, Math.max(0, input.limit));
       if (!selected.length) return { Items: [], TotalRecordCount: total, StartIndex: 0 };
       beforeProjection?.();
-      const state = await this.#loadPostgresItemState(db, selected.map(item => item.Id), user);
+      const state = await this.#loadPostgresItemState(db, selected.map(item => item.Id), user, { signal });
       const options = dtoOptions(input);
       const items = selected.map(item => state.byId.get(idKey(item.Id)) ?? item);
       await this.#prefetchPostgresDtos(items, state, user, options);
       const dtos = [];
-      for (const item of items) dtos.push(await projectItem(item, state, user, options, this.options));
+      for (const item of items) {
+        signal?.throwIfAborted();
+        dtos.push(await projectItem(item, state, user, options, this.options));
+      }
       return { Items: dtos, TotalRecordCount: total, StartIndex: 0 };
-    }, { channelItems: requestsItemField(input, 'CanDelete') });
+    }, { signal, channelItems: requestsItemField(input, 'CanDelete') });
   }
 
   async queryResumeItems(input: RequestQuery = {}, { user, activeItemIds = [], emby, signal = emby?.signal }:
@@ -4880,17 +4895,19 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     });
   }
 
-  async filterPlaybackItems<Item extends Pick<NativeItemEntity, 'Id'>>(database: PostgresDatabase, items: readonly Item[], user: LibraryUser | null | undefined): Promise<readonly Item[]> {
+  async filterPlaybackItems<Item extends Pick<NativeItemEntity, 'Id'>>(database: PostgresDatabase, items: readonly Item[],
+    user: LibraryUser | null | undefined, signal?: AbortSignal): Promise<readonly Item[]> {
+    signal?.throwIfAborted();
     if (!user || !items.length) return items;
-    const navigationRows = await loadPostgresNavigationRows(database), allowed = new Set();
+    const navigationRows = await loadPostgresNavigationRows(database, undefined, { signal }), allowed = new Set();
     const ids = [...new Set(items.map(item => idKey(item.Id)))];
     for (let offset = 0; offset < ids.length; offset += 128) {
       const page = ids.slice(offset, offset + 128);
       const state = await this.#loadPostgresItemState(database, page, user,
-        { navigationRows, includeUserData: false, includeFolderStats: false });
+        { navigationRows, includeUserData: false, includeFolderStats: false, signal });
       await withCleanup(async () => {
         const candidates = page.map(id => state.byId.get(id)).filter(hasItem);
-        const visible = await this.#filterPostgresStandaloneBatch(database, candidates, user, state);
+        const visible = await this.#filterPostgresStandaloneBatch(database, candidates, user, state, signal);
         for (const item of visible) allowed.add(idKey(item.Id));
       }, [() => state.dispose({ session: database })], 'Playback visibility cleanup failed.');
     }

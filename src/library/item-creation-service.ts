@@ -24,7 +24,7 @@ type RepositoryState = LibraryState<PostgresDatabase>;
 type ProjectPath = (path: string | null | undefined) => string | null | undefined;
 type CreationLibrary = Parameters<typeof rootCollectionType<RepositoryState>>[0] & {
   options: Pick<MetadataLibraryRuntimeOptions, 'configuration' | 'expandPath'>;
-  load(db: PostgresDatabase, user: null, options: Omit<MetadataLibraryLoadOptions, 'expandPath'> & { expandPath?: ProjectPath }): Work<RepositoryState>;
+  load(db: PostgresDatabase, user: null, options: Omit<MetadataLibraryLoadOptions, 'expandPath'> & { expandPath?: ProjectPath; signal?: AbortSignal }): Work<RepositoryState>;
   reportItemAdded(item: NativeItemEntity, parent?: NativeItemEntity | null): void;
   reportItemRemoved(item: NativeItemEntity, parent?: NativeItemEntity | null): void;
 };
@@ -32,7 +32,7 @@ type ItemContextLoader = {
   (id: string, options?: MetadataLoadOptions & { forItemSave?: boolean }): Work<LibraryMetadataContext>;
   getPeople?(item: NativeItemEntity): Work<readonly import('../metadata/contracts.js').MetadataPerson[]>;
 };
-type LookupOptions = { expandPath?: ProjectPath; [onItemResolved]?(item: NativeItemEntity): void };
+type LookupOptions = { expandPath?: ProjectPath; signal?: AbortSignal; [onItemResolved]?(item: NativeItemEntity): void };
 type ItemWriteOptions = { signal?: AbortSignal; creationIntent?: MetadataCreationIntent; paths?: MetadataPathScope };
 interface ItemCreationOptions {
   store: MetadataStore;
@@ -128,25 +128,28 @@ export class ItemCreationService {
 
   unregisterItem(id: unknown) { this.#registered.delete(idKey(id)); }
 
-  async getItemById(id: unknown, { expandPath = this.library.options.expandPath ?? identityPath, [onItemResolved]: resolved }: LookupOptions = {}) {
+  async getItemById(id: unknown, { expandPath = this.library.options.expandPath ?? identityPath, signal, [onItemResolved]: resolved }: LookupOptions = {}) {
+    signal?.throwIfAborted();
     const key = idKey(id);
     const cached = this.#registered.get(key);
     if (cached) { resolved?.(cached); return cached; }
     const item = await this.store.run(async db => {
-      const rows = await loadPostgresRowsByIds(db, [id]);
+      const rows = await loadPostgresRowsByIds(db, [id], { signal });
       if (!rows.length) return null;
       const state = await this.library.load(db, null,
-        { includeUserData: false, includeFolderLinks: false, includeLinkGraph: false, expandPath, baseRows: rows });
+        { includeUserData: false, includeFolderLinks: false, includeLinkGraph: false, expandPath, baseRows: rows, signal });
       const stored = state.byId.get(key);
       if (!stored) { await state.dispose({ session: db }); return null; }
       let folderLinks: Awaited<ReturnType<PostgresLinkedChildrenStore['load']>> | undefined;
       // Library loading has already hydrated the complete ordered images,
       // metadata locks, trailer types and user data on this stored entity.
       try { const relations: NonNullable<Parameters<typeof hydrateNativeItemEntity>[1]> = {
-        ...(VIDEO_TYPES.has(stored.Type) ? { videoLinks: (await db.rows('LinkedChildren', { where: { ParentId: stored.Id, ChildType: 3 },
+        ...(VIDEO_TYPES.has(stored.Type) ? { videoLinks: (await db.rows('LinkedChildren', { signal, where: { ParentId: stored.Id, ChildType: 3 },
           orderBy: [{ column: 'SortOrder', direction: 'ASC' }] })).map(link => ({ ItemId: link.ChildId, Type: Number(link.ChildType) })) } : {})
       };
+      signal?.throwIfAborted();
       if (nativeItemDescriptor(stored.NativeType).family === 'folder') relations.linkedChildren = folderLinks = await this.linkedChildren.load(db, stored.Id);
+      signal?.throwIfAborted();
       return hydrateNativeItemEntity(stored, relations);
       } catch (error) {
         if (folderLinks) this.linkedChildren.queueRelease(folderLinks);

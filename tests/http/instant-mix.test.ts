@@ -283,6 +283,19 @@ test('postgres: genre ID selectors match native LibraryManager and SQLite persis
       throw Error('view traversal failed');
     }, () => assert.fail('an incomplete traversal must never run the random selection')), /view traversal failed/);
     assert.deepEqual(lookups, ['Róck', 'Unavailable', 'New genre']);
+    const owner = new AbortController();
+    const visited: string[] = [];
+    let selected = false;
+    await assert.rejects(withMusicGenreSelector(db, {
+      async getMusicGenre(name, signal) {
+        assert.equal(signal, owner.signal);
+        visited.push(name);
+        owner.abort(Error('listener disconnected'));
+        throw Error('lookup interrupted');
+      },
+    }, append => append(['First', 'Second']), () => { selected = true; }, owner.signal), /listener disconnected/);
+    assert.deepEqual(visited, ['First']);
+    assert.equal(selected, false);
     assert.deepEqual((await db.client.query(`SELECT relname FROM pg_class WHERE relnamespace = pg_my_temp_schema()
       AND relname LIKE 'mm_mix_%'`)).rows, []);
   });

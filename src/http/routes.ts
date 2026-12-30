@@ -80,7 +80,7 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   querySeriesEpisodes(input: DomainQuery, options: UserOptions & { isApiKey?: boolean; signal: AbortSignal }): unknown;
   querySeriesSeasons(input: DomainQuery, options: ProjectionOptions & { signal: AbortSignal }): unknown;
   querySimilarItems(input: DomainQuery, options: ProjectionOptions & { signal: AbortSignal; embyClient?: boolean }): unknown;
-  queryInstantMix(input: DomainQuery, options: ProjectionOptions & { playlistOnly: boolean }): unknown;
+  queryInstantMix(input: DomainQuery, options: ProjectionOptions & { playlistOnly: boolean; signal: AbortSignal }): unknown;
   queryItemFilters(input: DomainQuery, options: UserOptions & { legacy?: boolean; signal: AbortSignal }): unknown;
   queryNamedItems(kind: string, input: DomainQuery, options: UserOptions & { autoMusicGenre?: boolean; itemValueTypes?: number[]; signal: AbortSignal }): unknown;
   queryNamedPrefixes(kind: string, input: DomainQuery, options: UserOptions & { autoMusicGenre?: boolean; itemValueTypes?: number[]; signal: AbortSignal }): unknown;
@@ -879,7 +879,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       throw error;
     }
   }, { abortOnDisconnect: true });
-  const instantMix = async (context: UserContext, { genreName, queryId = false, playlistOnly = false }:
+  const instantMix = async (context: RouteContext, { genreName, queryId = false, playlistOnly = false }:
     { genreName?: string; queryId?: boolean; playlistOnly?: boolean } = {}) => {
     if (queryId && query(context, 'id') === '') throw new BindingError('id', "The value '' is invalid.");
     const input = {
@@ -888,17 +888,17 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     };
     if (queryId && (!('itemId' in input) || input.itemId === undefined)) throw new BindingError('id', 'The id field is required.');
     const user = await optionalRequestUser(context);
-    try { return await library.queryInstantMix(input, { user, playlistOnly,
+    try { return await library.queryInstantMix(input, { user, playlistOnly, signal: context.signal,
       beforeProjection: () => requireSupportedDtoFields(input, 'InstantMix') }); }
     catch (error) { if (failureProperty(error, 'instantMixNotFound')) return notFound(); throw error; }
   };
   add('GET', ['/Songs/{itemId}/InstantMix', '/Albums/{itemId}/InstantMix',
-    '/Artists/{itemId}/InstantMix', '/Items/{itemId}/InstantMix'], context => instantMix(context));
-  add('GET', '/Playlists/{itemId}/InstantMix', context => instantMix(context, { playlistOnly: true }));
+    '/Artists/{itemId}/InstantMix', '/Items/{itemId}/InstantMix'], context => instantMix(context), { abortOnDisconnect: true });
+  add('GET', '/Playlists/{itemId}/InstantMix', context => instantMix(context, { playlistOnly: true }), { abortOnDisconnect: true });
   add('GET', '/MusicGenres/{name}/InstantMix', context => instantMix(context, {
     genreName: requireMember(context.params, 'name'),
-  }));
-  add('GET', ['/Artists/InstantMix', '/MusicGenres/InstantMix'], context => instantMix(context, { queryId: true }));
+  }), { abortOnDisconnect: true });
+  add('GET', ['/Artists/InstantMix', '/MusicGenres/InstantMix'], context => instantMix(context, { queryId: true }), { abortOnDisconnect: true });
   add('GET', '/Items/Filters', async context => {
     const input = {
       parentId: guid(context, 'parentId'),

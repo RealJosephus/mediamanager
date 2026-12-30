@@ -24,7 +24,7 @@ import type { ServerConfigurationValues } from '../core/server-configuration-sto
 type Work<Result> = Result | PromiseLike<Result>;
 type PlaybackViewer = LibraryAccessUser | null | undefined;
 export type PlaybackState = Pick<LibraryState<PostgresDatabase>, 'byId' | 'items' | 'dispose'>;
-type PlaybackPlanning<State extends PlaybackState> = { navigation?: Promise<State>; visibility?: Promise<ItemVisibility | undefined> };
+type PlaybackPlanning<State extends PlaybackState> = { navigation?: Promise<State>; visibility?: Promise<ItemVisibility | undefined>; signal?: AbortSignal };
 type FolderProjection = NativeItemEntity & { PhysicalLocations?: readonly (string | null)[] | null; PhysicalLocationsList?: readonly (string | null)[] | null };
 type PlayItem = Pick<NativeItemEntity, 'Id' | 'Type'>;
 type QueueEntry = PlayItem & Partial<Pick<NativeItemEntity, 'ParentId' | 'SeriesId'>>;
@@ -38,12 +38,12 @@ type MixSelectors = { genreIds?: readonly string[]; genreIdsPlan?: ItemQueryOpti
 type PlayItemsOptions = { user?: PlaybackViewer; mixing?: boolean; shuffle?: boolean; enableNextEpisodeAutoPlay?: boolean };
 export interface PlaybackQueryLibrary<State extends PlaybackState> {
   options: Parameters<typeof postgresParentalRatingContext>[0] & { configuration?: ServerConfigurationValues };
-  load(session: PostgresDatabase, user: PlaybackViewer, options: { includeUserData: false; baseRows: readonly object[] }): Work<State>;
+  load(session: PostgresDatabase, user: PlaybackViewer, options: { includeUserData: false; baseRows: readonly object[]; signal?: AbortSignal }): Work<State>;
   rootFolderPlan(state: State): Work<ItemQuerySql>;
-  filterPlaybackItems<Item extends PlayItem>(session: PostgresDatabase, items: readonly Item[], user: PlaybackViewer): Work<readonly Item[]>;
-  visitItemList(query: Readonly<Record<string, unknown>>, options: { user?: PlaybackViewer; checkParentAccess: false },
+  filterPlaybackItems<Item extends PlayItem>(session: PostgresDatabase, items: readonly Item[], user: PlaybackViewer, signal?: AbortSignal): Work<readonly Item[]>;
+  visitItemList(query: Readonly<Record<string, unknown>>, options: { user?: PlaybackViewer; checkParentAccess: false; signal?: AbortSignal },
     visit: (items: readonly NativeItemEntity[]) => Promise<void>): Work<void>;
-  getMusicGenre(name: string | null): Work<NativeItemEntity>;
+  getMusicGenre(name: string | null, signal?: AbortSignal): Work<NativeItemEntity>;
   querySeriesEpisodes(input: { seriesId: string; startItemId: string },
     options: { user?: PlaybackViewer; forPlayback: true }): Work<{ Items: readonly PlayItem[] }>;
   itemCreation?: { withItem<Result>(id: string, operation: (item: NativeItemEntity | null) => Work<Result>): Promise<Result> };
@@ -306,8 +306,8 @@ function resolvedPhysicalFolderIds(folder: FolderProjection, state: PlaybackStat
 
 async function playbackNavigation<State extends PlaybackState>(database: PostgresDatabase, library: PlaybackQueryLibrary<State>, user: PlaybackViewer, planning: PlaybackPlanning<State>) {
   planning.navigation ??= (async () => {
-    const navigationRows = await loadPostgresNavigationRows(database);
-    return library.load(database, user, { includeUserData: false, baseRows: navigationRows });
+    const navigationRows = await loadPostgresNavigationRows(database, undefined, { signal: planning.signal });
+    return library.load(database, user, { includeUserData: false, baseRows: navigationRows, signal: planning.signal });
   })();
   return planning.navigation;
 }
@@ -482,7 +482,7 @@ async function mixGenreLists<State extends PlaybackState>(database: PostgresData
   }
   if (!user) throw failure(item.Type === 'UserView' ? 500 : 400, 'Error processing request.');
   if (item.Type === 'UserView') {
-    await library.visitItemList(userViewQuery(item, { audioOnly: true }), { user, checkParentAccess: false },
+    await library.visitItemList(userViewQuery(item, { audioOnly: true }), { user, checkParentAccess: false, signal: planning.signal },
       async children => {
         for (const child of children) {
           if (!['Audio', 'AudioBook'].includes(child.Type)) throw failure(500, 'Error processing request.');
@@ -495,7 +495,7 @@ async function mixGenreLists<State extends PlaybackState>(database: PostgresData
     const collectionRoots = navigation.items.filter(folder => folder.Type === 'CollectionFolder')
       .map(folder => ({ Id: folder.Id, ids: resolvedPhysicalFolderIds(folder, navigation) }));
     for await (const genres of postgresFolderMixGenres(database, item, {
-      user, visibility: await planning.visibility, collectionRoots, configuration: library.options.configuration,
+      user, visibility: await planning.visibility, collectionRoots, configuration: library.options.configuration, signal: planning.signal,
     })) await append(genres);
   }
   await append(item.Genres ?? []);
@@ -503,34 +503,36 @@ async function mixGenreLists<State extends PlaybackState>(database: PostgresData
 
 async function selectInstantMix<State extends PlaybackState>(database: PostgresDatabase, library: PlaybackQueryLibrary<State>,
   user: PlaybackViewer, planning: PlaybackPlanning<State>, selectors: MixSelectors) {
+  planning.signal?.throwIfAborted();
   planning.visibility ??= playbackVisibility(database, library, user, planning);
   const page = await queryPostgresItemPage(database, {
     includeitemtypes: ['Audio'], sortby: ['Random'], sortorder: ['Ascending'], limit: 200,
     ...(selectors.genreIds ? { genreids: selectors.genreIds } : {}),
   }, {
-    userId: user?.Id, groupByPresentationKey: false, visibility: await planning.visibility,
+    userId: user?.Id, groupByPresentationKey: false, visibility: await planning.visibility, signal: planning.signal,
     ...(selectors.genreIdsPlan ? { genreIdsPlan: selectors.genreIdsPlan } : {}),
   });
   const items = page.rows.map(row => mapRecord(row)).filter(item => item !== null);
-  return user ? library.filterPlaybackItems(database, items, user) : items;
+  return user ? library.filterPlaybackItems(database, items, user, planning.signal) : items;
 }
 
 export async function queryPostgresInstantMixGenres<State extends PlaybackState>(database: PostgresDatabase, library: PlaybackQueryLibrary<State>,
   genres: readonly (string | null)[], user: PlaybackViewer = null, planning: PlaybackPlanning<State> = {}) {
   return withPlaybackPlanning(database, planning, () => withMusicGenreSelector(database, library, append => append(genres),
-    (genreIdsPlan: NonNullable<ItemQueryOptions['genreIdsPlan']>) => selectInstantMix(database, library, user, planning, { genreIdsPlan })));
+    (genreIdsPlan: NonNullable<ItemQueryOptions['genreIdsPlan']>) => selectInstantMix(database, library, user, planning, { genreIdsPlan }), planning.signal));
 }
 
 export async function queryPostgresInstantMix<State extends PlaybackState>(database: PostgresDatabase, library: PlaybackQueryLibrary<State>,
   item: NativeItemEntity, user: PlaybackViewer = null, planning: PlaybackPlanning<State> = {}) {
   return withPlaybackPlanning(database, planning, async () => {
-  if (user && !(await library.filterPlaybackItems(database, [item], user)).length) return [];
-  if (item.Type === 'MusicGenre') return selectInstantMix(database, library, user, planning, { genreIds: [item.Id] });
-  if (!['Playlist', 'MusicAlbum', 'MusicArtist', 'Audio', 'AudioBook'].includes(item.Type) && !item.IsFolder) return [];
-  const mixed = await withMusicGenreSelector(database, library, append => mixGenreLists(database, library, item, user, planning, append),
-    (genreIdsPlan: NonNullable<ItemQueryOptions['genreIdsPlan']>) => selectInstantMix(database, library, user, planning, { genreIdsPlan }));
-  return ['Audio', 'AudioBook'].includes(item.Type)
-    ? [item, ...mixed.filter(entry => idKey(entry.Id) !== idKey(item.Id))] : mixed;
+    planning.signal?.throwIfAborted();
+    if (user && !(await library.filterPlaybackItems(database, [item], user, planning.signal)).length) return [];
+    if (item.Type === 'MusicGenre') return selectInstantMix(database, library, user, planning, { genreIds: [item.Id] });
+    if (!['Playlist', 'MusicAlbum', 'MusicArtist', 'Audio', 'AudioBook'].includes(item.Type) && !item.IsFolder) return [];
+    const mixed = await withMusicGenreSelector(database, library, append => mixGenreLists(database, library, item, user, planning, append),
+      (genreIdsPlan: NonNullable<ItemQueryOptions['genreIdsPlan']>) => selectInstantMix(database, library, user, planning, { genreIdsPlan }), planning.signal);
+    return ['Audio', 'AudioBook'].includes(item.Type)
+      ? [item, ...mixed.filter(entry => idKey(entry.Id) !== idKey(item.Id))] : mixed;
   });
 }
 

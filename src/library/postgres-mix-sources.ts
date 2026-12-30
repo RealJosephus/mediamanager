@@ -11,6 +11,7 @@ import type { ItemSortConfiguration, ItemVisibility } from '../database/postgres
 
 type FolderMixOptions = {
   user: { Id: string };
+  signal?: AbortSignal;
   visibility?: ItemVisibility | null;
   collectionRoots?: readonly { Id: string; ids: readonly (string | null)[] }[];
   configuration?: ItemSortConfiguration;
@@ -25,8 +26,9 @@ const offsetParameters = (text: string, offset: number) => text.replace(/\$(\d+)
  * its traversal state in PostgreSQL, including DAGs and cycles, and expose
  * only bounded genre pages to the lookup consumer. */
 export async function* postgresFolderMixGenres(database: PostgresDatabase, item: { Id: string }, {
-  user, visibility, collectionRoots = [], configuration = {},
+  user, visibility, collectionRoots = [], configuration = {}, signal,
 }: FolderMixOptions) {
+  signal?.throwIfAborted();
   const prefix = 'mm_mix_source_' + randomUUID().replaceAll('-', '');
   const edges = q(prefix + '_edges'), queue = q(prefix + '_queue');
   const visited = q(prefix + '_visited'), sources = q(prefix + '_sources');
@@ -98,15 +100,15 @@ export async function* postgresFolderMixGenres(database: PostgresDatabase, item:
         ORDER BY edge."Group", edge."RootOrdinal", edge."SortName" ASC NULLS FIRST,
           edge."LinkOrder", edge."ChildId") AS "Ordinal"
       FROM raw_edges edge JOIN reach parent ON parent."Id" = edge."ParentId"
-      JOIN visible ON ${normalizedId(database, 'visible."Id"')} = ${normalizedId(database, 'edge."ChildId"')}`, values });
-    await database.client.query(`CREATE INDEX ON ${edges} ("ParentId", "Ordinal");
+      JOIN visible ON ${normalizedId(database, 'visible."Id"')} = ${normalizedId(database, 'edge."ChildId"')}`, values, signal });
+    await database.client.query({ text: `CREATE INDEX ON ${edges} ("ParentId", "Ordinal");
       CREATE TEMP TABLE ${queue} ("Id" text, "Path" bigint[]);
       CREATE INDEX ON ${queue} ("Path", "Id");
       CREATE TEMP TABLE ${visited} ("Id" text PRIMARY KEY);
       CREATE TEMP TABLE ${sources} ("Id" bytea PRIMARY KEY, "Genres" bytea,
-        "Ordinal" bigint GENERATED ALWAYS AS IDENTITY);`);
-    await database.client.query({ text: `INSERT INTO ${queue} VALUES ($1, ARRAY[]::bigint[])`, values: [idKey(item.Id)] });
-    await database.client.query(`DO $folder_mix$
+        "Ordinal" bigint GENERATED ALWAYS AS IDENTITY);`, signal });
+    await database.client.query({ text: `INSERT INTO ${queue} VALUES ($1, ARRAY[]::bigint[])`, values: [idKey(item.Id)], signal });
+    await database.client.query({ text: `DO $folder_mix$
       DECLARE frame record;
       BEGIN
         LOOP
@@ -126,12 +128,13 @@ export async function* postgresFolderMixGenres(database: PostgresDatabase, item:
                 AND NOT EXISTS (SELECT 1 FROM ${visited} WHERE "Id" = ${normalizedId(database, 'edge."ChildId"')});
           END IF;
         END LOOP;
-      END $folder_mix$;`);
+      END $folder_mix$;`, signal });
     let ordinal = 0n;
     while (true) {
       const result = await database.client.query<MixGenreRow>({ text: `/* folder-mix-genre-page */
-        SELECT "Ordinal", "Genres" FROM ${sources} WHERE "Ordinal" > $1 ORDER BY "Ordinal" LIMIT 128`, values: [ordinal] });
+        SELECT "Ordinal", "Genres" FROM ${sources} WHERE "Ordinal" > $1 ORDER BY "Ordinal" LIMIT 128`, values: [ordinal], signal });
       for (const row of result.rows) {
+        signal?.throwIfAborted();
         ordinal = BigInt(row.Ordinal);
         const genres = row.Genres == null ? null : decodeNativeTextBytes(row.Genres);
         if (genres && clrTrim(genres)) {
