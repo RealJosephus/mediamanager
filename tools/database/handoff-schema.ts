@@ -1,6 +1,7 @@
 import pg from 'pg';
 import path from 'node:path';
 import { quoteIdentifier } from '../../src/database/model.js';
+import { PostgresDatabase } from '../../src/database/postgres.js';
 import { directory, fileHash, stateDirectory } from '../../src/migration/emby/files.js';
 import { readExplicitPostgresSchema } from './cli-common.ts';
 
@@ -15,15 +16,13 @@ export async function handoffDigest(root: string) {
 
 export async function rememberHandoff(connectionString: string, schema: string, root: string) {
   const digest = await handoffDigest(root);
-  const table = quoteIdentifier(readExplicitPostgresSchema({ '--schema': schema }) + '__mm') + '.emby_handoff';
-  const client = new pg.Client({ connectionString });
-  await client.connect();
+  // The control schema itself is fingerprinted. Registration is data
+  // belonging to this instance, never a new table or a schema change.
+  const database = await PostgresDatabase.open({ connectionString, schema: readExplicitPostgresSchema({ '--schema': schema }),
+    deferRuntimeSchemaInitialization: true });
   try {
-    await client.query('BEGIN');
-    await client.query('CREATE TABLE IF NOT EXISTS ' + table + ' (manifest text PRIMARY KEY)');
-    await client.query('INSERT INTO ' + table + ' (manifest) VALUES ($1) ON CONFLICT DO NOTHING', [digest]);
-    await client.query('COMMIT');
-  } finally { await client.end(); }
+    await database.setState('embyHandoff', digest);
+  } finally { await database.close(); }
 }
 
 export async function previousHandoff(connectionString: string, digest: string) {
@@ -33,12 +32,13 @@ export async function previousHandoff(connectionString: string, digest: string) 
     await client.query('BEGIN READ ONLY');
     const tables = await client.query<{ name: string }>(
       "SELECT n.nspname AS name FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace " +
-      "WHERE c.relname='emby_handoff' AND c.relkind='r' AND c.relowner=CURRENT_USER::regrole AND n.nspowner=c.relowner " +
+      "WHERE c.relname='state' AND c.relkind='r' AND c.relowner=CURRENT_USER::regrole AND n.nspowner=c.relowner " +
+      "AND EXISTS (SELECT 1 FROM pg_catalog.pg_class f WHERE f.relnamespace=n.oid AND f.relname='intro_skipper_format') " +
       "AND n.nspname ~ '^[A-Za-z_][A-Za-z0-9_]{0,39}__mm$'");
     let found: string | undefined;
     for (const { name } of tables.rows) {
-      const table = quoteIdentifier(name) + '.emby_handoff';
-      if (!(await client.query('SELECT 1 FROM ONLY ' + table + ' WHERE manifest=$1', [digest])).rowCount) continue;
+      const table = quoteIdentifier(name) + '.state';
+      if (!(await client.query("SELECT 1 FROM ONLY " + table + " WHERE key='embyHandoff' AND value=$1", [digest])).rowCount) continue;
       if (found) return; // Ambiguous restored copies need an explicit operator selection.
       found = name.slice(0, -4);
     }

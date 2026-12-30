@@ -729,7 +729,13 @@ test('a stopped Emby installation hands its one artwork tree to PostgreSQL and b
   const connection = process.env.MEDIAMANAGER_TEST_POSTGRES!;
   const digest = await handoffDigest(returned);
   assert.equal(await previousHandoff(connection, digest), undefined);
-  await rememberHandoff(connection, schema, returned);
+  const control = await PostgresDatabase.open({ connectionString: connection, schema, deferRuntimeSchemaInitialization: true });
+  try {
+    const structure = await control.inspectControlSchema();
+    await rememberHandoff(connection, schema, returned);
+    assert.deepEqual(await control.inspectControlSchema(), structure);
+  }
+  finally { await control.close(); }
   assert.equal(await previousHandoff(connection, digest), schema);
   assert.equal(await previousHandoff(connection, '0'.repeat(64)), undefined);
   await assert.rejects(runEmby('import', inbound), /retained PostgreSQL catalog/);

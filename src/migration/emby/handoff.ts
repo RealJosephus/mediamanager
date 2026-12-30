@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
-import { access, lstat, mkdir, opendir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, opendir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { rebaseSystemConfiguration } from '../instance-system-configuration.js';
+import { metadataVolumeIdentity } from '../metadata-volume.js';
 import { directory, exists, inside, inventory, validateEntries } from './files.js';
 import type { ExchangeEndpoint, ExchangeEntry, ExchangeRow, ExchangeRows } from './exchange-contracts.js';
 import type { IdentityMap } from './identity-map.js';
@@ -23,10 +23,7 @@ export async function artworkIdentity(folder: string) {
   const root = await directory(folder);
   if (path.basename(root) !== 'metadata' || path.dirname(root) === path.parse(root).root)
     throw new Error('Emby requires a persistent, writable directory named metadata below its configured parent.');
-  await access(root, constants.W_OK | constants.R_OK);
-  const stat = await lstat(root, { bigint: true });
-  if (!stat.ino) throw new Error('The metadata volume has no stable directory identity.');
-  return createHash('sha256').update([stat.dev, stat.ino].join('/')).digest('hex');
+  return metadataVolumeIdentity(root);
 }
 
 export function omitArtwork(root: string, artwork: string, exclude?: ReadonlySet<string>) {

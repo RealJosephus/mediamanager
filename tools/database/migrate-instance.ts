@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, rename, statfs, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { bindMetadataVolume, metadataVolumeIdentity, verifyMetadataVolume } from '../../src/migration/metadata-volume.js';
 import { inspectInstanceConfiguration } from '../../src/configuration.js';
 import { checkJellyfinLayout } from '../../src/database/sqlite-schema.js';
 import { cloneDirectory, directory, exists, fileHash, inside, inventory } from '../../src/migration/emby/files.js';
@@ -54,6 +55,8 @@ export async function migrateInstance(argv: readonly string[], environment = pro
   const pg = schema && variable ? ['--schema', schema, '--postgres-url-env', variable] : [];
   const layout = await jellyfinLayout(source, returning, args, environment);
   const { paths, sqlite, serverId, roots, metadataMode } = layout;
+  await verifyMetadataVolume(layout.parent, serverId, paths.metadata);
+  const volume = metadataMode === 'reuse' ? await metadataVolumeIdentity(paths.metadata!) : undefined;
   if (args['--expect-server-id'] && args['--expect-server-id'] !== serverId)
     throw new Error('The server identity changed. Review the installation again.');
   const storageArgs = ['--paths', '--rclone-mounts'].flatMap(k => args[k] ? [k, args[k]] : []);
@@ -144,6 +147,7 @@ export async function migrateInstance(argv: readonly string[], environment = pro
         else await mkdir(destination, { mode: 0o700 });
       }
       if (layout.xml) await writeFile(path.join(stage, 'config/system.xml'), layout.xml);
+      if (volume) await bindMetadataVolume(stage, serverId, volume);
       const current = await inspectInstanceConfiguration(stage);
       const artwork = metadataMode === 'reuse' ? paths.metadata! : path.join(stage, 'data/metadata');
       if (current.serverId !== serverId || path.relative(current.metadataPath, artwork))
@@ -173,6 +177,7 @@ export async function migrateInstance(argv: readonly string[], environment = pro
     } finally { await reserved?.close(); }
   })();
   if (!result.verified) throw new Error('Database verification failed.');
+  if (volume) await verifyMetadataVolume(stage, serverId, paths.metadata, volume);
   if (await exists(target)) throw new Error('Unexpected directory in private output.');
   await rename(stage, target);
   return { ...receipt, reviewOnly: false, verified: true, instancePath: target, tables: result.tables,

@@ -15,6 +15,7 @@ import type { LifecycleControl, RuntimeOwner } from './system/lifecycle.js';
 import { BackupRestored } from './system/backups.js';
 import { readEmbyImportManifest } from './migration/emby/files.js';
 import { offlineHandoff } from './migration/offline-handoff.js';
+import { verifyMetadataVolume } from './migration/metadata-volume.js';
 import { serveHandoff } from './http/handoff-receipt.js';
 
 type RuntimeApplication = Awaited<ReturnType<typeof createRuntime>>;
@@ -79,6 +80,8 @@ export async function startProductionInstance({ environment = process.env, args 
   const mediaEncoderOptions = readMediaEncoderStartupOptions({ args, environment });
   const networkStartup = readPublishedServerStartupOptions({ args, environment });
   const settings = await readInstanceConfiguration(instance, { onError, requireExistingIdentity: true });
+  const embyImport = await readEmbyImportManifest(instance);
+  await verifyMetadataVolume(instance, settings.serverId, settings.metadataPath, embyImport?.handoff?.artwork);
   const database = await PostgresDatabase.open({
     connectionString: environment.MEDIAMANAGER_POSTGRES,
     schema: environment.MEDIAMANAGER_POSTGRES_SCHEMA,
@@ -113,7 +116,6 @@ export async function startProductionInstance({ environment = process.env, args 
     if (!environment.MEDIAMANAGER_STORAGE && portableMountContract.mounts.length) {
       throw new Error('MEDIAMANAGER_STORAGE is required by the persisted portable VFS mount contract.');
     }
-    const embyImport = await readEmbyImportManifest(instance);
     let skipperProjection = false;
     if (database instanceof PostgresDatabase) {
       const format = quoteIdentifier(database.controlSchema) + '.intro_skipper_format';

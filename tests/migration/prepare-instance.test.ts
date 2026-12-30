@@ -1119,6 +1119,12 @@ test('a new production instance completes startup and keeps its identity and acc
         { id: string; plan: { metadataOutput: string } };
       const shared = path.join(run.instancePath, 'data/metadata');
       assert.equal(review.plan.metadataOutput, shared);
+      await rename(shared, shared + '-offline');
+      await mkdir(shared);
+      await assert.rejects(startProductionInstance({ environment: { MEDIAMANAGER_INSTANCE: result.instancePath,
+        MEDIAMANAGER_POSTGRES: postgresTestConnectionString!, MEDIAMANAGER_POSTGRES_SCHEMA: next } }), /original writable metadata volume/);
+      await rm(shared, { recursive: true });
+      await rename(shared + '-offline', shared);
       const execute = { action: 'execute', id: review.id, confirm: true, maintenance: true };
       assert.deepEqual((await request(execute)).body, { problem: 'confirm' });
       const queued = await request({ ...execute, exclusive: true });
