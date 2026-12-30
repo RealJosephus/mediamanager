@@ -355,7 +355,26 @@ test('Jellyfin Web stops a growing recording in an existing library and keeps th
     assert.ok(finished.MediaSources.every((source: { Type: string }) => source.Type === 'Default'));
     assert.ok((await read(info)).MediaSources.every((source: { Id: string; IsInfiniteStream: boolean }) =>
       source.Id !== live.Id && !source.IsInfiniteStream));
-    assert.equal((await userRequest('/Videos/' + entry.Id + '/stream.ts?Static=true&MediaSourceId=' + live.Id)).status, 404);
+    phase = 'reject the expired source on static, remux and HLS paths';
+    for (const [method, suffix] of [
+      ['GET', 'stream.ts?Static=true&MediaSourceId=' + live.Id],
+      ['HEAD', 'stream.ts?Static=true&MediaSourceId=' + live.Id],
+      ['GET', 'stream.ts?' + query],
+      ['GET', 'master.m3u8?' + query],
+      ['HEAD', 'master.m3u8?' + query],
+      ['GET', 'live.m3u8?' + query],
+      ['GET', live.Id + '/Subtitles/0/subtitles.m3u8?SegmentLength=6'],
+    ] as const) {
+      const stale = await userRequest('/Videos/' + entry.Id + '/' + suffix, { method });
+      assert.equal(stale.status, 404, method + ' ' + suffix);
+      for (const header of ['Accept-Ranges', 'Content-Range', 'Content-Disposition']) assert.equal(stale.headers.get(header), null);
+      if (method === 'HEAD') assert.equal(await stale.text(), '');
+      else {
+        const { traceId, ...problem } = await stale.json();
+        assert.ok(traceId);
+        assert.deepEqual(problem, { type: 'https://tools.ietf.org/html/rfc9110#section-15.5.5', title: 'Not Found', status: 404 });
+      }
+    }
     phase = 'exclude stale recording tracks after the timer stops';
     await verifyUnmatchedSession(live.Id);
     const copy = await userRequest('/Items/' + entry.Id + '/Download');

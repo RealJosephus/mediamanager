@@ -676,7 +676,9 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       // provider ID with no corresponding BaseItem, even for its first source.
       const sources = await this.library.getMediaSources(item.Id, { user });
       source = sources.find(value => sourceKey(value) === selected) ?? (channel && !mediaSourceId ? sources[0] : undefined);
-      if (!source && (version || channel)) throw httpError(404, 'Media source not found.');
+      // Recording and channel URLs can outlive the selected source. Never
+      // substitute the archived file for a reader using the old identity.
+      if (!source && (version || channel)) throw notFound();
       if (window && !uniqueStaticSource(source, sources)) {
         throw httpError(409, 'A unique static media source is required for Matroska windows.');
       }
@@ -783,7 +785,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       const selectedId = options.MediaSourceId && sourceIdKey(options.MediaSourceId);
       source = selectedId ? sources.find(value => sourceKey(value) === selectedId) : sources[0];
     }
-    if (!source) throw httpError(404, 'Media source not found.');
+    if (!source) throw notFound();
     if (!this.remux) throw httpError(503, 'Media remuxing has not been configured.');
     const recording = recordingReader(source);
     if (recording) {
@@ -829,7 +831,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const sources = liveId ? liveSource ? [liveSource] : [] : await this.sources(item, user);
     const selectedId = options.MediaSourceId && sourceIdKey(options.MediaSourceId);
     const source = !liveId && selectedId ? sources.find(value => sourceKey(value) === selectedId) : sources[0];
-    if (!source) throw httpError(404, 'Media source not found.');
+    if (!source) throw notFound();
     const hls = this.hls;
     if (!hls) throw httpError(503, 'HLS has not been configured.');
     options.PermitAudioEncoding = user?.Policy.EnableAudioPlaybackTranscoding;
@@ -966,7 +968,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const item = await this.library.getItemRecord(itemId, { user });
     if (item.MediaType !== 'Video') throw httpError(404, 'Video item not found.');
     const source = (await this.library.getMediaSources(item.Id, { user })).find(source => sourceKey(source) === sourceIdKey(mediaSourceId));
-    if (!source) throw httpError(404, 'Media source not found.');
+    if (!source) throw notFound();
     let text: string;
     try { text = subtitlePlaylist(source, segmentLength, accessToken, vttTimestampMapMpegts, embyClient); }
     catch (error) {
