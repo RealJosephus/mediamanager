@@ -40,6 +40,8 @@ const usage = [
   'For an empty target choose one unique --admin-user. An active administrator with canKeepPassword can use the original Emby login. To assign a new password, supply --admin-password-env.',
   'On a fresh import, other active local administrators with transferable credentials and policies keep their roles and passwords.',
   'When --accounts list shows restoredServerId, omit the administrator options. The previous MediaManager logins will be restored.',
+  'For an offline handoff use --metadata reuse. Keep the original program data and the sole writable metadata directory.',
+  'For return to Emby supply --template with the retained original. For re-import supply --previous-schema with the stopped MediaManager schema.',
 ].join('\n');
 type ExchangeHooks = Pick<Parameters<typeof exchange>[0], 'afterDatabaseCommit' | 'adminVerifier' | 'reviewedAdministrators' |
   'reviewedLibraries' | 'reviewedInputs' | 'initialHttpPort'>;
@@ -88,8 +90,9 @@ export async function runEmby(command: string | undefined, argv: readonly string
       '--identity-map',
       '--asset-roots',
       '--metadata-root',
+      '--metadata',
       '--template-metadata-root',
-      ...(command === 'import' ? ['--mount-contract', '--admin-user', '--admin-password-env', '--credits-end'] : []),
+      ...(command === 'import' ? ['--mount-contract', '--admin-user', '--admin-password-env', '--credits-end', '--previous-schema'] : []),
     ],
   });
   const creditsEnd = args['--credits-end'] ?? 'preserve';
@@ -100,6 +103,17 @@ export async function runEmby(command: string | undefined, argv: readonly string
     ? ['--postgres-url-env', args['--postgres-url-env']]
     : ['--postgres-url', connectionString];
   const common = [...pgarg, '--schema', args['--schema']];
+  const reuse = args['--metadata'] === 'reuse';
+  if (args['--metadata'] !== undefined && !reuse && args['--metadata'] !== 'copy') throw new Error(usage);
+  const previous = args['--previous-schema'];
+  if (previous !== undefined && (!reuse || readExplicitPostgresSchema({ '--schema': previous }) === args['--schema']))
+    throw new Error('Supply the previous stopped schema separately from the new PostgreSQL destination.');
+  // Compare logical contents verified by the exporter. SQLite page numbers,
+  // freelists and write counters can differ between exports of the same rows.
+  const fingerprint = (result: Awaited<ReturnType<typeof exportJellyfinSqlite>>) =>
+    createHash('sha256').update(JSON.stringify([result.nativeSchemaFingerprint, result.migrationHistoryRows,
+      result.tables, result.portableMountContract])).digest('hex');
+  let exportedFingerprint = '';
   const envKey = args['--admin-password-env'];
   if (envKey !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(envKey)) {
     throw new Error('--admin-password-env must name one environment variable.');
@@ -120,11 +134,17 @@ export async function runEmby(command: string | undefined, argv: readonly string
       ).value
     : undefined;
   return exchange({
+    reuse,
+    postgresFingerprint: () => exportedFingerprint,
+    restorePostgres: previous ? async (filename, serverId) => fingerprint(await exportJellyfinSqlite([
+      ...pgarg, '--schema', previous, '--expect-server-id', serverId, '--output', filename,
+    ], { environment })) : undefined,
     initialHttpPort,
     publicationKey: {
       ...initialHttpPort !== undefined && { initialHttpPort },
       connection: createHash('sha256').update(connectionString).digest('hex'),
       schema: args['--schema'],
+      previous,
       contract,
     },
     afterDatabaseCommit,
@@ -170,6 +190,7 @@ export async function runEmby(command: string | undefined, argv: readonly string
             }
             const exported = await exportJellyfinSqlite([...common, '--output', filename,
               '--intro-skipper-output', postgresSkipper], { environment });
+            exportedFingerprint = fingerprint(exported);
             const issues = await reconcileSkipperCopies(skipper, postgresSkipper, {
               files: (exported.introSkipperDatabases ?? []).map(name => ({ name })),
               baseline: exported.introSkipperCapture,

@@ -8,6 +8,7 @@ import type { ExchangeEndpoint, ExchangeEntry, ExchangeReport, ProviderCompariso
   ProviderEditReceipt, ProviderEndpointReceipt, ProviderReceipts } from './exchange-contracts.js';
 import type { ProviderId } from './format.js';
 import { readIdentityMap, type IdentityMap } from './identity-map.js';
+import type { Handoff } from './handoff.js';
 import {
   constants,
   chmod,
@@ -33,6 +34,7 @@ interface ExchangeLineage {
   originHash: string;
   baseHash: string;
   assetHash: string | null;
+  handoff?: Handoff;
   embyChapterMarkers: boolean;
 }
 type BaselineEndpoint = 'source' | 'target';
@@ -72,6 +74,10 @@ const isLineage = (value: unknown): value is ExchangeLineage =>
   record(value) && value.version === 1 && (value.owner === 'emby' || value.owner === 'jellyfin')
   && typeof value.originIdentity === 'string' && value.originIdentity.length > 0
   && isDigest(value.originHash) && isDigest(value.baseHash)
+  && (value.handoff === undefined || record(value.handoff) && value.assetHash === null &&
+    isDigest(value.handoff.artwork) && isDigest(value.handoff.catalog) && typeof value.handoff.hasUsers === 'boolean' &&
+    (value.owner === 'jellyfin' ? value.handoff.kind === 'emby' :
+      value.handoff.kind === 'postgres'))
   && (value.assetHash === null || isDigest(value.assetHash))
   && typeof value.embyChapterMarkers === 'boolean';
 
@@ -323,24 +329,29 @@ function readBaseline(base: Record<string, unknown>): ExchangeBaseline {
       paths: baselinePair(assets.paths, baselinePaths), libraryRoots: baselinePair(assets.libraryRoots, baselineLibraryRoots) },
   };
 }
-export async function openExchangeState(root: string, kind: ExchangeEndpoint) {
+export async function openExchangeState(root: string, kind: ExchangeEndpoint, retained?: { root: string; fingerprint: string }) {
   const state = path.join(root, stateDirectory);
   const meta = await readLineage(state);
   if (!meta) return null;
   if (meta.owner !== kind) throw new Error('Invalid migration lineage');
-  const origin = path.join(state, 'origin');
+  const referenced = meta.handoff && meta.handoff.kind !== 'postgres';
+  if (referenced && (!retained || retained.fingerprint !== meta.originHash || await exists(path.join(state, 'origin'))))
+    throw new Error('Supply the unchanged, stopped original installation as the handoff template.');
+  const origin = referenced ? retained!.root : path.join(state, 'origin');
   await directory(origin);
-  if (hash(JSON.stringify(await inventory(origin))) !== meta.originHash)
+  if (!referenced && hash(JSON.stringify(await inventory(origin))) !== meta.originHash)
     throw new Error('Migration origin files have changed');
   const external = meta.assetHash ? path.join(state, 'source-metadata') : null;
   if (external && hash(JSON.stringify(await inventory(external))) !== meta.assetHash)
     throw new Error('Captured external metadata has changed');
-  const info = { origin, external, originIdentity: meta.originIdentity };
+  const info = { origin, external, originIdentity: meta.originIdentity, handoff: meta.handoff };
   const file = path.join(state, 'base.json');
   const anchor = await readFile(file);
   if (hash(anchor) !== meta.baseHash) throw new Error('Migration field baseline has changed');
   const base: unknown = JSON.parse(anchor.toString('utf8'));
   if (!record(base)) throw new Error('Invalid migration field baseline');
+  if (JSON.stringify(base.handoff) !== JSON.stringify(meta.handoff))
+    throw new Error('The handoff does not match the sealed baseline');
   const fields = readBaseline(base);
   const endpoints = baselinePair(base, chunkDigests);
   return { ...info, base: fields, rows: (endpoint: BaselineEndpoint) => readRowChunks(state, endpoint, endpoints[endpoint]) };
@@ -349,6 +360,7 @@ export async function openExchangeState(root: string, kind: ExchangeEndpoint) {
 export async function verifyState(root: string, kind: ExchangeEndpoint) {
   const state = await openExchangeState(root, kind);
   if (!state) return null;
+  if (state.handoff) throw new Error('Verify the handoff against the stopped original catalog during exchange.');
   const { base, rows, ...lineage } = state;
   const source = await Array.fromAsync(rows('source'));
   const target = await Array.fromAsync(rows('target'));
@@ -365,6 +377,7 @@ export async function sealState(
   inputAssets: { directory: string; extra: boolean },
   importedMarkerReader: boolean | undefined,
   providerState: ProviderReceipts,
+  handoff?: Handoff,
 ) {
   const state = path.join(root, stateDirectory);
   // Both sources here are disposable verified copies in the same private
@@ -385,19 +398,21 @@ export async function sealState(
     if (JSON.stringify(before) !== JSON.stringify(after)) throw new Error('The retained exchange generation changed');
     return after;
   }
-  const captured = await retain(source, 'source', 'origin');
+  const originHash = handoff && handoff.kind !== 'postgres'
+    ? handoff.catalog : hash(JSON.stringify(await retain(source, 'source', 'origin')));
   const external = inputAssets.extra && inputAssets.directory;
   const assetHash = external
     ? hash(JSON.stringify(await retain(external, 'input-metadata', 'source-metadata')))
     : null;
-  const base = { ...rowChunks, assets, aliases, providerState };
+  const base = { ...rowChunks, assets, aliases, providerState, handoff };
   await writeJson(path.join(state, 'base.json'), base);
   await writeJson(path.join(state, 'manifest.json'), {
     version: 1,
     owner,
     originIdentity,
     embyChapterMarkers: importedMarkerReader === true,
-    originHash: hash(JSON.stringify(captured)),
+    originHash,
+    handoff,
     assetHash,
     baseHash: await fileHash(path.join(state, 'base.json')),
   });

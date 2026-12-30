@@ -25,7 +25,7 @@ export type CollectedAssets = {
 };
 type AssetProjection = Pick<CollectedAssets, 'directory' | 'identities' | 'roots' | 'captured'>
   & { targetLibrary?: string; libraryRoots?: readonly string[]; reviewedLibraries?: readonly ReviewedLibrary[] };
-type AssetCollection = { instance: string; original: string; type: ExchangeEndpoint; stage: string; override?: string;
+type AssetCollection = { instance: string; original: string; type: ExchangeEndpoint; stage: string; override?: string; shared?: string;
   roots: readonly AssetRoot[]; rows?: Iterable<ExchangeEntry>; report: ExchangeReport };
 const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -289,8 +289,13 @@ export async function cloneInstance(source: string, target: string, type: Exchan
   return cloneDirectory(source, target, { skipState: true, metadataRoot, exclude });
 }
 
-export async function collectAssets({ instance, original, type, stage, override, roots, rows = [], report }: AssetCollection): Promise<CollectedAssets> {
+export async function collectAssets({ instance, original, type, stage, override, roots, rows = [], report, shared }: AssetCollection): Promise<CollectedAssets> {
   const standard = metadataDirectory(instance, type), settings = await readSetting(instance, type);
+  if (shared) {
+    if (roots.length) throw new Error('Use reviewed media mounts for an in-place handoff.');
+    return { directory: shared, extra: false, roots, captured: new Map(),
+      identities: [...new Set([settings.identity, metadataDirectory(original, type), override, shared].filter(text))] };
+  }
   const active = activeMetadata(instance, original, type, settings, override);
   if (active !== standard && (!(await exists(active)) || !path.isAbsolute(active)))
     throw new Error(

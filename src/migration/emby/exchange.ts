@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { channel } from 'node:diagnostics_channel';
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { createInstanceSeed, writeInitialSettings, type StartupPreferences } from '../instance-seed.js';
 import { ChangedExchangeInput, inspectExchangeInput } from '../metadata-inventory.js';
@@ -23,7 +23,8 @@ import { openPublication } from './publication.js';
 import type { ExchangeDirection, PreparedPublication, PublicationInputHash } from './publication.js';
 import { originCoverage } from './coverage.js';
 import { readJellyfinLibraryOptions, reconcileJellyfinLibraryRemovals, writeJellyfinLibraryOptions } from './libraries.js';
-import { activateMetadata, cloneInstance, collectAssets, libraryRoot, metadataDirectory, projectAssetRows } from './assets.js';
+import { activateMetadata, cloneInstance, collectAssets, exchangeMetadataRoot, libraryRoot, metadataDirectory, projectAssetRows } from './assets.js';
+import { artworkIdentity, bindArtwork, differenceRows, nativeFingerprint, omitArtwork, restoreDifference, type Handoff } from './handoff.js';
 import type { AssetRoot, CollectedAssets, ReviewedLibrary } from './assets.js';
 import {
   directory,
@@ -73,6 +74,9 @@ interface ExchangeOptions {
   reviewedLibraries?: readonly ReviewedLibrary[];
   reviewedInputs?: readonly string[];
   metadataRoot?: string;
+  reuse?: boolean;
+  postgresFingerprint?(): string;
+  restorePostgres?(filename: string, serverId: string): Promise<string>;
   templateMetadataRoot?: string;
   prepareSource?(root: string, database: string, work: string): MaybePromise<ExchangeIssue[] | null | undefined>;
   publicationKey?: unknown;
@@ -238,6 +242,10 @@ async function startupPreferences(captured: string) {
 async function restoredAccounts(root: string) {
   const prior = await readEmbyExportManifest(root);
   if (!prior) return;
+  if (prior.handoff) {
+    if (!/^jellyfin:[a-f0-9]{32}$/iu.test(prior.originIdentity)) throw new Error('Invalid original server identity');
+    return prior.handoff.hasUsers ? prior.originIdentity.slice('jellyfin:'.length) : undefined;
+  }
   const origin = await directory(path.join(root, stateDirectory, 'origin'));
   await directory(path.dirname(jellyDb(origin)));
   await assertInput(origin, 'jellyfin');
@@ -331,6 +339,9 @@ export async function exchange({
   reviewedLibraries,
   reviewedInputs,
   metadataRoot,
+  reuse = false,
+  postgresFingerprint,
+  restorePostgres,
   templateMetadataRoot,
   prepareSource,
   publicationKey,
@@ -352,7 +363,18 @@ export async function exchange({
   if (template) {
     template = await directory(template);
     if (inside(template, output) || inside(output, template)) throw new Error('Template and output overlap');
+    if (reuse && (inside(template, source) || inside(source, template))) throw new Error('Source and handoff template overlap');
   }
+  const shared = reuse ? await exchangeMetadataRoot(source, sourceType, metadataRoot) : undefined;
+  if (shared && (inside(shared, output) || inside(output, shared) || assetRoots.length))
+    throw new Error('Keep the metadata volume separate from the output and use existing media mounts.');
+  const artwork = shared ? await artworkIdentity(shared) : undefined;
+  const sharedRevision = shared ? (await inspectExchangeInput(source, sourceType, shared, !!prepareSource)).revision : undefined;
+  const direct = !!shared && !prepareSource;
+  if (direct && sourceType !== 'emby')
+    throw new Error('An in-place export requires the stopped MediaManager PostgreSQL instance.');
+  const native = shared && direct ? await nativeFingerprint(source, shared) : undefined;
+  const retained = shared && template ? { root: template, fingerprint: await nativeFingerprint(template, shared) } : undefined;
   const publication = await openPublication(output, {
     direction,
     source,
@@ -362,6 +384,10 @@ export async function exchange({
     reviewedLibraries,
     metadataRoot,
     templateMetadataRoot,
+    artwork,
+    sharedRevision,
+    native,
+    retained,
     adminUser,
     reviewedAdministrators,
     adminLogin: adminUser ? adminPassword !== undefined ? 'new' : adminVerifier !== undefined ? 'current' : 'emby' : undefined,
@@ -370,7 +396,7 @@ export async function exchange({
   });
   const work = publication.build,
     target = publication.target,
-    captured = path.join(work, 'source');
+    captured = direct ? source : path.join(work, 'source');
   let success = false;
   let scratch: CatalogStore | undefined;
   async function publish(pending: PreparedPublication, resuming: boolean): Promise<ExchangeResult> {
@@ -381,8 +407,12 @@ export async function exchange({
       await verifyPreparedAdministrator(already ? output : target, work, pending, adminUser, adminPassword, adminVerifier);
     }
     if (!already) {
+      if (shared && (await inspectExchangeInput(source, sourceType, shared, !!prepareSource)).revision !== sharedRevision)
+        throw new ChangedExchangeInput('The retained metadata changed before handoff.');
       if (finishTarget) await finishTarget(target, work, pending.inputHash, resuming, pending.operationId);
       if (afterDatabaseCommit) await afterDatabaseCommit();
+      if (shared && (await inspectExchangeInput(source, sourceType, shared, !!prepareSource)).revision !== sharedRevision)
+        throw new ChangedExchangeInput('The retained metadata changed before publication.');
       await publication.publish();
     }
     success = true;
@@ -391,7 +421,11 @@ export async function exchange({
   try {
     if (publication.pending) return await publish(publication.pending, true);
     const store = scratch = new CatalogStore();
-    const prior = await openExchangeState(source, sourceType);
+    const prior = await openExchangeState(source, sourceType, retained);
+    if (prior?.handoff && (prior.handoff.artwork !== artwork || prior.handoff.kind === 'postgres' && template))
+      throw new ChangedExchangeInput('Use the same metadata volume and original catalog to resume this handoff.');
+    if (shared && !prior?.handoff && (prior || template))
+      throw new Error('An independent exchange or unrelated template must be completed separately.');
     // A PostgreSQL export will build the current catalog in the captured
     // instance. Do not copy a stale SQLite seed only to discard it.
     const rebuild = sourceType === 'jellyfin' && prepareSource
@@ -402,12 +436,14 @@ export async function exchange({
       return inputs;
     };
     const approvedInputs = reviewedInputs ?? await readInputs();
-    await cloneInstance(source, captured, sourceType, metadataRoot, rebuild);
+    if (!direct) await cloneInstance(source, captured, sourceType, metadataRoot,
+      shared ? omitArtwork(source, shared, rebuild) : rebuild);
     const preparationIssues = prepareSource ? await prepareSource(captured, jellyDb(captured), work) : [];
     await assertInput(captured, sourceType);
     const sourceDb = connect(captured, sourceType, sourceType !== 'jellyfin');
     let sourceId: string, targetId: string, baseline: Baseline | null, aliases: IdentityMap;
     let inputAssets: InputAssets, pathMaps: EndpointPair<AssetPaths>;
+    let originalRows: ExchangeRows | undefined, handoff: Handoff | undefined;
     let retainedSourceColumns: ReturnType<typeof originCoverage> | undefined, importedMarkerReader: boolean;
     let excludedLibraryDirectories: ReadonlySet<string> | undefined;
     let removeDeletedLibraries: ((committedRows: ExchangeRows) => Promise<void>) | undefined;
@@ -454,33 +490,40 @@ export async function exchange({
       if (sourceType === 'emby') retainedSourceColumns = originCoverage(sourceDb);
       sourceId = await identity(captured, sourceType, sourceDb);
       const seed = template ?? prior?.origin;
-      if (seed) await cloneInstance(seed, target, targetType, template ? templateMetadataRoot : prior?.external ?? undefined);
+      if (seed) await cloneInstance(seed, target, targetType, template ? templateMetadataRoot : prior?.external ?? undefined,
+        shared ? omitArtwork(seed, shared) : undefined);
       else if (targetType === 'jellyfin') await createJellyfin(target, sourceId);
       else
         throw new Error(
           'Supply --template with a stopped official Emby program-data directory for a first export.',
         );
+      if (prior?.handoff?.kind === 'postgres') {
+        if (!restorePostgres || await restorePostgres(jellyDb(target), prior.originIdentity.slice('jellyfin:'.length)) !== prior.handoff.catalog)
+          throw new ChangedExchangeInput('The retained PostgreSQL catalog is missing or has changed.');
+      }
       await assertInput(target, targetType);
       const collectedSeedAssets = await collectAssets({
         instance: target,
         original: seed ?? target,
         type: targetType,
         stage: path.join(work, 'template-metadata'),
+        shared,
         override: template ? templateMetadataRoot : prior?.external ?? undefined,
         roots: [],
         report,
       });
-      await activateMetadata(target, targetType, collectedSeedAssets.directory, path.join(work, 'inactive-metadata'));
+      if (!shared) await activateMetadata(target, targetType, collectedSeedAssets.directory, path.join(work, 'inactive-metadata'));
       const targetDb = connect(target, targetType, false);
       try {
         verifyDb(targetDb, targetType === 'emby' ? ['main', 'accounts'] : ['main']);
         targetId = await identity(target, targetType, targetDb);
         baseline = prior && prior.originIdentity === targetId ? prior.base : null;
+        if (shared && prior && !baseline) throw new ChangedExchangeInput('The original server identity changed.');
         const targetLibrary = targetType === 'emby' ? '%RootFolderPath%' : libraryRoot(output, targetType);
         const seedAssets: InputAssets = {
           ...collectedSeedAssets,
           reviewedLibraries,
-          directory: metadataDirectory(target, targetType),
+          directory: shared ?? metadataDirectory(target, targetType),
           targetLibrary,
           libraryRoots: [libraryRoot(seed ?? target, targetType), ...(baseline?.assets.libraryRoots.source ?? [])],
         };
@@ -504,12 +547,22 @@ export async function exchange({
         }
         if (sourceType === 'jellyfin') await readJellyfinLibraryOptions(sourceView, captured);
         if (targetType === 'jellyfin') await readJellyfinLibraryOptions(targetView, target);
+        if (shared && artwork) {
+          originalRows = sourceView.rows;
+          const catalog = native ?? postgresFingerprint?.();
+          if (!catalog) throw new Error('Missing handoff catalog fingerprint');
+          handoff = { kind: direct ? 'emby' : 'postgres', artwork, catalog, hasUsers: sourceView.users.size > 0 };
+        }
         phase.publish('catalogs-read');
         if (prior) {
           // Verify every sealed chunk even when an endpoint has a different identity.
           for (const endpoint of ['target', 'source'] as const) {
             const records = catalogMap<string, ExchangeRow>(store);
-            for await (const [key, previous] of prior.rows(endpoint)) if (baseline) records.set(key, previous);
+            const restore = prior.handoff && restoreDifference(targetView.rows, endpoint === 'target' ? prior.base.aliases : undefined);
+            for await (const entry of prior.rows(endpoint)) {
+              const [key, previous] = restore ? restore(entry) : entry;
+              if (baseline) records.set(key, previous);
+            }
             if (baseline) baseline[endpoint] = records;
           }
         }
@@ -521,6 +574,7 @@ export async function exchange({
           original: source,
           type: sourceType,
           stage: path.join(work, 'input-metadata'),
+          shared,
           override: metadataRoot,
           roots: assetRoots,
           rows: transferable,
@@ -673,8 +727,8 @@ export async function exchange({
         stats.sourceRecords = sourceView.rows.size;
         stats.changes = applied;
         await mkdir(state, { mode: 0o700 });
-        rowChunks.source = await writeRowChunks(state, 'source',
-          receiptRows(sourceView.rows, baseline?.target, retainedFields, retainedRows, store, aliases));
+        const sourceReceipt = receiptRows(sourceView.rows, baseline?.target, retainedFields, retainedRows, store, aliases);
+        rowChunks.source = await writeRowChunks(state, 'source', originalRows ? differenceRows(sourceReceipt, originalRows) : sourceReceipt);
         if (baseline) {
           for (const key of concatenate(retainedRows, retainedFields.keys())) {
             const previous = baseline.source?.get(key);
@@ -708,12 +762,14 @@ export async function exchange({
         'SELECT 1 FROM MediaSegments WHERE SegmentProviderId=? LIMIT 1').get(markerProviderId));
       if (targetType === 'jellyfin') await readJellyfinLibraryOptions(committed, target);
       stats.targetRecords = committed.rows.size;
-      rowChunks.target = await writeRowChunks(state, 'target', receiptRows(committed.rows, previousTargetRows, retainedFields, retainedRows, store));
+      const targetReceipt = receiptRows(committed.rows, previousTargetRows, retainedFields, retainedRows, store);
+      rowChunks.target = await writeRowChunks(state, 'target', originalRows ? differenceRows(targetReceipt, originalRows, aliases) : targetReceipt);
     } finally {
       committedDb.close();
     }
     phase.publish('receipts-written');
-    const metadata = await mergeAssets(
+    if (shared) await bindArtwork(target, targetType, shared);
+    const metadata = shared ? { source: { directories: [], members: {} }, target: { directories: [], members: {} } } : await mergeAssets(
       inputAssets.directory,
       metadataDirectory(target, targetType),
       baseline?.assets.target,
@@ -739,6 +795,7 @@ export async function exchange({
     const inputHash = prepareTarget
       ? await prepareTarget(target, jellyDb(target), sourceId, targetId, work, { capturedSource: captured })
       : null;
+    if (handoff?.kind === 'postgres') await unlink(jellyDb(captured));
     await sealState(
       target,
       targetType,
@@ -750,6 +807,7 @@ export async function exchange({
       inputAssets,
       importedMarkerReader,
       providerState,
+      handoff,
     );
     // Copying and hashing the origin precedes the PG commit. A rename failure
     // after that point leaves a complete, identifiable directory for recovery.
@@ -783,6 +841,9 @@ export async function exchange({
     });
     if (JSON.stringify(approvedInputs) !== JSON.stringify(finalInputs))
       throw new ChangedExchangeInput('The stopped database or its metadata changed during conversion. Review the source again.');
+    if (shared && (artwork !== await artworkIdentity(shared) || native && native !== await nativeFingerprint(source, shared) ||
+      retained && retained.fingerprint !== await nativeFingerprint(retained.root, shared)))
+      throw new ChangedExchangeInput('The original handoff files changed during conversion.');
     const pending = await publication.ready(result, inputHash, createdAdminId);
     phase.publish('publication-ready');
     return await publish(pending, false);

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync, backup } from 'node:sqlite';
-import { access, copyFile, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
@@ -27,7 +27,9 @@ import { runEmby } from '../../tools/database/emby.ts';
 import { captureSkipperData } from '../../tools/database/intro-skipper-data.ts';
 import { skipperProvider } from '../../src/migration/intro-skipper.js';
 import { createPostgresTestDatabase, postgresTestConnectionString } from '../database/postgres-fixture.ts';
-import { exchangeFixture, stoppedEmby } from './emby-exchange-fixture.ts';
+import { exchangeFixture, exchangeId, stoppedEmby, withCatalog } from './emby-exchange-fixture.ts';
+import { toBlob } from '../../src/migration/emby/format.js';
+import { exchangeMetadataRoot } from '../../src/migration/emby/assets.js';
 import { createLockedSqliteSnapshot, databaseCliExitCodes, DatabaseCliError } from '../../tools/database/cli-common.ts';
 import { currentNativeSqliteInputs } from '../../tools/validation/current-native-sqlite-inputs.ts';
 
@@ -659,6 +661,75 @@ test('schema cleanup preserves a replacement with the same name and rolls back b
     try { await owner.client.query(`DROP SCHEMA IF EXISTS ${[schema, moved, schema + '__mm'].map(q).join(', ')} CASCADE`); }
     finally { await owner.close(); }
   }
+});
+
+test('a stopped Emby installation hands its one artwork tree to PostgreSQL and back using only field differences', {
+  skip: !process.env.MEDIAMANAGER_TEST_POSTGRES, timeout: 120_000,
+}, async t => {
+  const fixture = await exchangeFixture(t);
+  const dir = fixture.directory;
+  const originalText = 'Do not duplicate this unchanged text '.repeat(400);
+  fixture.emby.exec('ALTER TABLE MediaItems ADD COLUMN PrivateImageHint BLOB');
+  fixture.emby.prepare('INSERT INTO MediaItems(Id,guid,type,Name,Overview,PrivateImageHint,Images) VALUES(1,?,5,?,?,?,?)')
+    .run(toBlob(exchangeId(1)), 'Mountain', originalText, Buffer.from([255, 0, 3]),
+      '%MetadataPath%/poster.jpg*638514387012345679*Primary*240*360*6*private');
+  const source = await stoppedEmby(fixture);
+  const artwork = path.join(source, 'metadata'), poster = path.join(artwork, 'poster.jpg');
+  await mkdir(artwork);
+  await writeFile(poster, 'first');
+  const before = await readFile(path.join(source, 'data/library.db'));
+  const schema = 'handoff_' + randomUUID().replaceAll('-', '').slice(0, 16);
+  const other = schema + '_next';
+  const client = new pg.Client({ connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES });
+  await client.connect();
+  t.after(async () => {
+    try { for (const name of [schema, other]) await client.query(`DROP SCHEMA IF EXISTS ${q(name)}, ${q(name + '__mm')} CASCADE`); }
+    finally { await client.end(); }
+  });
+  const manager = path.join(dir, 'manager'), returned = path.join(dir, 'returned'), next = path.join(dir, 'next');
+  const flags = ['--metadata', 'reuse', '--postgres-url-env', 'MEDIAMANAGER_TEST_POSTGRES'];
+  await runEmby('import', [...flags, '--source', source, '--output', manager, '--schema', schema]);
+  const state = '.mediamanager-exchange';
+  const absent = async (name: string) => assert.rejects(access(name), { code: 'ENOENT' });
+  await absent(path.join(manager, state, 'origin'));
+  await absent(path.join(manager, 'data/data/jellyfin.db'));
+  await absent(path.join(manager, 'data/metadata'));
+  assert.equal(await exchangeMetadataRoot(manager, 'jellyfin'), artwork);
+  for (const side of ['source', 'target'])
+    assert.ok(!(await readFile(path.join(manager, state, side + '-0.json'), 'utf8')).includes(originalText));
+  const handBack = () => runEmby('export', [...flags, '--source', manager, '--template', source,
+    '--output', returned, '--schema', schema]);
+  await rename(artwork, artwork + '-offline');
+  await mkdir(artwork);
+  await assert.rejects(handBack(), /metadata volume/);
+  await rm(artwork, { recursive: true });
+  await rename(artwork + '-offline', artwork);
+  await writeFile(path.join(source, 'data/device.txt'), 'unrelated server');
+  await assert.rejects(handBack(), /unchanged, stopped original/);
+  await writeFile(path.join(source, 'data/device.txt'), 'catalog-test');
+  await writeFile(poster, 'new image');
+  await client.query(`UPDATE ${q(schema)}."BaseItems" SET "Name"='New title' WHERE "Name"='Mountain'`);
+  await handBack();
+  assert.equal(await exchangeMetadataRoot(returned, 'emby'), artwork);
+  await absent(path.join(returned, 'metadata'));
+  await absent(path.join(returned, state, 'origin/data/data/jellyfin.db'));
+  await absent(path.join(returned, state, 'source-metadata'));
+  withCatalog(returned, 'emby', db => {
+    const row = db.prepare('SELECT * FROM MediaItems WHERE Id=1').get()!;
+    assert.equal(row.Name, 'New title');
+    assert.equal(row.Overview, originalText);
+    assert.deepEqual([...Buffer.from(row.PrivateImageHint as Uint8Array)], [255, 0, 3]);
+    assert.match(String(row.Images), /638514387012345679\*Primary\*240\*360\*6\*private/);
+    db.exec("UPDATE MediaItems SET Name='Returning' WHERE Id=1");
+  });
+  const inbound = [...flags, '--source', returned, '--output', next, '--schema', other];
+  await assert.rejects(runEmby('import', inbound), /retained PostgreSQL catalog/);
+  await runEmby('import', [...inbound, '--previous-schema', schema]);
+  assert.equal((await client.query(`SELECT "Name" FROM ${q(other)}."BaseItems" WHERE "Name"='Returning'`)).rowCount, 1);
+  assert.equal(await exchangeMetadataRoot(next, 'jellyfin'), artwork);
+  assert.equal(await readFile(poster, 'utf8'), 'new image');
+  assert.deepEqual(await readFile(path.join(source, 'data/library.db')), before);
+  await absent(path.join(next, state, 'origin'));
 });
 
 test('Emby import resumes its own empty schema after creation committed before the data receipt', {
