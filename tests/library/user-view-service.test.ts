@@ -295,6 +295,24 @@ for (const dialect of ['postgres']) test(`${dialect}: UserView creation runs the
   assert.deepEqual(errors, []);
 });
 
+postgresTest('concurrent Live TV requests share one imported root and preserve independent navigation frames', async t => {
+  const { library, added, updated, errors, newRows } = await fixture(t);
+  const roots = await Promise.all(Array.from({ length: 5 }, () => library.getInternalLiveTvFolder()));
+  await library.userViews.drain();
+  assert.equal(new Set(roots.map(item => item.Id)).size, 1);
+  assert.equal(new Set(roots).size, roots.length);
+  assert.ok(roots.every(item => item.ViewType === 'livetv' && item.Name === 'Live TV'));
+  assert.deepEqual(added.map(event => event.Item.Id), [roots[0].Id]);
+  assert.ok(updated.some(event => event.Item.Id === roots[0].Id && event.UpdateReason === ItemUpdateType.MetadataImport));
+  assert.deepEqual((await newRows()).map(row => row.Id), [roots[0].Id]);
+  const count = updated.length;
+  assert.equal((await library.getInternalLiveTvFolder()).Id, roots[0].Id);
+  await library.userViews.drain();
+  assert.equal(added.length, 1);
+  assert.equal(updated.length, count);
+  assert.deepEqual(errors, []);
+});
+
 postgresTest('UserView culture changes update the same identities and preserve stored forced sorting and display parents', async t => {
   const { query, db, library, newRows, added, updated, advance, errors } = await fixture(t);
   await query(); await library.userViews.drain();

@@ -75,6 +75,15 @@ const menus = {
     ['tvshowseries', 'Shows'], ['tvfavoriteseries', 'HeaderFavoriteShows'], ['tvfavoriteepisodes', 'HeaderFavoriteEpisodes'], ['tvgenres', 'Genres']],
 } as const;
 
+function adoptView(state: ViewState, item: NativeItemEntity, ancestors: ViewState['parents']) {
+  state.adoptItem(item);
+  const index = state.items.findIndex(value => sameId(value.Id, item.Id));
+  if (index < 0) state.items.push(item); else state.items[index] = item;
+  state.byId.set(idKey(item.Id), item);
+  for (let i = state.parents.length - 1; i >= 0; i--) if (sameId(state.parents[i].ItemId, item.Id)) state.parents.splice(i, 1);
+  state.parents.push(...ancestors);
+}
+
 export class UserViewService {
   #refreshQueue: QueuedView[] = [];
   #processing?: Promise<void>;
@@ -167,9 +176,10 @@ export class UserViewService {
     }
   }
 
-  async #named(identity: NamedViewIdentity, { name, parentId, viewType, forcedSortName, userId, mode = 'named' }: NamedViewOptions,
-    db: PostgresDatabase, state: ViewState): Promise<NativeItemEntity> {
-    let item = state.byId.get(idKey(identity.Id));
+  async #named(identity: NamedViewIdentity, options: NamedViewOptions,
+    db: PostgresDatabase, state: ViewState, writing = false): Promise<NativeItemEntity> {
+    const { name, parentId, viewType, forcedSortName, userId, mode = 'named' } = options;
+    let item = writing ? undefined : state.byId.get(idKey(identity.Id));
     if (!item) {
       // Views are loaded by their deterministic identity when requested; the
       // navigation frame must not hydrate every user's persisted views.
@@ -177,19 +187,21 @@ export class UserViewService {
       if (rows.length) {
         const loaded = await this.library.load(db, null, { baseRows: rows });
         try {
-        item = loaded.byId.get(idKey(identity.Id));
-        if (item) {
-          state.adoptItem(item);
-          state.items.push(item);
-          state.byId.set(idKey(item.Id), item);
-          state.parents.push(...loaded.parents);
-        }
+          item = loaded.byId.get(idKey(identity.Id));
+          if (item) adoptView(state, item, loaded.parents);
         } finally { await loaded.dispose({ session: db }); }
       }
     }
     const rootPath = mode === 'root' ? identity.Path : null;
     if (mode === 'root' && rootPath == null) throw new TypeError('An instance user view requires a metadata path.');
     const isNew = item?.Type !== 'UserView' || rootPath != null && ordinalIgnoreCaseKey(item.Path ?? '') !== ordinalIgnoreCaseKey(rootPath);
+    const changedView = item && mode !== 'shadow' && (item.Name !== name || mode === 'named' && !userId && item.ViewType !== viewType);
+    if (!writing && (isNew || changedView)) {
+      // Parallel view, guide and recommendations requests may all have read
+      // the same absent root. Re-read its deterministic id under the writer
+      // lock and keep creation and metadata import in the same writer scope.
+      return this.store.serializeWrites(session => this.#named(identity, options, session, state, true));
+    }
     let importRequired = isNew && mode === 'root';
     if (isNew) {
       if (identity.Path == null) throw new TypeError('An instance user view requires a metadata path.');
@@ -216,15 +228,10 @@ export class UserViewService {
         return { row, ancestors: await transactionDb.rows('AncestorIds', { where: { ItemId: created.Id } }) };
       });
       item = mapViewRow(row); item.Path = identity.Path;
-      state.adoptItem(item);
-      const oldIndex = state.items.findIndex(value => sameId(value.Id, identity.Id));
-      if (oldIndex < 0) state.items.push(item); else state.items[oldIndex] = item;
-      state.byId.set(idKey(item.Id), item);
+      adoptView(state, item, ancestors);
       this.#createdIds.add(idKey(item.Id));
-      for (let index = state.parents.length - 1; index >= 0; index--) if (sameId(state.parents[index].ItemId, item.Id)) state.parents.splice(index, 1);
-      state.parents.push(...ancestors);
       this.updates.reportItemAdded(item, null);
-    } else if (item && mode !== 'shadow' && (item.Name !== name || mode === 'named' && !userId && item.ViewType !== viewType)) {
+    } else if (item && changedView) {
       const loaded = await this.metadata.loadContext(item.Id);
       // Preserve the originally assigned forced sort and display parent.
       const changed = cloneNativeItemEntity(loaded.item);
