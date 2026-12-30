@@ -1,6 +1,7 @@
 import { quoteIdentifier } from '../database/model.js';
 import { nativeTextBytes } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
+import { postgresCatalogValue } from '../database/postgres-query-expressions.js';
 import type { ItemQuerySql } from '../database/postgres-item-query-contracts.js';
 
 export const catalogProviders = ['tmdb', 'imdb', 'tvdb', 'musicbrainz', 'anilist'] as const;
@@ -13,27 +14,28 @@ export function catalogMatchPlan(schema: string, ids: CatalogIdentifiers): ItemQ
   const table = quoteIdentifier(schema) + '."BaseItemProviders"';
   const sql = nativeTextSql(schema);
   const values: Buffer[] = [];
-  const rows = ids.map(([name, value]) => {
+  // An ambiguous alias on any authoritative provider invalidates the whole
+  // identity, even when the discovery card only supplied a different ID.
+  const supplied = new Map(ids);
+  const rows = catalogProviders.map(name => {
     const key = values.push(nativeTextBytes(name));
-    const id = values.push(nativeTextBytes(value));
-    return `(${sql.ordinalIgnoreCaseKey('$' + key + '::bytea')}, $${id}::bytea, ${name === 'imdb' || name === 'musicbrainz' ? 'TRUE' : 'FALSE'})`;
+    const value = supplied.get(name)?.trim();
+    const id = value ? values.push(nativeTextBytes(name === 'imdb' || name === 'musicbrainz' ? value.toLowerCase() : value)) : null;
+    return `($${key}::bytea, ${id ? '$' + id : 'NULL'}::bytea)`;
   });
-  const key = sql.ordinalIgnoreCaseKey('p."ProviderId"');
-  const folded = sql.ordinalIgnoreCaseKey('p."ProviderValue"');
-  const expected = sql.ordinalIgnoreCaseKey('wanted.id');
+  const stored = postgresCatalogValue(schema, 'stored."ProviderId"', 'stored."ProviderValue"');
   return {
-    text: `WITH wanted(provider, id, folded) AS (VALUES ${rows.join(', ')})
+    text: `WITH wanted(provider, id) AS (VALUES ${rows.join(', ')})
       SELECT p."ItemId" AS "Id" FROM wanted JOIN ${table} p
-        ON ${key} = wanted.provider AND ${folded} = ${expected}
-      WHERE (wanted.folded OR p."ProviderValue" = wanted.id)
-        AND NOT EXISTS (
+        ON ${sql.invariantLower('p."ProviderId"')} = wanted.provider
+          AND ${postgresCatalogValue(schema, 'p."ProviderId"', 'p."ProviderValue"')} = wanted.id
+      WHERE wanted.id IS NOT NULL AND NOT EXISTS (
           SELECT 1 FROM wanted other JOIN ${table} stored
-            ON ${sql.ordinalIgnoreCaseKey('stored."ProviderId"')} = other.provider
+            ON ${sql.invariantLower('stored."ProviderId"')} = other.provider
           WHERE ${sql.guidLower('stored."ItemId"')} = ${sql.guidLower('p."ItemId"')}
-            AND stored."ProviderValue" <> ''::bytea
-            AND CASE WHEN other.folded
-              THEN ${sql.ordinalIgnoreCaseKey('stored."ProviderValue"')} <> ${sql.ordinalIgnoreCaseKey('other.id')}
-              ELSE stored."ProviderValue" <> other.id END
+            AND ${stored} <> ''::bytea
+          GROUP BY other.provider, other.id
+          HAVING count(DISTINCT ${stored}) > 1 OR bool_or(${stored} <> other.id)
         )`,
     values,
   };

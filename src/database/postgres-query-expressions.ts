@@ -1,7 +1,18 @@
 import { quoteIdentifier } from './model.js';
 import { nativeTextSql } from './native-text-sql.js';
+import { ecmaWhitespaceCharacters } from '../metadata/whitespace.js';
 
 const postgresEmptyGuidKey = '00000000000000000000000000000000';
+
+// Match the source plugins' String.trim() without changing the imported TEXT
+// cells or the native provider comparisons used outside discovery.
+export function postgresCatalogValue(schema: string, provider: string, value: string) {
+  const sql = nativeTextSql(schema);
+  const trimmed = sql.fromProjection(`pg_catalog.btrim(${sql.projection(value)}, '${ecmaWhitespaceCharacters}')`);
+  const name = sql.invariantLower(provider);
+  return `CASE WHEN ${name} IN ('imdb'::bytea, 'musicbrainz'::bytea)
+    THEN ${sql.invariantLower(trimmed)} ELSE ${trimmed} END`;
+}
 
 export function postgresExcludeOwnedItems(alias: string) {
   return `(${alias}."OwnerId" IS NULL OR ${alias}."ExtraType" IS NOT NULL)`;

@@ -40,6 +40,28 @@ test('catalog IDs intersect the visible library before paging and reject conflic
   assert.equal((await read(0, [['imdb', "tt123' OR true"]])).total, 0);
   assert.equal((await read(0, [['tvdb', '3421']])).total, 0);
   assert.equal((await read(0, [['tmdb', '3421']])).total, 3);
+
+  const [cut, unrelated, local, original, international] = visible;
+  for (const [ItemId, ProviderId, ProviderValue] of [
+    [cut, 'iMDB', 'tt123'], [unrelated, 'MusicBrainz', ' \tABcd\u00a0'],
+    [local, 'IMDB', '\ufefftt123\n'], [local, 'Custom', 'A'], [local, 'custom', 'B'],
+    [original, 'AniList', '77'], [original, 'ANILIST', '78'],
+    [international, 'IMDb', ' \t\n'], [international, 'TvDB', '\u3000ABC '],
+  ] as const) {
+    await db.insert('BaseItemProviders', { ItemId, ProviderId, ProviderValue });
+  }
+  // Neither a second spelling of an ID nor unrelated plugin metadata can
+  // duplicate a movie. A contradiction must be removed before LIMIT and COUNT.
+  for (const [index, title] of ['D local title', 'F international'].entries()) {
+    const page = await read(index, [['tmdb', '3421'], ['imdb', 'TT123']]);
+    assert.equal(page.total, 2);
+    assert.deepEqual(page.rows.map(row => row.Name), [title]);
+  }
+  assert.equal((await read(0, [['tmdb', '3421']])).total, 2);
+  assert.equal((await read(0, [['imdb', 'tt123']])).total, 1);
+  assert.equal((await read(0, [['tvdb', 'abc']])).total, 0);
+  assert.equal((await read(0, [['tvdb', 'ABC']])).total, 1);
+  assert.equal((await read(0, [['musicbrainz', 'abcd']])).total, 1);
 });
 
 test('provider lookup is private, scoped to the signed-in viewer and rejects an ambiguous or empty filter', async t => {

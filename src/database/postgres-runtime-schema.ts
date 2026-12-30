@@ -7,7 +7,7 @@ import invariantLowerMapping from '../core/resources/invariant-lower.json' with 
 import unicodeLetterNumberRangeBoundsResource from '../core/resources/unicode-letter-number-ranges.json' with { type: 'json' };
 import ordinalIgnoreCaseMapping from '../storage/resources/ordinal-ignore-case.json' with { type: 'json' };
 import diacriticsMapping from '../sessions/resources/diacritics.json' with { type: 'json' };
-import { postgresVersionFamilyKey } from './postgres-query-expressions.js';
+import { postgresCatalogValue, postgresVersionFamilyKey } from './postgres-query-expressions.js';
 import { nativeItemJsonValidationManifest } from '../library/native-item-schema.js';
 import { clrWhitespaceCharacters } from '../metadata/whitespace.js';
 import { loadLocalizationData } from '../core/localization-data.js';
@@ -896,6 +896,8 @@ export const postgresRuntimeIndexes = Object.freeze([
   index('mm_runtime_providers_provider_value_ordinal_idx', 'BaseItemProviders',
     `(${postgresOrdinalIgnoreCaseKeyFunctionName}("ProviderId")), `
       + `(${postgresOrdinalIgnoreCaseKeyFunctionName}("ProviderValue")), (mm_native_guid_lower("ItemId"))`),
+  index('mm_runtime_catalog_provider_value_idx', 'BaseItemProviders',
+    schema => `(mm_invariant_lower("ProviderId")), (${postgresCatalogValue(schema, '"ProviderId"', '"ProviderValue"')})`),
   index('mm_runtime_people_id_lower_idx', 'Peoples', '(mm_native_guid_lower("Id"))'),
   index('mm_runtime_people_name_type_invariant_idx', 'Peoples',
     `(${postgresInvariantLowerFunctionName}("Name")), "PersonType"`),

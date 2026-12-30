@@ -20,7 +20,7 @@ const bytes = (value: string | null) => value === null ? null : nativeTextBytes(
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { nativeModel, quoteIdentifier as q } from '../../src/database/model.js';
 import { buildPostgresItemPageQuery } from '../../src/database/postgres-item-query.js';
-import { postgresVersionFamilyKey } from '../../src/database/postgres-query-expressions.js';
+import { postgresCatalogValue, postgresVersionFamilyKey } from '../../src/database/postgres-query-expressions.js';
 import {
   createPostgresRuntimeFunctionSql,
   createPostgresRuntimeIndexSql,
@@ -833,6 +833,10 @@ test('real PostgreSQL preserves runtime definitions and production predicates ac
       AND ${q(schema)}.${q(postgresOrdinalIgnoreCaseKeyFunctionName)}("ProviderValue")
         = ${q(schema)}.${q(postgresOrdinalIgnoreCaseKeyFunctionName)}('42')`,
   'mm_runtime_providers_provider_value_ordinal_idx');
+  await assertRuntimePredicate(`SELECT "ItemId" FROM ${q(schema)}."BaseItemProviders"
+    WHERE ${nativeTextSql(schema).invariantLower('"ProviderId"')} = 'tmdb'::bytea
+      AND ${postgresCatalogValue(schema, '"ProviderId"', '"ProviderValue"')} = '42'::bytea`,
+  'mm_runtime_catalog_provider_value_idx');
   await assertRuntimePredicate(`SELECT 1 FROM ${q(schema)}."UserData" WHERE ${nativeTextSql(schema).guidLower('"ItemId"')} = lower('${child.Id}') AND ${nativeTextSql(schema).guidLower('"UserId"')} = lower('${parent.Id}')`, 'mm_runtime_user_data_item_user_rating_lower_idx');
   await assertRuntimePredicate(`SELECT "ItemId" FROM ${q(schema)}."UserData" WHERE ${nativeTextSql(schema).guidLower('"UserId"')} = lower('${parent.Id}') AND "PlaybackPositionTicks" > 0`, 'mm_runtime_user_data_user_resume_item_lower_idx');
   await assertRuntimePredicate(`SELECT "ItemId" FROM ${q(schema)}."UserData" WHERE ${nativeTextSql(schema).guidLower('"UserId"')} = lower('${parent.Id}') AND "Played" IS TRUE`, 'mm_runtime_user_data_user_played_item_lower_idx');
