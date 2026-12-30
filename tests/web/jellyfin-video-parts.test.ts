@@ -69,21 +69,30 @@ for (const mode of ['stack', 'stack-editions'] as const) test(mode === 'stack'
   assert.equal(version.Id, selected);
   assert.equal(version.PartCount, 2);
   assert.match(version.Path, / cd1\.mp4$/u);
-  const playing = async (id: string, sourceId: string, seconds: number, ticks: number) => {
-    const [started, stream] = await Promise.all([request('POST', '/Sessions/Playing', id),
+  const playing = async (id: string, seconds: number, ticks: number) => {
+    const [info, started, stream] = await Promise.all([request('POST', '/Items/' + id + '/PlaybackInfo'),
+      request('POST', '/Sessions/Playing', id),
       request('GET', '/Videos/' + id + '/stream.mp4'), decoded(id, seconds, ticks / 10000000)]);
+    assert.equal(info.status(), 200);
+    const negotiation = await info.json();
+    assert.ok(negotiation.PlaySessionId);
+    assert.ok(negotiation.MediaSources.some((source: { Id: string }) => source.Id === id));
     assert.ok([200, 206].includes(stream.status()));
-    assert.equal(new URL(stream.url()).searchParams.get('mediaSourceId'), sourceId);
+    const query = new URL(stream.url()).searchParams;
+    assert.equal(query.get('mediaSourceId'), id);
     assert.equal(started.status(), 204);
     const report = started.request().postDataJSON();
     assert.equal(report.PlayMethod, 'DirectPlay');
-    assert.equal(report.MediaSourceId, sourceId);
-    assert.ok(report.PlaySessionId);
-    return report.PlaySessionId;
+    assert.equal(report.MediaSourceId, id);
+    // Jellyfin Web takes the report ID from the stream URL. DirectPlay
+    // omits it even though PlaybackInfo issued a unique negotiation ID.
+    assert.equal(query.has('playSessionId'), false);
+    assert.equal(report.PlaySessionId, '');
+    return { negotiation: negotiation.PlaySessionId, reported: report.PlaySessionId };
   };
   step = 'play the selected file and read its own queue expansion';
   const [firstSession, expansion] = await Promise.all([
-    playing(film.Id, selected, 1, version.RunTimeTicks),
+    playing(selected, 1, version.RunTimeTicks),
     request('GET', '/Videos/' + selected + '/AdditionalParts'),
     detail.locator('.btnPlay:visible').first().click(),
   ]);
@@ -99,21 +108,21 @@ for (const mode of ['stack', 'stack-editions'] as const) test(mode === 'stack'
   else assert.equal(second.Id, primaryPart.Id);
   step = 'advance automatically to the second file';
   const [ended, secondSession] = await Promise.all([
-    request('POST', '/Sessions/Playing/Stopped', film.Id), playing(second.Id, second.Id, 5, second.RunTimeTicks),
+    request('POST', '/Sessions/Playing/Stopped', selected), playing(second.Id, 5, second.RunTimeTicks),
   ]);
   assert.equal(ended.status(), 204);
   assert.equal(ended.request().postDataJSON().MediaSourceId, selected);
-  assert.equal(ended.request().postDataJSON().PlaySessionId, firstSession);
-  assert.notEqual(firstSession, secondSession);
+  assert.equal(ended.request().postDataJSON().PlaySessionId, firstSession.reported);
+  assert.notEqual(firstSession.negotiation, secondSession.negotiation);
   step = 'stop the second file and check both PostgreSQL records';
   const [stop] = await Promise.all([request('POST', '/Sessions/Playing/Stopped', second.Id), page.goBack()]);
   assert.equal(stop.status(), 204);
   const report = stop.request().postDataJSON();
-  assert.equal(report.PlaySessionId, secondSession);
+  assert.equal(report.PlaySessionId, secondSession.reported);
   assert.equal(report.MediaSourceId, second.Id);
   assert.ok(report.PositionTicks > 0 && report.PositionTicks < second.RunTimeTicks);
   await detail.locator('.nameContainer').filter({ hasText: film.Name }).waitFor();
-  assert.deepEqual(starts, [film.Id, second.Id]);
+  assert.deepEqual(starts, [selected, second.Id]);
   assert.deepEqual(stops, starts);
   type State = { PlayCount: number; Played: boolean; PlaybackPositionTicks: bigint };
   if (mode === 'stack-editions') {

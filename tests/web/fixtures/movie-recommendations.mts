@@ -56,13 +56,12 @@ export async function browseRecommendations(page: Page, fixture: Fixture, movies
   assert.equal(resumeQuery.includeitemtypes, 'Movie');
   assert.equal(query.categorylimit, '6');
   assert.equal(query.itemlimit, emby ? '12' : '20');
+  assert.equal(query.parentid, resumeQuery.parentid);
   if (emby) {
-    assert.equal(query.parentid, undefined);
     assert.equal(query.userid, fixture.userId);
     assert.equal(query.groupprogramsbyseries, 'true');
     assert.equal(latestQuery.limit, '24');
   } else {
-    assert.equal(query.parentid, resumeQuery.parentid);
     assert.equal(resumeQuery.enabletotalrecordcount, 'false');
     assert.equal(latestQuery.includeitemtypes, 'Movie');
   }
