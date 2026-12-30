@@ -21,8 +21,8 @@ export function liveChannelRank(schema: string, key: string) {
     WHERE preference.key = '${rankKey}' || ${key})`;
 }
 
-export async function channelDisabled(db: PostgresDatabase, key: string) {
-  return await db.getState(disabledKey + key) === 'true';
+export async function channelDisabled(db: PostgresDatabase, key: string, signal?: AbortSignal) {
+  return await db.getState(disabledKey + key, signal) === 'true';
 }
 
 export async function excludedGuides(db: PostgresDatabase, keys: string[], signal?: AbortSignal) {

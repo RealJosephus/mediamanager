@@ -285,6 +285,7 @@ export interface LibraryLoadOptions {
 }
 interface LibraryOperationScope {
   active: boolean;
+  signal?: AbortSignal;
   states: Set<Pick<BaseLibraryState, 'dispose'>>;
   rootFrames: Map<string | null, Promise<ScopeRootFrame>>;
   readyRootFrames: Map<string | null, ScopeRootFrame>;
@@ -293,7 +294,7 @@ interface LibraryOperationScope {
 }
 type UserQueryOptions = { user?: LibraryUser | null };
 type NamedSelectionOptions = UserRequestOptions & { autoMusicGenre?: boolean; itemValueTypes?: readonly number[] };
-type ItemDtoRequestOptions = UserQueryOptions & Omit<DtoQuery, 'fields' | 'enableimagetypes'> & {
+type ItemDtoRequestOptions = UserRequestOptions & Omit<DtoQuery, 'fields' | 'enableimagetypes'> & {
   embyClient?: boolean;
   fields?: string | DtoQuery['fields'];
   enableimagetypes?: string | DtoQuery['enableimagetypes'];
@@ -694,7 +695,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     const channelAccess = suppliedChannels ?? (parent?.active && parent.channelAccess || ((channelViews || channelItems) ? this.channels?.admitOperation() : undefined));
     const ownsChannels = !suppliedChannels && channelAccess && channelAccess !== parent?.channelAccess;
     const inherited = parent?.active ? parent.viewConfiguration : undefined;
-    const scope: LibraryOperationScope = { active: true, states: new Set(), rootFrames: new Map(), readyRootFrames: new Map(),
+    const scope: LibraryOperationScope = { active: true, signal: options.signal, states: new Set(), rootFrames: new Map(), readyRootFrames: new Map(),
       channelAccess, viewConfiguration: inherited };
     let work: Promise<Result>;
     try {
@@ -1154,7 +1155,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
 
   async loadNavigation(db: PostgresDatabase, user: LibraryUser | null | undefined, { baseRows, ...options }: LibraryLoadOptions = {}) {
     const state = await this.load(db, user, { ...options,
-      baseRows: baseRows ?? await loadPostgresNavigationRows(db) });
+      baseRows: baseRows ?? await loadPostgresNavigationRows(db, undefined, { signal: options.signal }) });
     try { await this.#prepareRootNavigation(db, user, state); return state; }
     catch (error) { await state.dispose({ session: db }); throw error; }
   }
@@ -1163,12 +1164,14 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     if (!user) throw libraryError(400, "Value cannot be null. (Parameter 'user')");
     if (state.rootNavigation?.user === user) return state.rootNavigation.frame;
     const scope = this.#stateScopes.getStore();
+    const signal = scope?.active ? scope.signal : undefined;
+    signal?.throwIfAborted();
     const key = user ? idKey(user.Id) : null;
     const prepare = () => prepareUserRootNavigation({ library: this, session: db, state, user,
       initialItems: ({ root }) => this.#rootChildSequence(db, state, root),
       filterPage: async items => {
-        const pageState = await this.load(db, user, { includeUserData: false,
-          baseRows: await loadPostgresItemGraph(db, items.map(item => item.Id)) });
+        const pageState = await this.load(db, user, { includeUserData: false, signal,
+          baseRows: await loadPostgresItemGraph(db, items.map(item => item.Id), { signal }) });
         try {
           for (const item of items) this.adoptLiveItem(pageState, item);
           const mask = [];
@@ -4260,7 +4263,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
           }
           Items.push(dto);
         }
-        if (linked.length) await attachEmbyMetadata(db, linked);
+        if (linked.length) await attachEmbyMetadata(db, linked, signal);
         if (spoken.length) await attachEmbySpoken(db, { userId: user?.Id, visibility: baseVisibility, signal }, spoken, state.getDtoArtists);
       }, [() => state.dispose({ session: db })], 'Item query page cleanup failed.');
     });
@@ -4895,22 +4898,24 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   }
 
   async #readVisibleRecord<Result>(id: unknown, user: LibraryUser | null, embyClient: boolean,
-    project: (item: DtoItem, state: LibraryQueryState) => Result | PromiseLike<Result>): Promise<Result> {
+    project: (item: DtoItem, state: LibraryQueryState) => Result | PromiseLike<Result>, signal?: AbortSignal): Promise<Result> {
+    signal?.throwIfAborted();
     const requested = guid(id);
     return this.#runWithStates<Result>(async db => {
-      const normalized = embyClient ? (await this.#embyAlbumFolders(db, user, [requested])).get(idKey(requested)) ?? requested : requested;
-      const state = await this.#loadPostgresItemState(db, nonemptyId(normalized) ? [normalized] : [], user, { includeFolderStats: false });
+      const normalized = embyClient ? (await this.#embyAlbumFolders(db, user, [requested], signal)).get(idKey(requested)) ?? requested : requested;
+      const state = await this.#loadPostgresItemState(db, nonemptyId(normalized) ? [normalized] : [], user, { includeFolderStats: false, signal });
       const item = nonemptyId(normalized) ? state.byId.get(idKey(normalized)) : state.items.find(item => item.Type === 'UserRootFolder');
       const visible = item && (!user || await this.#postgresStandaloneVisible(db, item, user, state));
       if (!visible) throw libraryError(404, 'Item not found.');
       if (user && (item.Type === 'LiveTvChannel' || item.Type === 'LiveTvProgram') &&
-        await channelDisabled(db, idKey(item.Type === 'LiveTvChannel' ? item.Id : item.ChannelId))) throw libraryError(404, 'Item not found.');
+        await channelDisabled(db, idKey(item.Type === 'LiveTvChannel' ? item.Id : item.ChannelId), signal)) throw libraryError(404, 'Item not found.');
+      signal?.throwIfAborted();
       return project(item, state);
-    });
+    }, { signal });
   }
 
-  getItemRecord(id: unknown, { user = null, embyClient = false }: { user?: LibraryUser | null; embyClient?: boolean } = {}): Promise<NativeItemEntity> {
-    return this.#readVisibleRecord(id, user, embyClient, item => this.#rememberRecord(item));
+  getItemRecord(id: unknown, { user = null, embyClient = false, signal }: UserRequestOptions & { embyClient?: boolean } = {}): Promise<NativeItemEntity> {
+    return this.#readVisibleRecord(id, user, embyClient, item => this.#rememberRecord(item), signal);
   }
 
   getPlaybackItemSources(id: unknown, { user = null }: { user?: LibraryUser | null } = {}) {
@@ -4964,29 +4969,31 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   }
 
   async getItem<Options extends ItemDtoRequestOptions>(id: unknown, options?: Options, playingSourceId?: string) {
-    const { user = null, embyClient = false, ...query } = options ?? {};
+    const { user = null, embyClient = false, signal, ...query } = options ?? {};
+    signal?.throwIfAborted();
     const requested = guid(id);
     return this.#runWithStates(async db => {
-      const directory = embyClient ? (await this.#embyAlbumFolders(db, user, [requested])).get(idKey(requested)) : undefined;
+      const directory = embyClient ? (await this.#embyAlbumFolders(db, user, [requested], signal)).get(idKey(requested)) : undefined;
       const normalized = directory ?? requested;
-      const state = await this.#loadPostgresItemState(db, nonemptyId(normalized) ? [normalized] : [], user);
+      const state = await this.#loadPostgresItemState(db, nonemptyId(normalized) ? [normalized] : [], user, { signal });
       const item = nonemptyId(normalized) ? state.byId.get(idKey(normalized)) : state.items.find(item => item.Type === 'UserRootFolder');
       const visible = item && (!user || await this.#postgresStandaloneVisible(db, item, user, state));
       if (!visible) throw libraryError(404, 'Item not found.');
       if (user && (item.Type === 'LiveTvChannel' || item.Type === 'LiveTvProgram') &&
-        await channelDisabled(db, idKey(item.Type === 'LiveTvChannel' ? item.Id : item.ChannelId))) throw libraryError(404, 'Item not found.');
+        await channelDisabled(db, idKey(item.Type === 'LiveTvChannel' ? item.Id : item.ChannelId), signal)) throw libraryError(404, 'Item not found.');
+      signal?.throwIfAborted();
       const options = { ...dtoOptions(parseQuery(query), true), precomputedDeleteFolders: false, includeChapterIndex: embyClient };
       if (['LiveTvChannel', 'LiveTvProgram'].includes(item.Type)) await this.#prefetchPostgresDtos([item], state, user, options);
       const dto = await projectItem(item, state, user, options, this.options);
       if (playingSourceId) await projectSessionSource(dto, item, state, user, playingSourceId, this.options);
-      if (embyClient) await attachEmbyMetadata(db, [dto]);
+      if (embyClient) await attachEmbyMetadata(db, [dto], signal);
       if (embyClient && (directory || item.Type === 'AudioBook' || dto.CollectionType === 'books')) {
-        await attachEmbySpoken(db, { userId: user?.Id, visibility: await this.#postgresVisibility(state, user) },
+        await attachEmbySpoken(db, { userId: user?.Id, visibility: await this.#postgresVisibility(state, user), signal },
           [spokenProjection(item, dto, state)], state.getDtoArtists);
       }
       if (embyClient && item.Type === 'Playlist') dto.CanEditItems = canEditPlaylist(item, user);
       return dto;
-    }, { channelViews: Boolean(user && requestsItemField(query, 'ItemCounts', true)), channelItems: requestsItemField(query, 'CanDelete', true) });
+    }, { signal, channelViews: Boolean(user && requestsItemField(query, 'ItemCounts', true)), channelItems: requestsItemField(query, 'CanDelete', true) });
   }
 
   async getItemDto(item: Pick<NativeItemEntity, 'Id'>, options: ItemDtoRequestOptions = {}, playingSourceId?: string) {
@@ -5220,12 +5227,13 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }, { channelItems: selectedFields.some(value => value.toLowerCase() === 'candelete') });
   }
 
-  async getAncestors(id: unknown, { user = null, embyClient = false }: MediaOwnerOptions = {}) {
+  async getAncestors(id: unknown, { user = null, embyClient = false, signal }: MediaOwnerOptions & UserRequestOptions = {}) {
+    signal?.throwIfAborted();
     const normalized = guid(id);
     if (!nonemptyId(normalized)) throw libraryError(400, "Guid can't be empty (Parameter 'id')");
     return this.#runWithStates(async db => {
-      if (embyClient && (await this.#embyAlbumFolders(db, user, [normalized])).has(idKey(normalized))) return [];
-      const state = await this.#loadPostgresItemState(db, [normalized], user);
+      if (embyClient && (await this.#embyAlbumFolders(db, user, [normalized], signal)).has(idKey(normalized))) return [];
+      const state = await this.#loadPostgresItemState(db, [normalized], user, { signal });
       const item = state.byId.get(idKey(normalized));
       if (!item || user && !await this.#postgresStandaloneVisible(db, item, user, state)) {
         throw libraryError(404, 'Item not found.');
@@ -5244,16 +5252,19 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
           translations.push({ source: idKey(physical.Id), target: translated ? idKey(translated.Id) : null });
         }
       }
-      const ids = await queryPostgresAncestorIds(db, normalized, translations);
+      const ids = await queryPostgresAncestorIds(db, normalized, translations, signal);
       const parents = ids.map(parentId => requireProjectionItem(state.byId.get(idKey(parentId)), user ? 'IsFolder' : 'Id'));
       if (user) state.folderStats = await this.#folderStats(db,
-        parents.filter(parent => parent.IsFolder).map(parent => parent.Id), user, state);
+        parents.filter(parent => parent.IsFolder).map(parent => parent.Id), user, state, { signal });
       const selected = dtoOptions({}, true);
       await this.#prefetchPostgresDtos(parents, state, user, selected);
       const result = [];
-      for (const parent of parents) result.push(await projectItem(parent, state, user, selected, this.options));
+      for (const parent of parents) {
+        signal?.throwIfAborted();
+        result.push(await projectItem(parent, state, user, selected, this.options));
+      }
       return result;
-    }, { channelItems: true });
+    }, { channelItems: true, signal });
   }
 
   async getUserDataList(references: readonly { item?: UserDataItem | null; id?: string | null; fallbackId?: string | null }[],
@@ -5344,13 +5355,13 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     });
   }
 
-  async getRoot({ user = null }: UserQueryOptions = {}) {
+  async getRoot({ user = null, signal }: UserRequestOptions = {}) {
     return this.#runWithStates(async db => {
-      const state = await this.#loadPostgresItemState(db, [], user);
+      const state = await this.#loadPostgresItemState(db, [], user, { signal });
       const root = state.items.find(item => item.Type === 'UserRootFolder');
       if (!root) unsupported('The native user root has not been initialized.');
       return projectItem(root, state, user, dtoOptions({}, true), this.options);
-    });
+    }, { signal });
   }
 
   async getViews(input: object = {}, { user, embyClient = false, projection, signal }: UserRequestOptions & {
@@ -5380,14 +5391,15 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }, { channelViews: query.includeexternalcontent !== false, signal });
   }
 
-  async getViewGroupingOptions(user: LibraryUser | null | undefined) {
+  async getViewGroupingOptions(user: LibraryUser | null | undefined, signal?: AbortSignal) {
     return this.#runWithStates(async db => {
-      const state = await this.load(db, user, { baseRows: await loadPostgresNavigationRows(db), includeUserData: false });
+      const state = await this.load(db, user, { baseRows: await loadPostgresNavigationRows(db, undefined, { signal }), includeUserData: false, signal });
       const folders = await this.navigationChildren(state, user);
+      signal?.throwIfAborted();
       const compare = new Intl.Collator(this.options.localization?.context?.culture ?? 'en-US').compare;
       return folders.filter(eligibleForGrouping).map(folder => ({ Id: dtoId(folder.Id), Name: folder.Name }))
         .sort((left, right) => compare(String(left.Name), String(right.Name)));
-    });
+    }, { signal });
   }
 
   withChannelEntity<Result>(id: unknown, project: (item: NativeItemEntity | null | undefined) => Result | PromiseLike<Result>): Promise<Result> {

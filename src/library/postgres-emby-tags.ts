@@ -14,7 +14,8 @@ const pair = (row: TagRow) => ({ Name: decodeNativeTextBytes(row.name), Id: dtoI
 
 // Emby uses linked records for tags. Resolve the real ItemValues keys once per
 // visible page. Reading a DTO must not create missing relations in an imported library.
-export async function attachEmbyMetadata(db: PostgresDatabase, items: readonly ItemDto[]) {
+export async function attachEmbyMetadata(db: PostgresDatabase, items: readonly ItemDto[], signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const names = new Set<string>();
   const entries = new Map<ItemDto, string[]>();
   for (const item of items) {
@@ -30,9 +31,9 @@ export async function attachEmbyMetadata(db: PostgresDatabase, items: readonly I
   }
   const ids = new Map<string, string>();
   if (names.size) {
-    const { rows } = await db.client.query<TagRow>(`SELECT "ItemValueId" AS id, "Value" AS name
+    const { rows } = await db.client.query<TagRow>({ text: `SELECT "ItemValueId" AS id, "Value" AS name
       FROM ${q(db.schemaName)}."ItemValues" WHERE "Type" = 4 AND "Value" = ANY($1::bytea[])`,
-    [Array.from(names, name => nativeTextBytes(name))]);
+    values: [Array.from(names, name => nativeTextBytes(name))], signal });
     for (const row of rows) {
       const { Id, Name } = pair(row);
       ids.set(Name, Id);

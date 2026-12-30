@@ -139,7 +139,7 @@ export async function loadPostgresRowsByIds(database: LibraryStatementDatabase, 
 /** Follow entity ParentId, including the user's physical-root translation.
  * AncestorIds and TopParentId are repository selectors, not this parent chain. */
 export async function queryPostgresAncestorIds(database: LibraryStatementDatabase, id: unknown,
-  translations: readonly ParentTranslation[] = []) {
+  translations: readonly ParentTranslation[] = [], signal?: AbortSignal) {
   const items = qualified(database, 'BaseItems');
   const key = (alias: string) => `replace(${nativeTextSql(database.schemaName).guidLower(`${alias}."Id"`)}, '-', '')`;
   return itemIds(database, `/* item-ancestors */
@@ -160,7 +160,7 @@ export async function queryPostgresAncestorIds(database: LibraryStatementDatabas
       WHERE NOT (${key('parent')} = ANY(chain.visited))
     )
     SELECT "Id" FROM chain WHERE depth > 0 ORDER BY depth`,
-  [idKey(id), JSON.stringify(translations)]);
+  [idKey(id), JSON.stringify(translations)], signal);
 }
 
 /** Load only direct CollectionFolder children of a UserRootFolder for the

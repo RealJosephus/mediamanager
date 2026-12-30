@@ -70,7 +70,7 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   queryLiveTvGuide(channels: DomainQuery, programs: DomainQuery, options: UserOptions): unknown;
   getLiveTvView(options: UserOptions & { includeChannelTags: boolean; signal: AbortSignal }): Promise<{ view: unknown; hasChannelTags: boolean }>;
   queryLiveTvPrograms(input: DomainQuery, options: UserOptions): unknown;
-  getItem(id: string | undefined, options: UserOptions & { embyClient?: boolean }): unknown;
+  getItem(id: string | undefined, options: UserOptions & { embyClient?: boolean; signal?: AbortSignal }): unknown;
   updateEmbyAlbumPreference(id: string, user: UserSnapshot, change: SpokenPreference): PromiseLike<boolean>;
   getLiveTvProgram(id: string, options: UserOptions): unknown;
   queryUpcomingEpisodes(input: DomainQuery, options: UserOptions & { signal: AbortSignal }): unknown;
@@ -91,13 +91,13 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   queryResumeItems(input: URLSearchParams, options: UserOptions & { activeItemIds: unknown[]; signal?: AbortSignal;
     emby?: { includeNextUp: boolean; signal: AbortSignal } }): PromiseLike<ItemQueryResult>;
   getViews(input: DomainQuery, options: { user: UserSnapshot; embyClient?: boolean; signal: AbortSignal }): unknown;
-  getViewGroupingOptions(user: UserSnapshot): unknown;
-  getRoot(options: UserOptions): unknown;
-  getAncestors(id: string | undefined, options: UserOptions & { embyClient?: boolean }): unknown;
+  getViewGroupingOptions(user: UserSnapshot, signal: AbortSignal): unknown;
+  getRoot(options: UserOptions & { signal: AbortSignal }): unknown;
+  getAncestors(id: string | undefined, options: UserOptions & { embyClient?: boolean; signal: AbortSignal }): unknown;
   queryItemCounts(input: DomainQuery, options: UserOptions & { embyClient?: boolean; signal: AbortSignal }): unknown;
   querySearchHints(input: DomainQuery, options: UserOptions & { signal: AbortSignal }): unknown;
   queryMovieRecommendations(input: DomainQuery, options: UserOptions & { signal: AbortSignal }): unknown;
-  getItemRecord(id: string | undefined, options: UserOptions & { embyClient?: boolean }): PromiseLike<Parameters<typeof refreshItemDetail>[0]>;
+  getItemRecord(id: string | undefined, options: UserOptions & { embyClient?: boolean; signal?: AbortSignal }): PromiseLike<Parameters<typeof refreshItemDetail>[0]>;
   getIntros(id: string | undefined, options: UserOptions): unknown;
   getAdditionalParts(id: string | undefined, options: UserOptions & { userRoot: boolean }): unknown;
   getLocalTrailers(id: string | undefined, options: UserOptions & { embyClient?: boolean }): unknown;
@@ -1072,14 +1072,15 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const userId = optionalRequestUserId(context);
     if (!userId || /^0{32}$/.test(userId)) throw httpError(400, 'Error processing request.');
     const user = await users.getUser(userId);
-    return user ? library.getViewGroupingOptions(user) : notFound();
-  });
-  add('GET', ['/Items/Root', '/Users/{userId}/Items/Root'], async context => library.getRoot({ user: await requestUser(context) }));
+    return user ? library.getViewGroupingOptions(user, context.signal) : notFound();
+  }, { abortOnDisconnect: true });
+  add('GET', ['/Items/Root', '/Users/{userId}/Items/Root'], async context =>
+    library.getRoot({ user: await requestUser(context), signal: context.signal }), { abortOnDisconnect: true });
   add('GET', '/Items/{itemId}/Ancestors', async context => {
-    try { return await library.getAncestors(guid(context, 'itemId'), { user: await optionalRequestUser(context),
+    try { return await library.getAncestors(guid(context, 'itemId'), { user: await optionalRequestUser(context), signal: context.signal,
       ...(context.embyClient && { embyClient: true }) }); }
     catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
-  });
+  }, { abortOnDisconnect: true });
   add('GET', '/Items/Counts', async context => {
     if (context.embyClient) return library.queryItemCounts({}, {
       user: await requestUser(context, { required: false, currentEmbyUser: true }), embyClient: true, signal: context.signal,
@@ -1123,12 +1124,13 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
       if (!user) throw httpError(400, 'Error processing request.');
       const { signal } = context;
       signal.throwIfAborted();
-      if (/^0{32}$/.test(itemId ?? '')) return await library.getRoot({ user });
-      const item = await library.getItemRecord(itemId, { user, ...(context.embyClient ? { embyClient: true } : {}) });
+      if (/^0{32}$/.test(itemId ?? '')) return await library.getRoot({ user, signal });
+      const options = { user, signal, ...(context.embyClient ? { embyClient: true } : {}) };
+      const item = await library.getItemRecord(itemId, options);
       signal.throwIfAborted();
       await refreshItemDetail(item, { metadata, signal, clock: library.clock, onError });
       signal.throwIfAborted();
-      const dto = await library.getItem(itemId, { user, ...(context.embyClient ? { embyClient: true } : {}) });
+      const dto = await library.getItem(itemId, options);
       signal.throwIfAborted();
       if (context.embyClient && context.auth.IsAdministrator && services.liveTvManagement && itemId &&
         failureProperty(dto, 'Type') === 'TvChannel' &&

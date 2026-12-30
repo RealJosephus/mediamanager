@@ -896,8 +896,9 @@ export class PostgresDatabase implements DomainConnection<PostgresDatabase>, Dom
     const conflictAction = ifAbsent ? 'DO NOTHING' : 'DO UPDATE SET value = EXCLUDED.value';
     await this.client.query(`INSERT INTO ${q(this.controlSchema)}.state (key, value) VALUES ($1, $2) ON CONFLICT (key) ${conflictAction}`, [key, value]);
   }
-  async getState(key: string): Promise<string | undefined> {
-    return (await this.client.query<{ value: string }>(`SELECT value FROM ${q(this.controlSchema)}.state WHERE key = $1`, [key])).rows[0]?.value;
+  async getState(key: string, signal?: AbortSignal): Promise<string | undefined> {
+    const text = `SELECT value FROM ${q(this.controlSchema)}.state WHERE key = $1`;
+    return (await this.client.query<{ value: string }>({ text, values: [key], signal })).rows[0]?.value;
   }
   async readInstanceBinding() {
     const value = await this.getState('instanceBinding');
