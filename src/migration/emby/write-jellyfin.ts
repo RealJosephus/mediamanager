@@ -187,13 +187,16 @@ function changeRelations(db: WriterDatabase, itemId: string, name: string, value
         }
         const index = old.findIndex((r) => r.Path === image.Path && Number(r.ImageType) === type);
         const original: Partial<NativeRow> = index < 0 ? {} : old.splice(index, 1)[0];
+        const modified = fromImageTicks(image.DateModified);
+        if (original.DateModified !== modified || Number(original.Width) !== image.Width || Number(original.Height) !== image.Height)
+          delete original.Blurhash;
         insert(db, 'BaseItemImageInfos', {
           ...original,
           Id: original.Id ?? makeId(),
           ItemId: id,
           Path: image.Path,
           ImageType: type,
-          DateModified: fromImageTicks(image.DateModified),
+          DateModified: modified,
           Width: image.Width,
           Height: image.Height,
         });

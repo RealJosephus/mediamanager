@@ -22,7 +22,7 @@ import {
   statement,
   withWriteStatements,
   writeStatement,
-  imageEntries,
+  decodeEmbyImage,
   locks,
   editObjectFields,
   jsonProperty,
@@ -42,6 +42,7 @@ type EmbyInteger = number | bigint;
 type EmbyCatalog = ReturnType<typeof embyCatalog>;
 type EmbyWriteSource = { rows: ExchangeRows; ambiguous?: ReadonlyMap<string, ReadonlySet<string>> };
 type EmbyWriteOptions = { store?: CatalogStore; retainRowBaseline?: RetainRowBaseline | null; retainFieldBaseline?: RetainFieldBaseline;
+  imagePaths?: Readonly<Record<string, string>>;
   subtitleGrants?(id: string): SubtitlePermissions | undefined };
 const isNamedRelation = (name: string): name is NamedRelation => Object.hasOwn(valueTypes, name);
 const isChange = (value: ExchangeChange | undefined): value is ExchangeChange => value !== undefined;
@@ -209,7 +210,8 @@ function removeMedia(db: EmbyWriterDatabase, id: EmbyInteger) {
   refreshSearch(db, id);
 }
 function relation(db: EmbyWriterDatabase, field: string, id: string, integer: EmbyInteger, value: unknown, item: ExchangeRow,
-  find: (id: unknown) => EmbyInteger | undefined, report: ExchangeReport, retainFieldBaseline?: RetainFieldBaseline) {
+  find: (id: unknown) => EmbyInteger | undefined, report: ExchangeReport, retainFieldBaseline?: RetainFieldBaseline,
+  imagePaths: Readonly<Record<string, string>> = {}) {
   if (field === 'LockedFields') {
     const raw = optionalSqliteText(writeStatement(db, 'SELECT LockedFields FROM MediaItems WHERE Id=?').get(integer)?.LockedFields) ?? '';
     const privateFields = raw.split('|').filter((name) => name && !locks.has(name));
@@ -249,38 +251,40 @@ function relation(db: EmbyWriterDatabase, field: string, id: string, integer: Em
   if (field === 'Images') {
     const originals = (optionalSqliteText(writeStatement(db, 'SELECT Images FROM MediaItems WHERE Id=?').get(integer)?.Images) ?? '')
       .split('|')
-      .filter(Boolean);
+      .filter(Boolean)
+      .map(raw => ({ raw, decoded: decodeEmbyImage(raw) }));
     const imageRows = relationEntries(value).map(relationRecord);
     if (imageRows.some(v => !v.ImageType || typeof v.Path !== 'string' || !v.Path || v.Path.includes('|') || v.Path.includes('*'))) {
       retainFieldBaseline?.('item/' + id, field);
       report('conflict', 'item', id, field, 'unsupported image type or delimiter');
       return;
     }
-    const result = imageRows.map(image => {
-      const index = originals.findIndex((raw) => {
-        const a = imageEntries(raw)[0];
-        return a && !('raw' in a) && a.Path === image.Path && a.ImageType === image.ImageType;
+    const available = originals.filter(entry => entry.decoded);
+    const rewritten = imageRows.map(image => {
+      const index = available.findIndex(({ decoded }) => {
+        if (!decoded || decoded.image.ImageType !== image.ImageType) return false;
+        const from = decoded.image.Path;
+        if (from === image.Path) return true;
+        const relative = Object.hasOwn(imagePaths, from) ? imagePaths[from] : /^%MetadataPath%[\\/](.+)$/iu.exec(from)?.[1];
+        return relative != null && path.join('%MetadataPath%', relative.replaceAll('\\', '/')) === image.Path;
       });
-      const original = index < 0 ? null : originals.splice(index, 1)[0];
-      if (original && same(imageEntries(original)[0], image)) return original;
-      const marker = '*' + image.ImageType + '*';
-      const markerIndex = original ? original.lastIndexOf(marker) : -1;
-      const orientation = original && markerIndex >= 0
-        ? original.slice(markerIndex + marker.length).split('*')[2] ?? 'null'
-        : 'null';
+      const original = index < 0 ? null : available.splice(index, 1)[0];
+      if (original && same(original.decoded?.image, image)) return original.raw;
       return [
         image.Path,
         image.DateModified ?? '0',
         image.ImageType,
         image.Width,
         image.Height,
-        orientation,
-      ].join('*');
+      ].join('*') + (original?.decoded?.suffix ?? '*null');
     });
-    result.push(...originals.filter(raw => {
-      const image = imageEntries(raw)[0];
-      return image && 'raw' in image && image.raw;
-    }));
+    const result: string[] = [];
+    let next = 0;
+    for (const { raw, decoded } of originals) {
+      if (!decoded) result.push(raw);
+      else if (next < rewritten.length) result.push(rewritten[next++]);
+    }
+    result.push(...rewritten.slice(next));
     update(db, 'MediaItems', { Images: result.join('|') || null }, { Id: integer });
     return;
   }
@@ -382,7 +386,8 @@ function relation(db: EmbyWriterDatabase, field: string, id: string, integer: Em
   }
 }
 export async function writeEmby(database: EmbyWriterDatabase, changes: Iterable<ExchangeChange>, catalog: EmbyCatalog,
-  source: EmbyWriteSource, report: ExchangeReport, root: string, { retainRowBaseline, retainFieldBaseline, store, subtitleGrants }: EmbyWriteOptions = {}) {
+  source: EmbyWriteSource, report: ExchangeReport, root: string,
+  { retainRowBaseline, retainFieldBaseline, store, subtitleGrants, imagePaths }: EmbyWriteOptions = {}) {
   const db = withWriteStatements(database);
   const ids = catalogMap<string, EmbyInteger>(store), userIds = catalogMap<string, EmbyInteger>(store);
   for (const [id, row] of catalog.items) ids.set(id, embyInteger(row.Id));
@@ -535,7 +540,7 @@ export async function writeEmby(database: EmbyWriterDatabase, changes: Iterable<
         if (patch.AlbumId != null)
           insert(db, 'ItemLinks2', { ItemId: int, Type: 7, LinkedId: patch.AlbumId, LinkOrder: 0 });
       } else relation(db, field, id, int, value[field], value, x => typeof x === 'string' ? ids.get(x) : undefined,
-        report, retainFieldBaseline);
+        report, retainFieldBaseline, imagePaths);
     }
     update(db, 'MediaItems', patch, { Id: int });
     if (['Name', 'OriginalTitle', 'SeriesName', 'Album', 'type'].some((f) => fields.includes(f)))

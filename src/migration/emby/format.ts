@@ -214,21 +214,21 @@ export function writeStatement(db: WriteDatabase, sql: string, bigInts = false):
   return db.writeStatement?.(sql, bigInts) ?? (bigInts ? statement(db, sql) : db.prepare(sql));
 }
 export type ParsedImage = { Path: string; DateModified: string; ImageType: string; Width: number; Height: number };
+export function decodeEmbyImage(value: string) {
+  const match = /^([^*]+)\*(-?\d+)\*([^*]+)\*(\d+)\*(\d+)(\*.*)?$/su.exec(value);
+  if (!match || !images.includes(match[3])) return null;
+  const image: ParsedImage = {
+    Path: match[1], DateModified: match[2], ImageType: match[3], Width: Number(match[4]), Height: Number(match[5]),
+  };
+  if (!Number.isSafeInteger(image.Width) || !Number.isSafeInteger(image.Height)) return null;
+  // Orientation and any later Emby fields belong to this particular image.
+  return { image, suffix: match[6] ?? '' };
+}
 export function imageEntries(raw: string | null | undefined): ({ raw: string } | ParsedImage)[] {
   return (raw || '')
     .split('|')
     .filter(Boolean)
-    .map((value) => {
-      const match = /^(.*)\*(-?\d+)\*([^*]+)\*(\d+)\*(\d+)(?:\*(.*))?$/u.exec(value);
-      if (!match || !images.includes(match[3])) return { raw: value };
-      return {
-        Path: match[1],
-        DateModified: match[2],
-        ImageType: match[3],
-        Width: Number(match[4]),
-        Height: Number(match[5]),
-      };
-    });
+    .map(value => decodeEmbyImage(value)?.image ?? { raw: value });
 }
 export type ProviderId = [name: string, value: string | null];
 export function providers(raw: string | null | undefined): ProviderId[] {

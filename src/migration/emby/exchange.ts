@@ -592,6 +592,7 @@ export async function exchange({
           if (targetView.endpoint === 'emby') {
             await writeEmby(targetDb, writes, targetView, aligned, report, target, {
               retainRowBaseline, retainFieldBaseline, store,
+              imagePaths: targetAssets.paths,
               subtitleGrants(id) {
                 const original = users.get(id)?.Id;
                 return typeof original === 'string' ? exportedSubtitlePolicy(sourceDb, original) : undefined;

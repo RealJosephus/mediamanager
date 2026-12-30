@@ -406,19 +406,22 @@ export async function projectAssetRows(rows: ExchangeRows, assets: AssetProjecti
           const { root, name } = location;
           const actual = assets.captured.get(root.id)?.get(assetKey(root, name));
           if (actual) rel = 'migration-assets/' + root.id + '/' + actual;
-          else if (field === 'Streams')
+          else if (!Object.hasOwn(paths, identity))
             report('missing', 'item', key.slice(5), field, 'referenced file unavailable in ' + root.id + ': ' + name);
         }
         if (rel == null && Object.hasOwn(paths, identity)) rel = paths[identity];
         if (rel == null) {
-          report('external', 'item', key.slice(5), field, 'file reference retained: ' + raw);
+          if (!location) report('external', 'item', key.slice(5), field, 'file reference retained: ' + raw);
           projected.push(sub);
           continue;
         }
         if (!rel || rel.split('/').some((s) => !s || s === '.' || s === '..' || /[:\\]/u.test(s)))
           throw new Error('Invalid relative metadata asset: ' + rel);
         const targetPath = '%MetadataPath%' + path.sep + rel.split('/').join(path.sep);
-        if (!(await exists(path.join(assets.directory, rel))))
+        if (!(await lstat(path.join(assets.directory, rel)).then(stat => stat.isFile(), (error: unknown) => {
+          if (failureProperty(error, 'code') === 'ENOENT' || failureProperty(error, 'code') === 'ENOTDIR') return false;
+          throw error;
+        })))
           report('missing', 'item', key.slice(5), field, rel);
         if (field === 'Streams') {
           const pair = companionSubtitle(rel, sub);

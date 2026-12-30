@@ -81,6 +81,51 @@ test('Jellyfin imports reuse prepared SQLite statements across movies and relati
   assert.equal(fixture.jellyfin.prepare("SELECT count(*) AS n FROM BaseItems WHERE Overview LIKE 'Description %'").get()!.n, 24);
 });
 
+test('Emby image records preserve ticks, opaque fields and ordering across path relocation, edits and a second import', async t => {
+  const fixture = await exchangeFixture(t);
+  const directory = path.join(fixture.directory, 'emby', 'metadata', 'films', 'ridge');
+  const ticks = '638514387012345679';
+  const entries = [
+    path.join(directory, 'poster.jpg') + '*' + ticks + '*Primary*600*900*6*private*1*2*3*4',
+    'future-image*123*FutureArt*20*25*4*private',
+    '%MetadataPath%\\films\\ridge\\backdrop.jpg*' + ticks + '*Backdrop*1920*1080*null*left**',
+    '%MetadataPath%/films/ridge/backdrop2.jpg*' + ticks + '*Backdrop*1280*720',
+  ];
+  fixture.emby.prepare('INSERT INTO MediaItems(Id,guid,type,Name,Images) VALUES(1,?,5,?,?)')
+    .run(toBlob(exchangeId(1)), 'Ridge walk', entries.join('|'));
+  const original = await stoppedEmby(fixture);
+  await mkdir(directory, { recursive: true });
+  const sidecar = Buffer.from('\ufeff<?xml version="1.0" encoding="UTF-8"?>\r\n<movie><title>Crête</title><private a="1" /></movie>\r\n');
+  await writeFile(path.join(directory, 'movie.nfo'), sidecar);
+  for (const name of ['poster.jpg', 'backdrop.jpg', 'backdrop2.jpg']) await writeFile(path.join(directory, name), name);
+  const step = (direction: 'import' | 'export', source: string, name: string, template?: string) =>
+    exchange(testDouble<NonNullable<Parameters<typeof exchange>[0]>>({ direction, source, output: path.join(fixture.directory, name), template }));
+  const imported = await step('import', original, 'initial');
+  const mapped = (name: string) => path.join('%MetadataPath%', 'films', 'ridge', name);
+  withCatalog(imported.output, 'jellyfin', db => {
+    const records = db.prepare('SELECT * FROM BaseItemImageInfos ORDER BY rowid').all();
+    assert.deepEqual(records.map(row => row.Path), ['poster.jpg', 'backdrop.jpg', 'backdrop2.jpg'].map(mapped));
+    db.prepare('UPDATE BaseItemImageInfos SET Width=640 WHERE Path=?').run(mapped('poster.jpg'));
+    db.prepare('UPDATE BaseItemImageInfos SET Height=1200 WHERE Path=?').run(mapped('backdrop.jpg'));
+    db.prepare('UPDATE BaseItemImageInfos SET Width=1366 WHERE Path=?').run(mapped('backdrop2.jpg'));
+  });
+  const exported = await step('export', imported.output, 'edited', original);
+  const images = (root: string) => withCatalog(root, 'emby', db => db.prepare('SELECT Images FROM MediaItems WHERE Id=1').get()?.Images);
+  assert.equal(images(original), entries.join('|'));
+  assert.equal(images(exported.output), [
+    mapped('poster.jpg') + '*' + ticks + '*Primary*640*900*6*private*1*2*3*4',
+    entries[1],
+    mapped('backdrop.jpg') + '*' + ticks + '*Backdrop*1920*1200*null*left**',
+    mapped('backdrop2.jpg') + '*' + ticks + '*Backdrop*1366*720',
+  ].join('|'));
+  const returned = await step('import', exported.output, 'returned', imported.output);
+  assert.deepEqual(await readFile(path.join(returned.output, 'data/metadata/films/ridge/movie.nfo')), sidecar);
+  withCatalog(returned.output, 'jellyfin', db => {
+    const records = db.prepare('SELECT Width,Height FROM BaseItemImageInfos ORDER BY rowid').all();
+    assert.deepEqual(records.map(row => [row.Width, row.Height]), [[640, 900], [1920, 1200], [1366, 720]]);
+  });
+});
+
 test('field locks exchange by name without erasing unrecognized native or Emby values', async t => {
   const fixture = await exchangeFixture(t);
   fixture.emby.prepare('INSERT INTO MediaItems(Id,guid,type,Name,LockedFields) VALUES(1,?,5,?,?)')
