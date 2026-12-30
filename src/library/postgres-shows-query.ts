@@ -19,7 +19,12 @@ type UpcomingScopeOptions = {
   rootFolders?: readonly UpcomingFolder[];
   physicalIdsFor(item: UpcomingFolder): readonly string[];
 };
-type ShowAccessOptions = { userId?: string | null; visibility?: ItemVisibility | null; groupByPresentationKey?: boolean };
+type ShowAccessOptions = {
+  userId?: string | null;
+  visibility?: ItemVisibility | null;
+  groupByPresentationKey?: boolean;
+  signal?: AbortSignal;
+};
 type UpcomingPageOptions = ShowAccessOptions & {
   scope?: ItemQueryScope;
   minimumPremiereDate?: string | null;
@@ -84,7 +89,7 @@ export function postgresUpcomingScope({ parentId, parent, state, user, rootFolde
 
 export function queryPostgresUpcomingEpisodePage(database: PostgresDatabase, {
   scope = {}, userId, visibility, minimumPremiereDate, startIndex = 0, limit,
-  groupByPresentationKey = false,
+  groupByPresentationKey = false, signal,
 }: UpcomingPageOptions = {}) {
   const query = {
     includeitemtypes: ['Episode'],
@@ -95,6 +100,7 @@ export function queryPostgresUpcomingEpisodePage(database: PostgresDatabase, {
     ...(limit === undefined || limit < 0 ? {} : { limit }),
   };
   return queryPostgresItemPage(database, query, {
+    signal,
     scope,
     userId,
     visibility,
@@ -105,7 +111,7 @@ export function queryPostgresUpcomingEpisodePage(database: PostgresDatabase, {
 /** Select and page the seasons for one series entirely in PostgreSQL. */
 export async function queryPostgresSeriesSeasonPage(database: PostgresDatabase, {
   seriesKey, isSpecialSeason, isMissing, adjacentTo, userId, visibility,
-  groupByPresentationKey = false,
+  groupByPresentationKey = false, signal,
 }: SeasonPageOptions = {}) {
   return queryPostgresItemPage(database, {
     includeitemtypes: ['Season'],
@@ -114,6 +120,7 @@ export async function queryPostgresSeriesSeasonPage(database: PostgresDatabase, 
     sortby: ['SortName'],
     sortorder: ['Ascending'],
   }, {
+    signal,
     scope: {
       seriesPresentationKey: seriesKey ?? null,
       ...(isSpecialSeason === undefined ? {} : { specialSeason: isSpecialSeason }),

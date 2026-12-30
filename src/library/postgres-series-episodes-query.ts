@@ -592,7 +592,7 @@ export async function queryPostgresSeriesEpisodeIds(database: EpisodeQueryDataba
 /** Execute an episode page and hydrate only its selected BaseItems rows. */
 export async function queryPostgresSeriesEpisodePage(database: EpisodeQueryDatabase, options: SeriesEpisodeOptions = {}) {
   const { ids, total, startIndex, plan } = await queryPostgresSeriesEpisodeIds(database, options);
-  const rows = ids.length ? await database.rows('BaseItems', { whereIn: { Id: ids } }) : [];
+  const rows = ids.length ? await database.rows('BaseItems', { whereIn: { Id: ids }, signal: options.signal }) : [];
   const byId = new Map(rows.map(row => [idKey(row.Id), row]));
   return { rows: ids.map(id => byId.get(idKey(id))).filter(row => row !== undefined), total, startIndex, plan };
 }

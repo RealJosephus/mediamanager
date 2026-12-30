@@ -20,6 +20,7 @@ import type { ItemPagePlan, ItemQuerySql, ItemVisibility, NativeItemRow } from '
 type NextUpDatabase = Pick<PostgresDatabase, 'dialect' | 'schemaName'>;
 type SeriesDiscovery = { topParentIds?: readonly unknown[] | null; nextUpDateCutoff?: string | Date | null; limit?: number };
 export type NextUpInput = {
+  signal?: AbortSignal;
   seriesKeys?: readonly string[];
   seriesDiscovery?: SeriesDiscovery;
   userId?: string | null;
@@ -531,17 +532,19 @@ function nextUpEntries(rows: readonly NextUpSqlRow[]): NextUpEntry[] {
 
 async function hydrateNextUpEntries(database: PostgresDatabase, entries: readonly NextUpEntry[], input: NextUpInput) {
   const preferredIds = await queryPostgresPreferredNextUpIds(database, entries, input);
-  const rows = preferredIds.length ? await database.rows('BaseItems', { whereIn: { Id: preferredIds } }) : [];
+  input.signal?.throwIfAborted();
+  const rows = preferredIds.length ? await database.rows('BaseItems', { whereIn: { Id: preferredIds }, signal: input.signal }) : [];
   const byId = new Map(rows.map(row => [idKey(row.Id), row]));
   return preferredIds.map(id => byId.get(idKey(id))).filter(row => row !== undefined);
 }
 
 /** Select/count/page Next Up in SQL; only the final page is hydrated. */
 export async function queryPostgresNextUpPage(database: PostgresDatabase, input: NextUpInput = {}) {
+  input.signal?.throwIfAborted();
   const plan = buildPostgresNextUpPageQuery(database, input), { startIndex, enableTotalRecordCount } = plan;
   if (plan.empty) return { rows: [], total: 0, startIndex, entries: [] };
   const result = await withPostgresNativeQueryJitOff(database, session => session.client.query<NextUpSqlRow>({
-    text: `/* next-up-selection */ ${plan.text}`, values: [...plan.values],
+    text: `/* next-up-selection */ ${plan.text}`, values: [...plan.values], signal: input.signal,
   }));
   const entries = nextUpEntries(result.rows);
   const total = enableTotalRecordCount && result.rows.length
@@ -571,6 +574,7 @@ export async function withPostgresNextUpPages<Result>(database: PostgresDatabase
   if (database?.dialect !== 'postgres' || !database.connectionSession || database.inTransaction || typeof consume !== 'function') {
     throw new TypeError('Next Up source pages require a nontransaction PostgreSQL session and consumer.');
   }
+  input.signal?.throwIfAborted();
   const plan = buildPostgresNextUpPageQuery(database, input), { startIndex } = plan;
   if (plan.empty) return consume({ total: 0, startIndex, pages: (async function* (): AsyncGenerator<NextUpPage, void, unknown> {})() });
   const source = q('mm_next_up_source_' + randomUUID().replaceAll('-', ''));
@@ -585,16 +589,21 @@ export async function withPostgresNextUpPages<Result>(database: PostgresDatabase
   try {
     attempted = true;
     await withPostgresNativeQueryJitOff(database, session => session.client.query({
-      text: `/* next-up-freeze */ CREATE TEMP TABLE ${source} AS ${plan.text}`, values: [...plan.values],
+      text: `/* next-up-freeze */ CREATE TEMP TABLE ${source} AS ${plan.text}`, values: [...plan.values], signal: input.signal,
     }));
-    await database.client.query(`CREATE UNIQUE INDEX ON ${source}("Ordinal")`);
-    const summary = (await database.client.query<Pick<NextUpSqlRow, 'TotalRecordCount'>>(`SELECT "TotalRecordCount" FROM ${source} LIMIT 1`)).rows[0];
+    await database.client.query({ text: `CREATE UNIQUE INDEX ON ${source}("Ordinal")`, signal: input.signal });
+    const summary = (await database.client.query<Pick<NextUpSqlRow, 'TotalRecordCount'>>({
+      text: `SELECT "TotalRecordCount" FROM ${source} LIMIT 1`, signal: input.signal,
+    })).rows[0];
     const total = plan.enableTotalRecordCount ? safeNonnegativeInteger(summary?.TotalRecordCount ?? 0, 'Next Up count') : 0;
     async function* pages(): AsyncGenerator<NextUpPage, void, unknown> {
       let after = 0;
       for (;;) {
         if (!active) throw new Error('The Next Up source consumer has completed.');
-        const raw = (await database.client.query<NextUpSqlRow>(`/* next-up-page */ SELECT * FROM ${source} WHERE "Ordinal">$1 ORDER BY "Ordinal" LIMIT 128`, [after])).rows;
+        const raw = (await database.client.query<NextUpSqlRow>({
+          text: `/* next-up-page */ SELECT * FROM ${source} WHERE "Ordinal">$1 ORDER BY "Ordinal" LIMIT 128`,
+          values: [after], signal: input.signal,
+        })).rows;
         if (!raw.length) return;
         const entries = nextUpEntries(raw), rows = await hydrateNextUpEntries(database, entries, input);
         after = entries[entries.length - 1].ordinal;
@@ -610,6 +619,7 @@ export async function withPostgresNextUpPages<Result>(database: PostgresDatabase
       },
       return(value) { return trackPage(owned.return(value)); },
     };
+    input.signal?.throwIfAborted();
     return await consume({ total, startIndex, pages: ownedPages });
   } catch (error) { failed = true; primary = error; throw error; }
   finally {
@@ -626,7 +636,7 @@ export async function withPostgresNextUpPages<Result>(database: PostgresDatabase
 }
 
 async function queryPostgresPreferredNextUpIds(database: PostgresDatabase, entries: readonly NextUpEntry[],
-  { userId, visibility }: NextUpInput) {
+  { userId, visibility, signal }: NextUpInput) {
   if (!entries.length) return [];
   const baseItems = qualified(database, 'BaseItems');
   const links = qualified(database, 'LinkedChildren');
@@ -795,7 +805,7 @@ async function queryPostgresPreferredNextUpIds(database: PostgresDatabase, entri
     SELECT request.__ordinal, COALESCE(match.__source_id, request."NextId") AS "Id"
     FROM requests request LEFT JOIN matching match
       ON match.__ordinal = request.__ordinal AND match.__match_rank = 1
-    ORDER BY request.__ordinal`, values,
+    ORDER BY request.__ordinal`, values, signal,
   }));
   return result.rows.map(row => row.Id == null ? null : decodeNativeTextBytes(row.Id))
     .filter((id): id is string => id !== null && Boolean(nonemptyId(id)));

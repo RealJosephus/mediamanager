@@ -164,17 +164,18 @@ function resumeTest(name: string, run: (context: test.TestContext, dialect: stri
     { skip: dialect === 'postgres' && !process.env.MEDIAMANAGER_TEST_POSTGRES }, (t) => run(t, dialect));
 }
 
-resumeTest('Disconnecting a resume reader cancels a blocked navigation query before the lock is released', async (t, dialect) => {
+resumeTest('Disconnecting resume and series readers cancels blocked catalog queries before the lock is released', async (t, dialect) => {
   const { database, request, token, viewer } = await setup(t, dialect);
+  const series = fixtureId('D', 1);
+  await addFixtureItem(database, { id: series, type: 'Series', name: 'Cliffs', parentId: ids.movieFolder });
+  const relation = quoteIdentifier(database.schemaName) + '."BaseItems"';
   const lock = new pg.Client({ connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES });
   await lock.connect();
   async function waitForReaders(expected: number, route: string) {
     const deadline = Date.now() + 15_000;
     for (;;) {
-      // The observer owns the lock and stays in the same transaction between polls.
-      await lock.query('SELECT pg_stat_clear_snapshot()');
-      const { rows } = await lock.query(`SELECT pid FROM pg_stat_activity WHERE
-        pg_backend_pid() = ANY(pg_blocking_pids(pid)) AND query LIKE '%navigation-root-ids%'`);
+      const { rows } = await lock.query(`SELECT DISTINCT pid FROM pg_locks WHERE NOT granted
+        AND relation = $1::regclass AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`, [relation]);
       if (rows.length === expected) return;
       assert.ok(Date.now() < deadline, `${route}: expected ${expected} blocked reader(s), saw ${rows.length}`);
       await delay(25, undefined, { signal: t.signal });
@@ -182,10 +183,12 @@ resumeTest('Disconnecting a resume reader cancels a blocked navigation query bef
   }
   try {
     await lock.query('BEGIN');
-    await lock.query('LOCK TABLE ' + quoteIdentifier(database.schemaName) + '."BaseItems" IN ACCESS EXCLUSIVE MODE');
-    for (const route of ['/UserItems/Resume', `/Users/${viewer.Id}/Items/Resume`, `/emby/Users/${viewer.Id}/Items/Resume`]) {
+    await lock.query('LOCK TABLE ' + relation + ' IN ACCESS EXCLUSIVE MODE');
+    for (const route of ['/UserItems/Resume?MediaTypes=Video', `/Users/${viewer.Id}/Items/Resume?MediaTypes=Video`,
+      `/emby/Users/${viewer.Id}/Items/Resume?MediaTypes=Video`, '/Shows/NextUp', '/Shows/Upcoming',
+      `/Shows/${series}/Seasons`, `/Shows/${series}/Episodes`, `/emby/Shows/Missing?ParentId=${series}`]) {
       const controller = new AbortController();
-      const pending = request(route + '?MediaTypes=Video', { token, signal: controller.signal })
+      const pending = request(route, { token, signal: controller.signal })
         .then(response => response.status, (error: Error) => error.name);
       try {
         await waitForReaders(1, route);

@@ -73,12 +73,12 @@ type DomainLibrary = Parameters<typeof registerYearRoutes>[1]['library'] & Param
   getItem(id: string | undefined, options: UserOptions & { embyClient?: boolean }): unknown;
   updateEmbyAlbumPreference(id: string, user: UserSnapshot, change: SpokenPreference): PromiseLike<boolean>;
   getLiveTvProgram(id: string, options: UserOptions): unknown;
-  queryUpcomingEpisodes(input: DomainQuery, options: UserOptions): unknown;
-  queryNextUpEpisodes(input: DomainQuery, options: UserOptions): unknown;
+  queryUpcomingEpisodes(input: DomainQuery, options: UserOptions & { signal: AbortSignal }): unknown;
+  queryNextUpEpisodes(input: DomainQuery, options: UserOptions & { signal: AbortSignal }): unknown;
   queryEmbyContinuation(kind: 'series' | 'album', id: string | null | undefined, input: DomainQuery,
     options: { user: UserSnapshot; signal: AbortSignal; scopedResume?: boolean; partialOnly?: boolean }): PromiseLike<ItemQueryResult | null>;
-  querySeriesEpisodes(input: DomainQuery, options: UserOptions & { isApiKey?: boolean }): unknown;
-  querySeriesSeasons(input: DomainQuery, options: ProjectionOptions): unknown;
+  querySeriesEpisodes(input: DomainQuery, options: UserOptions & { isApiKey?: boolean; signal: AbortSignal }): unknown;
+  querySeriesSeasons(input: DomainQuery, options: ProjectionOptions & { signal: AbortSignal }): unknown;
   querySimilarItems(input: DomainQuery, options: ProjectionOptions & { signal: AbortSignal; embyClient?: boolean }): unknown;
   queryInstantMix(input: DomainQuery, options: ProjectionOptions & { playlistOnly: boolean }): unknown;
   queryItemFilters(input: DomainQuery, options: UserOptions & { legacy?: boolean; signal: AbortSignal }): unknown;
@@ -745,8 +745,8 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     };
     const user = await optionalRequestUser(context);
     requireSupportedDtoFields(input);
-    return library.queryUpcomingEpisodes(input, { user });
-  });
+    return library.queryUpcomingEpisodes(input, { user, signal: context.signal });
+  }, { abortOnDisconnect: true });
   add('GET', '/Shows/Missing', async context => {
     if (!context.embyClient) return notFound();
     const user = await requestUser(context, { currentEmbyUser: true });
@@ -815,7 +815,7 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     };
     const user = await requestUser(context);
     requireSupportedDtoFields(input);
-    return library.queryNextUpEpisodes(input, { user });
+    return library.queryNextUpEpisodes(input, { user, signal: context.signal });
   }, { abortOnDisconnect: true });
   add('GET', '/Shows/{seriesId}/Episodes', async context => {
     const input = {
@@ -833,12 +833,12 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     const user = await optionalRequestUser(context);
     requireSupportedDtoFields(input);
     try {
-      return await library.querySeriesEpisodes(input, { user, isApiKey: context.auth.IsApiKey });
+      return await library.querySeriesEpisodes(input, { user, isApiKey: context.auth.IsApiKey, signal: context.signal });
     } catch (error) {
       if (failureProperty(error, 'showsNotFound')) return new HttpResult(404, failureProperty(error, 'message'));
       throw error;
     }
-  });
+  }, { abortOnDisconnect: true });
   add('GET', '/Shows/{seriesId}/Seasons', async context => {
     const input = {
       ...controllerDtoOptions(context),
@@ -849,13 +849,13 @@ export function registerDomainRoutes(add: RouteRegistrar, services: DomainRouteS
     };
     const user = await optionalRequestUser(context);
     try {
-      return await library.querySeriesSeasons(input, { user,
+      return await library.querySeriesSeasons(input, { user, signal: context.signal,
         beforeProjection: () => requireSupportedDtoFields(input) });
     } catch (error) {
       if (failureProperty(error, 'showsNotFound')) return new HttpResult(404);
       throw error;
     }
-  });
+  }, { abortOnDisconnect: true });
   add('GET', ['/Artists/{itemId}/Similar', '/Items/{itemId}/Similar', '/Albums/{itemId}/Similar',
     '/Shows/{itemId}/Similar', '/Movies/{itemId}/Similar', '/Trailers/{itemId}/Similar'], async context => {
     const input = {

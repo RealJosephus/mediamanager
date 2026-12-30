@@ -328,19 +328,20 @@ test('frozen Next Up public selection streams bounded final preferred versions a
             const actual = await query<Row>(...args);
             const text = typeof args[0] === 'string' ? args[0] : args[0]?.text;
             if (text?.startsWith('/* next-up-preferred-versions */')) {
-              controller.abort(reason); controller.signal.throwIfAborted();
+              // Let production code detect the cancellation before hydrating the page.
+              controller.abort(reason);
             }
             return actual;
           };
           try {
-            const result = await outcome(withPostgresNextUpPages(session, failureInput, async ({ pages }) => {
+            const result = await outcome(withPostgresNextUpPages(session, { ...failureInput, signal: controller.signal }, async ({ pages }) => {
               await pages.next();
               // If cancellation incorrectly delivers a page, this real write
               // would change the independently inspected committed state.
               await (writer as { insert: (arg1: string, arg2: unknown) => PromiseLike<unknown> }).insert('UserData', { ...blank('UserData'), ItemId: failureSeries[0].nextVersion,
                 UserId: idKey(userId), CustomDataKey: failureSeries[0].nextVersion, Played: false, PlayCount: 0 });
             }));
-            assert.equal(result.failed, true); assert.deepEqual(result.reason, reason);
+            assert.equal(result.failed, true); assert.equal(result.reason, reason);
           } finally { session.client.query = query; }
           assert.deepEqual(await temporary(session), beforeCancellation);
           assert.deepEqual(await jitSetting(session), originalJit);
