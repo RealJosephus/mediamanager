@@ -36,6 +36,7 @@ export async function watchAndFavorite(fixture: Fixture) {
 export async function browseRecommendations(page: Page, fixture: Fixture, movies: Awaited<ReturnType<typeof watchAndFavorite>>,
   client: 'Jellyfin' | 'Emby') {
   const emby = client === 'Emby';
+  const legacy = !emby && await page.locator('#moviesPage:visible #suggestionsTab').count() === 1;
   const library = (emby ? '/emby' : '') + '/users/' + fixture.userId.toLowerCase() + '/items';
   const read = (path: string) => page.waitForResponse(row => {
     const url = new URL(row.url());
@@ -43,9 +44,10 @@ export async function browseRecommendations(page: Page, fixture: Fixture, movies
   });
   const [response, resume, latest] = await Promise.all([
     read((emby ? '/emby' : '') + '/movies/recommendations'),
-    read(emby ? library + '/resume' : library),
-    read(library + '/latest'),
-    page.getByText('Suggestions', { exact: true }).filter({ visible: true }).first().click(),
+    read(emby ? library + '/resume' : legacy ? library : '/useritems/resume'),
+    read(emby || legacy ? library + '/latest' : '/items/latest'),
+    (legacy ? page.locator('.emby-tab-button[data-index="1"]:visible').filter({ hasText: 'Suggestions' })
+      : page.getByText('Suggestions', { exact: true }).filter({ visible: true }).first()).click(),
   ]);
   for (const result of [response, resume, latest]) assert.equal(result.status(), 200, new URL(result.url()).pathname);
   const parameters = (url: string) => Object.fromEntries([...new URL(url).searchParams].map(([key, value]) => [key.toLowerCase(), value]));
@@ -55,20 +57,27 @@ export async function browseRecommendations(page: Page, fixture: Fixture, movies
   assert.equal(latestQuery.parentid, resumeQuery.parentid);
   assert.equal(resumeQuery.includeitemtypes, 'Movie');
   assert.equal(query.categorylimit, '6');
-  // The Jellyfin recommendations tab uses a six-card row at the 1280px fixture width.
-  assert.equal(query.itemlimit, emby ? '12' : '6');
+  // The legacy grid sizes its row to the viewport. The React section uses
+  // the SDK and requests twenty items independently of the viewport.
+  assert.equal(query.itemlimit, emby ? '12' : legacy ? '6' : '20');
   assert.equal(query.parentid, resumeQuery.parentid);
   if (emby) {
     assert.equal(query.userid, fixture.userId);
     assert.equal(query.groupprogramsbyseries, 'true');
-    assert.equal(latestQuery.limit, '24');
-  } else {
+    assert.equal(latestQuery.limit, '12');
+  } else if (legacy) {
     assert.equal(resumeQuery.filters, 'IsResumable');
     assert.equal(resumeQuery.sortby, 'DatePlayed');
     assert.equal(resumeQuery.sortorder, 'Descending');
     assert.equal(resumeQuery.limit, '3');
     assert.equal(resumeQuery.enabletotalrecordcount, 'false');
     assert.equal(latestQuery.limit, '18');
+    assert.equal(latestQuery.includeitemtypes, 'Movie');
+  } else {
+    assert.equal(query.userid, fixture.userId);
+    assert.equal(resumeQuery.userid, fixture.userId);
+    assert.equal(latestQuery.userid, fixture.userId);
+    assert.equal(resumeQuery.enabletotalrecordcount, 'false');
     assert.equal(latestQuery.includeitemtypes, 'Movie');
   }
   const fields = [...params].flatMap(([key, value]) => key.toLowerCase() === 'fields' ? value.split(',') : []);
