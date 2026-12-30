@@ -23,7 +23,7 @@ import type { ExchangeDirection, PreparedPublication, PublicationInputHash } fro
 import { originCoverage } from './coverage.js';
 import { readJellyfinLibraryOptions, reconcileJellyfinLibraryRemovals, writeJellyfinLibraryOptions } from './libraries.js';
 import { activateMetadata, cloneInstance, collectAssets, libraryRoot, metadataDirectory, projectAssetRows } from './assets.js';
-import type { AssetRoot, CollectedAssets } from './assets.js';
+import type { AssetRoot, CollectedAssets, ReviewedLibrary } from './assets.js';
 import {
   directory,
   exists,
@@ -54,7 +54,7 @@ export type ExchangeResult = ExchangeStats & {
   issueCounts: Record<ExchangeStatus, number>; loginReviews: number; loginAccountIds: string[]; loginNames?: string[]; playbackNotes: number;
 };
 type ProviderIndex<Entry> = Map<string, Map<string, Entry>>;
-type InputAssets = CollectedAssets & { targetLibrary: string; libraryRoots: string[] };
+type InputAssets = CollectedAssets & { targetLibrary: string; libraryRoots: string[]; reviewedLibraries?: readonly ReviewedLibrary[] };
 type AssetPaths = Record<string, string>;
 type Baseline = ExchangeBaseline & {
   source?: ExchangeRows;
@@ -68,6 +68,7 @@ interface ExchangeOptions {
   template?: string;
   identityMap?: Partial<IdentityMap>;
   assetRoots?: readonly AssetRoot[];
+  reviewedLibraries?: readonly ReviewedLibrary[];
   metadataRoot?: string;
   templateMetadataRoot?: string;
   prepareSource?(root: string, database: string, work: string): MaybePromise<ExchangeIssue[] | null | undefined>;
@@ -318,6 +319,7 @@ export async function exchange({
   template,
   identityMap,
   assetRoots = [],
+  reviewedLibraries,
   metadataRoot,
   templateMetadataRoot,
   prepareSource,
@@ -347,6 +349,7 @@ export async function exchange({
     template,
     identityMap,
     assetRoots,
+    reviewedLibraries,
     metadataRoot,
     templateMetadataRoot,
     adminUser,
@@ -456,6 +459,7 @@ export async function exchange({
         const targetLibrary = targetType === 'emby' ? '%RootFolderPath%' : libraryRoot(output, targetType);
         const seedAssets: InputAssets = {
           ...collectedSeedAssets,
+          reviewedLibraries,
           directory: metadataDirectory(target, targetType),
           targetLibrary,
           libraryRoots: [libraryRoot(seed ?? target, targetType), ...(baseline?.assets.libraryRoots.source ?? [])],
@@ -504,6 +508,7 @@ export async function exchange({
         });
         inputAssets = {
           ...collectedInputAssets,
+          reviewedLibraries,
           targetLibrary,
           libraryRoots: [libraryRoot(source, sourceType), ...(baseline?.assets.libraryRoots.target ?? [])],
         };

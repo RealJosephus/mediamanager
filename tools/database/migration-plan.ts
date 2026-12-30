@@ -392,8 +392,11 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
         ? Number((await inspectInstanceConfiguration(args['--instance']!)).networkConfiguration?.InternalHttpPort) : undefined;
       if (initialHttpPort !== undefined && (!Number.isInteger(initialHttpPort) || initialHttpPort < 1 || initialHttpPort > 65535))
         reject('port');
+      const mounts = plan.storage?.folders.filter(folder => folder.status === 'readable' && folder.directoryId)
+        .map(({ identityRoot, root }) => ({ identityRoot, root }))
+        .sort((a, b) => b.identityRoot.length - a.identityRoot.length);
       const result = await runEmby(direction === 'from-emby' ? 'import' : 'export', command, variables,
-        { adminVerifier, reviewedAdministrators, initialHttpPort });
+        { adminVerifier, reviewedAdministrators, initialHttpPort, reviewedLibraries: mounts?.length ? mounts : undefined });
       receipt = { output: result.output, report: result.report, issues: result.issues, conflicts: result.conflicts,
         administratorIds: reviewedAdministrators?.map(a => a.id),
         ...'restoredServerId' in plan && plan.restoredServerId && { restoredServerId: plan.restoredServerId },

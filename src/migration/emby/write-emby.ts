@@ -8,6 +8,7 @@ import { failureProperty } from '../../core/operation-failure.js';
 import { searchHistoryKey } from '../../sessions/search-history.js';
 import { int64 } from '../../sessions/user-data.js';
 import { exists } from './files.js';
+import { assetIdentity } from './assets.js';
 import { configName } from './account-policy.js';
 import type { SubtitlePermissions } from '../../users/subtitle-permissions.js';
 import {
@@ -263,8 +264,8 @@ function relation(db: EmbyWriterDatabase, field: string, id: string, integer: Em
     const rewritten = imageRows.map(image => {
       const index = available.findIndex(({ decoded }) => {
         if (!decoded || decoded.image.ImageType !== image.ImageType) return false;
-        const from = decoded.image.Path;
-        if (from === image.Path) return true;
+        const from = assetIdentity(item.Path, decoded.image.Path);
+        if (from === image.Path || decoded.image.Path === image.Path) return true;
         const relative = Object.hasOwn(imagePaths, from) ? imagePaths[from] : /^%MetadataPath%[\\/](.+)$/iu.exec(from)?.[1];
         return relative != null && path.join('%MetadataPath%', relative.replaceAll('\\', '/')) === image.Path;
       });

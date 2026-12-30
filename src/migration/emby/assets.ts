@@ -16,6 +16,7 @@ import { matchesVobSubCompanion } from '../../playback/subtitle-source.js';
 import type { ExchangeChange, ExchangeEndpoint, ExchangeEntry, ExchangeReport, ExchangeRow, ExchangeRows } from './exchange-contracts.js';
 
 export interface AssetRoot { id: string; identityRoot: string; directory: string }
+export interface ReviewedLibrary { identityRoot: string; root: string }
 type MetadataSetting = { setting?: undefined; identity?: undefined } |
   { bytes: Buffer; file: string; setting: string; identity: string };
 type CapturedAssets = Map<string, ReadonlyMap<string, string>>;
@@ -23,7 +24,7 @@ export type CollectedAssets = {
   directory: string; extra: boolean; identities: string[]; roots: readonly AssetRoot[]; captured: CapturedAssets;
 };
 type AssetProjection = Pick<CollectedAssets, 'directory' | 'identities' | 'roots' | 'captured'>
-  & { targetLibrary?: string; libraryRoots?: readonly string[] };
+  & { targetLibrary?: string; libraryRoots?: readonly string[]; reviewedLibraries?: readonly ReviewedLibrary[] };
 type AssetCollection = { instance: string; original: string; type: ExchangeEndpoint; stage: string; override?: string;
   roots: readonly AssetRoot[]; rows?: Iterable<ExchangeEntry>; report: ExchangeReport };
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -42,7 +43,7 @@ function relativeTo(root: string, value: unknown) {
   return rel.split(api.sep).join('/');
 }
 const assetKey = (root: Pick<AssetRoot, 'identityRoot'>, name: string) => pathApi(root.identityRoot) === path.win32 ? ordinalIgnoreCaseKey(name) : name;
-function streamIdentity(media: unknown, value: string) {
+export function assetIdentity(media: unknown, value: string) {
   if (typeof media !== 'string' || !pathApi(media).isAbsolute(media) || pathApi(value).isAbsolute(value) ||
       /^[%\\/]|[:\u0000]/u.test(value)) return value;
   const api = pathApi(media);
@@ -72,6 +73,33 @@ async function hasSubtitleCompanion(filename: string): Promise<boolean> {
     return siblings.filter(entry => entry.isFile() && matchesVobSubCompanion(entry.name, requested)).length === 1;
   } catch (error) { if (missing(error)) return false; throw error; }
 }
+// A file beside a movie can stay on its existing read-only media mount.
+// Only use a physical path selected by the operator, never a path from SQLite
+// directly. Walk the components so a link cannot redirect the check.
+async function mountedAsset(libraries: readonly ReviewedLibrary[], identity: string, stream?: Record<string, unknown>) {
+  for (const { identityRoot, root } of libraries) {
+    const name = relativeTo(identityRoot, identity);
+    if (!name) continue;
+    const parts = name.split('/');
+    if (parts.some(part => !part || part === '.' || part === '..' || /[:\\\0]/u.test(part))) return 'missing';
+    try {
+      let folder = await directory(root);
+      for (const part of parts.slice(0, -1)) {
+        folder = path.join(folder, part);
+        if (!(await lstat(folder)).isDirectory()) return 'missing';
+      }
+      const file = path.join(folder, parts[parts.length - 1]);
+      if (!(await lstat(file)).isFile()) return 'missing';
+      const handle = await open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+      try { if (!(await handle.stat()).isFile()) return 'missing'; }
+      finally { await handle.close(); }
+      const pair = stream && companionSubtitle(file, stream);
+      if (pair && !await hasSubtitleCompanion(pair)) return 'unpaired';
+      return 'mounted';
+    } catch { return 'missing'; }
+  }
+  return undefined;
+}
 function referencedFiles(rows: Iterable<ExchangeEntry>, roots: readonly AssetRoot[]) {
   const selected = new Map(roots.map(root => [root.id, new Set<string>()]));
   for (const [key, item] of rows) {
@@ -79,7 +107,7 @@ function referencedFiles(rows: Iterable<ExchangeEntry>, roots: readonly AssetRoo
     if (!item.Streams) throw new TypeError('Expected native media streams');
     for (const stream of item.Streams) {
       if (!stream.IsExternal || typeof stream.Path !== 'string' || !stream.Path) continue;
-      const location = declaredLocation(roots, streamIdentity(item.Path, stream.Path));
+      const location = declaredLocation(roots, assetIdentity(item.Path, stream.Path));
       if (!location) continue;
       const { root, name } = location;
       const names = selected.get(root.id);
@@ -306,9 +334,14 @@ export async function activateMetadata(target: string, type: ExchangeEndpoint, e
   const dir = metadataDirectory(target, type),
     setting = await readSetting(target, type);
   if (effective && path.resolve(effective) !== path.resolve(dir)) {
+    const build = path.dirname(target);
+    if (path.basename(target) !== 'target' || path.basename(build) !== 'build' ||
+      !/^\.mm-exchange-[0-9a-f]{32}$/u.test(path.basename(path.dirname(build))) ||
+      effective !== path.join(build, 'template-metadata') || await directory(effective) !== effective)
+      throw new Error('Expected the private metadata stage of this exchange');
     if (await exists(dir)) await rename(dir, unused);
     await mkdir(path.dirname(dir), { recursive: true, mode: 0o700 });
-    await cloneDirectory(effective, dir, { metadataRoot: effective });
+    await rename(effective, dir);
   }
   if (setting.setting)
     await writeFile(setting.file, rebaseSystemConfiguration(setting.bytes, { MetadataPath: '' }));
@@ -399,7 +432,7 @@ export async function projectAssetRows(rows: ExchangeRows, assets: AssetProjecti
         let rel: string | null | undefined;
         const virtual = /^%MetadataPath%[\\/](.+)$/iu.exec(raw);
         if (virtual) rel = virtual[1].replaceAll('\\', '/');
-        const identity = field === 'Streams' ? streamIdentity(row.Path, raw) : raw;
+        const identity = assetIdentity(row.Path, raw);
         for (const root of assets.identities) rel ??= relativeTo(root, identity);
         const location = rel == null && declaredLocation(assets.roots, identity);
         if (location) {
@@ -410,6 +443,20 @@ export async function projectAssetRows(rows: ExchangeRows, assets: AssetProjecti
             report('missing', 'item', key.slice(5), field, 'referenced file unavailable in ' + root.id + ': ' + name);
         }
         if (rel == null && Object.hasOwn(paths, identity)) rel = paths[identity];
+        if (rel == null && !location && assets.reviewedLibraries?.length) {
+          const mounted = await mountedAsset(assets.reviewedLibraries, identity, field === 'Streams' ? sub : undefined);
+          if (mounted) {
+            if (mounted !== 'mounted') {
+              report('missing', 'item', key.slice(5), field, (mounted === 'unpaired'
+                ? 'paired subtitle unavailable: ' : 'referenced file unavailable on media mount: ') + identity);
+              projected.push(sub);
+            } else {
+              if (raw !== identity && !fields.includes(field)) fields.push(field);
+              projected.push({ ...sub, [property]: identity });
+            }
+            continue;
+          }
+        }
         if (rel == null) {
           if (!location) report('external', 'item', key.slice(5), field, 'file reference retained: ' + raw);
           projected.push(sub);

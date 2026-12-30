@@ -1307,6 +1307,38 @@ test('VobSub migration retains each sidecar spelling and verifies both direction
     'paired subtitle unavailable: migration-assets/films/Alone.idx']));
 });
 
+test('reviewed Emby media mounts keep sidecars in place and flag missing, incomplete or unapproved assets', async t => {
+  const { directory } = await exchangeFixture(t);
+  const root = path.join(directory, 'media'), film = path.join(root, 'Winter');
+  await mkdir(film, { recursive: true });
+  const files = ['poster.jpg', 'chapter.png', 'movie.idx', 'movie.SUB', 'movie.nfo'];
+  for (const name of files) await writeFile(path.join(film, name), name);
+  const images = [{ Path: 'poster.jpg' }];
+  const row: ExchangeRow = { Path: '/films/Winter/movie.webm', Images: images,
+    Chapters: [{ ChapterIndex: 0, ImagePath: '/films/Winter/chapter.png' }],
+    Streams: [{ StreamIndex: 1, StreamType: 3, IsExternal: 1, Codec: 'dvdsub', Path: 'movie.idx' }] };
+  const rows = new Map([['item/film', row]]);
+  const assets = { directory: path.join(directory, 'unused'), identities: [], roots: [], captured: new Map(),
+    reviewedLibraries: [{ root, identityRoot: '/films' }] };
+  const issues: string[] = [];
+  const report: ExchangeReport = (status, _kind, _id, field) => { issues.push(status + '/' + field); };
+  const result = await projectAssetRows(rows, assets, report);
+  assert.deepEqual(issues, []);
+  assert.deepEqual(result.paths, {});
+  const mapped = result.rows.get('item/film')!;
+  assert.equal((fixtureValue(mapped.Images, 0) as Record<string, unknown>).Path, '/films/Winter/poster.jpg');
+  assert.equal(mapped.Streams![0].Path, '/films/Winter/movie.idx');
+  assert.deepEqual(mapped.Chapters, row.Chapters);
+  await assert.rejects(fs.access(assets.directory), { code: 'ENOENT' });
+  for (const name of files) assert.equal(await readFile(path.join(film, name), 'utf8'), name);
+  await rm(path.join(film, 'movie.SUB'));
+  await rm(path.join(film, 'chapter.png'));
+  await mkdir(path.join(film, 'chapter.png'));
+  images.push({ Path: '/films-old/hidden.jpg' });
+  await projectAssetRows(rows, assets, report);
+  assert.deepEqual(issues, ['external/Images', 'missing/Chapters', 'missing/Streams']);
+});
+
 test('foreign UNC asset roots capture and rewrite mixed-separator paths with their physical spelling', async t => {
   const { directory } = await exchangeFixture(t);
   const physical = path.join(directory, 'sidecars'), instance = path.join(directory, 'instance');
