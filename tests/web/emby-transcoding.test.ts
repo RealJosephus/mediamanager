@@ -45,15 +45,27 @@ test('hosted Emby Web decodes an MPEG-2 film through authenticated HLS and repor
     return url.origin === origin && response.request().method() === 'GET' && path.startsWith(base)
       && suffix.test(path.slice(base.length));
   });
-  const [master, variant, segment, start, update] = await Promise.all([
+  const [master, variant, segment, start, update, offer] = await Promise.all([
     read(/^master\.m3u8$/u), read(/^main\.m3u8$/u), read(/^hls1\/main\/\d+\.(ts|mp4)$/u),
     reply('/Sessions/Playing', 'POST'), reply('/Sessions/Playing/Progress', 'POST'),
+    page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === origin && url.pathname.toLowerCase() === '/emby/items/' + movie.Id + '/playbackinfo'
+        && url.searchParams.get('IsPlayback')?.toLowerCase() === 'true';
+    }),
     page.waitForFunction(() => Array.from(document.querySelectorAll('video')).some(video =>
-      video.videoWidth > 0 && !video.error && !video.paused && video.readyState >= 2 && video.currentTime >= 3)),
+      video.videoWidth === 320 && video.videoHeight === 180 && !video.error && !video.paused && video.readyState >= 2 && video.currentTime >= 3)),
     page.locator('.btnMainPlay:visible').first().click(),
   ]);
   const session = start.request().postDataJSON().PlaySessionId;
   assert.ok(session);
+  const { MediaSources: [selection], PlaySessionId } = await offer.json();
+  assert.equal(PlaySessionId, session);
+  assert.equal(selection.SupportsDirectPlay, false);
+  assert.equal(selection.SupportsDirectStream, false);
+  assert.equal(selection.DirectStreamUrl, undefined);
+  assert.equal(selection.TranscodingSubProtocol, 'hls');
+  assert.equal(selection.Id, source.Id);
   assert.equal(start.request().postDataJSON().MediaSourceId, source.Id);
   assert.equal(start.request().postDataJSON().PlayMethod, 'Transcode');
   for (const response of [master, variant, segment]) {

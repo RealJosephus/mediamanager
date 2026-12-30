@@ -3,7 +3,7 @@ import { testDouble } from '../helpers/test-double.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { negotiateSource } from '../../src/playback/profile.js';
+import { negotiateSource, type NegotiationSource } from '../../src/playback/profile.js';
 import { createTestPlaybackService } from '../helpers/playback-service.ts';
 import { RemuxService, remuxPlan, remuxArguments } from '../../src/playback/remux.js';
 import { hlsArguments, hlsPlan } from '../../src/playback/hls.js';
@@ -66,6 +66,51 @@ test('playback uses a single supported container for original URLs and copy-only
   assert.equal(select(true, 'mp4', '/film.mov').Container, 'mp4');
   assert.equal(select(true, 'mov,mp4', '/film.m4v').Container, 'mp4');
   assert.equal(select(true, 'mkv', '/film.mkv').SupportsDirectStream, false);
+});
+
+test('Emby Web cannot play an unsupported MP4 codec through a wildcard probe alias', () => {
+  const profile = {
+    DirectPlayProfiles: [
+      { Type: 'Video', Container: '3gp', VideoCodec: '', AudioCodec: 'aac' },
+      { Type: 'Video', Container: 'mp4,m4v', VideoCodec: 'h264', AudioCodec: 'aac' },
+    ],
+    TranscodingProfiles: [{ Type: 'Video', Protocol: 'hls', Container: 'm4s,ts', VideoCodec: 'h264', AudioCodec: 'aac' }],
+  };
+  const play = (Path: string, codec: string, supported: string, embyClient = true) => {
+    const input = structuredClone(reference.sources[0].source);
+    input.MediaStreams[0].Codec = codec;
+    const attempts: string[] = [];
+    const source: NegotiationSource = { ...input, Path, Container: 'mov,mp4,m4a,3gp,3g2,mj2' };
+    negotiateSource(source, { Id: input.Id, MediaType: 'Video' }, profile, {
+      embyClient, AccessToken: 'viewer', PlaySessionId: 'session',
+      CanHls: (_source, request) => {
+        attempts.push(String(request.SegmentContainer));
+        return request.SegmentContainer === supported;
+      },
+    });
+    return { source, attempts };
+  };
+  for (const [file, format] of [['movie.MP4?name=video.3gp', 'mp4'], ['movie.m4v', 'ts']]) {
+    const { source, attempts } = play(file, 'mpeg2video', format);
+    assert.equal(source.Container, 'mp4');
+    assert.equal(source.SupportsDirectPlay, false);
+    assert.equal(source.SupportsDirectStream, false);
+    assert.equal(source.MediaStreams?.[0]?.SupportsDirectPlay, false);
+    assert.deepEqual(attempts, format === 'mp4' ? ['mp4'] : ['mp4', 'ts']);
+    const url = new URL(source.TranscodingUrl!, 'https://example.test');
+    assert.match(url.pathname, /\/master\.m3u8$/u);
+    assert.equal(url.searchParams.get('VideoCodec'), 'h264');
+    assert.equal(url.searchParams.get('SegmentContainer'), format);
+    assert.equal(url.searchParams.get('api_key'), 'viewer');
+    assert.equal(url.searchParams.get('PlaySessionId'), 'session');
+  }
+  const refused = play('movie.mp4', 'mpeg2video', 'none').source;
+  assert.equal(refused.SupportsDirectStream, false);
+  assert.equal(refused.SupportsTranscoding, false);
+  assert.equal(refused.TranscodingUrl, undefined);
+  assert.equal(play('movie.mp4', 'h264', 'none').source.SupportsDirectStream, true);
+  assert.equal(play('movie.3gp', 'mpeg2video', 'none').source.SupportsDirectPlay, true);
+  assert.equal(play('movie.mp4', 'mpeg2video', 'none', false).source.Container, '3gp');
 });
 
 test('copy plans enforce stream identity, container constraints and native EOF seek clamp', () => {

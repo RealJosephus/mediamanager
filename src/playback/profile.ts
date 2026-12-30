@@ -172,6 +172,11 @@ export function containsContainer(profile: string | null | undefined, value: str
   return negative ? !matched : matched;
 }
 
+function originalExtension(source: Pick<NegotiationSource, 'Path'>) {
+  const extension = source.Path?.split(/[?#]/u, 1)[0].match(/\.([a-z0-9_-]+)$/iu)?.[1].toLowerCase();
+  return extension === 'm4v' ? 'mp4' : extension;
+}
+
 // ffprobe can identify one input as e.g. mov,mp4,m4a,3gp,3g2,mj2.
 // StreamBuilder takes the first format supported by the matching profile.
 // For Emby original URLs prefer the real extension among those formats.
@@ -180,8 +185,8 @@ export function originalContainers(source: Pick<NegotiationSource, 'Path' | 'Con
   const formats = (source.Container ?? '').split(',').map(name => name.trim())
     .filter(name => /^[a-z0-9][a-z0-9_-]*$/iu.test(name) && containsContainer(allowed, name));
   if (preferExtension && formats.length > 1) {
-    const extension = source.Path?.split(/[?#]/u, 1)[0].match(/\.([a-z0-9_-]+)$/iu)?.[1].toLowerCase();
-    const index = formats.findIndex(name => name.toLowerCase() === (extension === 'm4v' ? 'mp4' : extension));
+    const extension = originalExtension(source);
+    const index = formats.findIndex(name => name.toLowerCase() === extension);
     if (index > 0) formats.unshift(...formats.splice(index, 1));
   }
   return formats;
@@ -199,13 +204,23 @@ function audioContainerRemuxProfile(source: NegotiationSource, profiles: readonl
     && (equal(get(entry, 'AudioCodec'), audio.Codec) || equal(get(entry, 'Container'), audio.Codec)));
 }
 
-function streamingProfiles(profile: DeviceProfile, mediaType?: string | null) {
-  return get(profile, 'TranscodingProfiles', []).filter(entry => {
+function streamingProfiles(profile: DeviceProfile, mediaType?: string | null, embyClient = false) {
+  const profiles = get(profile, 'TranscodingProfiles', []).filter(entry => {
     const protocol = get(entry, 'Protocol', 'http');
     const normalizedProtocol = typeof protocol === 'string' ? protocol.toLowerCase() : protocol;
     return equal(enumName(get(entry, 'Type', 'Audio'), profileTypes), mediaType)
       && ['http', 'hls', 0, 1].includes(normalizedProtocol)
       && equal(enumName(get(entry, 'Context', 'Streaming'), ['Streaming', 'Static']), 'Streaming');
+  });
+  if (!embyClient || mediaType !== 'Video') return profiles;
+  // Emby Web can offer "m4s,ts" in a single HLS profile. Each candidate
+  // must pass the encoder's checks with its own segment and codec limits.
+  return profiles.flatMap(entry => {
+    const protocol = get(entry, 'Protocol');
+    if (protocol !== 1 && !equal(protocol, 'hls')) return [entry];
+    const containers = get(entry, 'Container', '').split(',').map(value => value.trim().toLowerCase())
+      .map(value => value === 'm4s' ? 'mp4' : value).filter(value => value === 'mp4' || value === 'ts');
+    return [...new Set(containers)].map(Container => ({ ...entry, Container }));
   });
 }
 
@@ -450,6 +465,15 @@ export function negotiateSource<Source extends NegotiationSource>(source: Source
   const profilesOf = (type: 'Audio' | 'Video') => directProfiles.filter(entry => equal(enumName(get(entry, 'Type', 'Audio'), profileTypes), type));
   const videoProfiles = profilesOf('Video');
   const profiles = video ? videoProfiles : profilesOf('Audio');
+  if (options.embyClient && source.Container?.includes(',')) {
+    // Emby serves the original bytes. An unrestricted 3GP entry cannot
+    // override the browser's explicit MP4 codec list for an MP4 file.
+    const actual = originalExtension(source);
+    if (actual && containsContainer(source.Container, actual) && profiles.some(entry => {
+      const formats = get(entry, 'Container');
+      return formats && !formats.startsWith('-') && containsContainer(formats, actual);
+    })) source.Container = actual;
+  }
   const streams = mediaStreams<NegotiationStream | null>(source);
   applySubtitleIndexDefaults(streams);
   for (const entry of streams) {
@@ -544,7 +568,7 @@ export function negotiateSource<Source extends NegotiationSource>(source: Source
   source.SupportsDirectStream = directPlay ? streamAllowed : canStreamInstead && (!transcode
     || !options.embyClient && options.EnableDirectStream === true && transcode.audio?.Index === compatible?.audio?.Index);
   const canTranscode = options.EnableTranscoding !== false && options.EnableRemuxing !== false;
-  source.SupportsTranscoding = Boolean(transcode || chosen && canTranscode && streamingProfiles(profile, item.MediaType).length);
+  source.SupportsTranscoding = Boolean(transcode || chosen && canTranscode && streamingProfiles(profile, item.MediaType, options.embyClient).length);
   if (transcode) {
     source.TranscodingContainer = transcode.container;
     source.TranscodingSubProtocol = transcode.protocol;
@@ -582,7 +606,7 @@ function selectTranscode<Source extends NegotiationSource>(source: Source, item:
   if (!options.CanRemux && !options.CanHls || options.EnableRemuxing === false || options.EnableTranscoding === false) return;
   const isVideo = item.MediaType !== 'Audio';
   const candidates = isVideo ? audioCandidates(source, audio, options.AudioStreamIndex) : audio ? [audio] : [];
-  let entries = streamingProfiles(profile, item.MediaType);
+  let entries = streamingProfiles(profile, item.MediaType, options.embyClient);
   if (isVideo) {
     if (source.UseMostCompatibleTranscodingProfile) entries = entries.filter(entry => equal(get(entry, 'Container'), 'ts'));
     const rank = (entry: TranscodingProfile) => {
