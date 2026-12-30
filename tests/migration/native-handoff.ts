@@ -19,6 +19,7 @@ import { planStorage } from '../../tools/database/plan-storage.ts';
 import { nativeInstanceInputs } from '../../tools/validation/native-instance-inputs.ts';
 import { validationExecutable } from '../../tools/validation/paths.ts';
 import { dropPostgresTestDatabase, postgresTestConnectionString } from '../database/postgres-fixture.ts';
+import { handoffSpace } from './helpers/handoff-space.ts';
 import { startNative, type ReferenceLaunch } from './helpers/running-jellyfin.ts';
 
 type Volumes = { movies: string; artwork: string };
@@ -121,6 +122,7 @@ export async function nativeHandoff(t: TestContext, deployment: HandoffDeploymen
   assert.ok(Object.keys((await inventory(artwork)).members).some(file => /\.(png|jpe?g|webp)$/iu.test(file)));
   const originalDigest = await fileHash(db(original));
   const schemas = new Set<string>();
+  const measured = handoffSpace(t, work, artwork, postgresTestConnectionString!, schemas);
   const env = { ...process.env, MEDIAMANAGER_POSTGRES: postgresTestConnectionString! };
   const pg = (schema: string) => ['--schema', schema, '--postgres-url-env', 'MEDIAMANAGER_POSTGRES'];
   const handoff = ['--stopped', 'confirmed', '--metadata', 'reuse'];
@@ -129,11 +131,13 @@ export async function nativeHandoff(t: TestContext, deployment: HandoffDeploymen
   });
   async function visit(source: string, again: boolean) {
     const schema = 'handoff_' + randomUUID().replaceAll('-', '');
-    const result = await migrateInstance(['--jellyfin', source, '--mode', 'compact', ...handoff,
-      '--output', path.join(work, again ? 'Reinstalled' : 'Manager'), ...pg(schema)], env);
-    if (result.reviewOnly) throw new Error('No PostgreSQL installation');
-    schemas.add(schema);
-    const instance = result.instancePath;
+    const instance = await measured(again ? 'reinstall' : 'import', async () => {
+      const result = await migrateInstance(['--jellyfin', source, '--mode', 'compact', ...handoff,
+        '--output', path.join(work, again ? 'Reinstalled' : 'Manager'), ...pg(schema)], env);
+      if (result.reviewOnly) throw new Error('No PostgreSQL installation');
+      schemas.add(schema);
+      return result.instancePath;
+    });
     assert.equal((await inspectInstanceConfiguration(instance)).metadataPath, artwork);
     assert.equal(await exists(db(instance)), false);
     assert.equal(await exists(path.join(instance, 'data/metadata')), false);
@@ -161,12 +165,13 @@ export async function nativeHandoff(t: TestContext, deployment: HandoffDeploymen
       assert.equal(await exists(output), false);
     } finally { await rename(subtitle + '.offline', subtitle); }
   };
-  await missingSubtitle(['--jellyfin', original, '--mode', 'compact', ...pg('unpublished_' + randomUUID().replaceAll('-', '').slice(0, 20))], env);
+  await measured('rejected-import', () => missingSubtitle(['--jellyfin', original, '--mode', 'compact',
+    ...pg('unpublished_' + randomUUID().replaceAll('-', '').slice(0, 20))], env));
   const first = await visit(original, false);
-  await missingSubtitle(['--return', first.instance, ...pg(first.schema)],
-    { ...env, MEDIAMANAGER_INSTANCE: first.instance, MEDIAMANAGER_STORAGE: first.storage });
-  const returned = await migrateInstance(['--return', first.instance, ...handoff, ...pg(first.schema),
-    '--output', path.join(work, 'Returned')], { ...env, MEDIAMANAGER_INSTANCE: first.instance, MEDIAMANAGER_STORAGE: first.storage });
+  const installed = { ...env, MEDIAMANAGER_INSTANCE: first.instance, MEDIAMANAGER_STORAGE: first.storage };
+  await measured('rejected-return', () => missingSubtitle(['--return', first.instance, ...pg(first.schema)], installed));
+  const returned = await measured('return', () => migrateInstance(['--return', first.instance, ...handoff, ...pg(first.schema),
+    '--output', path.join(work, 'Returned')], installed));
   if (returned.reviewOnly) throw new Error('No native return');
   assert.equal((await inspectInstanceConfiguration(returned.instancePath)).metadataPath, artwork);
   assert.equal(await exists(path.join(returned.instancePath, 'data/metadata')), false);
@@ -180,9 +185,10 @@ export async function nativeHandoff(t: TestContext, deployment: HandoffDeploymen
   await deployment.afterReferenceStop?.();
   const digest = await fileHash(db(returned.instancePath));
   const latest = await visit(returned.instancePath, true);
-  if (deployment.delivery) {
+  const delivery = deployment.delivery;
+  if (delivery) {
     const local = await inventory(artwork, { attributes: true });
-    const target = await deployment.delivery({ ...volumes, ...latest, serverId, work });
+    const target = await measured('ssh', () => delivery({ ...volumes, ...latest, serverId, work }));
     const metadata = path.join(target, 'data/metadata');
     assert.equal((await inspectInstanceConfiguration(target)).metadataPath, metadata);
     assert.deepEqual((await inventory(metadata)).members, local.members);
