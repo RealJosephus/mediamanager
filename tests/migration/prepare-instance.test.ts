@@ -19,7 +19,8 @@ import { serveHandoff } from '../../src/http/handoff-receipt.js';
 import { SystemLifecycle } from '../../src/system/lifecycle.js';
 import { backupFormat, writeBackupArchive } from '../../src/system/backup-archive.js';
 import { backupEngineVersion } from '../../src/system/backups.js';
-import { createMigrationService, migrationWriteFailure } from '../../tools/database/migration-service.ts';
+import { createMigrationService } from '../../tools/database/migration-service.ts';
+import { migrationWriteFailure } from '../../tools/database/migration-write-failure.ts';
 import { executeRecovery, reviewRecovery, reviewRecoveryFolders, recoverySummary } from '../../tools/database/recover-backup.ts';
 import { setupResume } from '../../tools/database/setup-resume.ts';
 import { serverSelection, stageHandoffSetup } from '../../tools/database/first-start.ts';
@@ -33,7 +34,7 @@ import { createInstanceSeed, writeInitialSettings } from '../../src/migration/in
 import { discoverInstanceState } from '../../src/migration/instance-state.js';
 import { pendingJellyfinLogins, receiveJellyfinDatabase } from '../../src/migration/jellyfin-stream.js';
 import { fileURLToPath } from 'node:url';
-import { reserveStoppedSqlite } from '../../tools/database/cli-common.ts';
+import { databaseCliExitCodes, reserveStoppedSqlite } from '../../tools/database/cli-common.ts';
 import { migrateInstance } from '../../tools/database/migrate-instance.ts';
 import { verifyJellyfinAssets } from '../../src/migration/jellyfin-assets.js';
 import { describePlan, executeMigration, planMigration, revalidateMigration, reviewFolders, storageRecovery } from '../../tools/database/migration-plan.ts';
@@ -1473,6 +1474,25 @@ test('a new production instance completes startup and keeps its identity and acc
   try {
     await assert.rejects(exchangeWithReceiver(start(), alias, randomUUID()), /SSH receiver/);
     const delivery = { database: pgSource, output: remote, destination: review.destination };
+    // A real SSH pipe may close during the first write or after EOF. Only
+    // the dedicated status of an approved receiver indicates a full volume.
+    const interrupted = (exit: number, when: 'data' | 'end') => {
+      const hello = JSON.stringify({ receiver: 'MediaManager', serverId: prepared.serverId,
+        output: remote, availableBytes: '65536', destination: review.destination });
+      return spawn(process.execPath, ['-e', [
+        'console.log(process.argv[1])',
+        'process.stdin.once(process.argv[2], () => process.exit(Number(process.argv[3])))',
+        'process.stdin.resume()',
+      ].join('\n'), hello, when, String(exit)]);
+    };
+    const full = databaseCliExitCodes.receiverSpace;
+    for (const phase of ['data', 'end'] as const) {
+      await assert.rejects(exchangeWithReceiver(interrupted(full, phase), alias, prepared.serverId, delivery),
+        { problem: 'receiver-space' });
+    }
+    await assert.rejects(exchangeWithReceiver(interrupted(full, 'end'), alias, prepared.serverId), /SSH receiver/);
+    await assert.rejects(exchangeWithReceiver(interrupted(255, 'end'), alias, prepared.serverId, delivery), /SSH receiver/);
+    assert.deepEqual(await readdir(receiverRoot), []);
     await assert.rejects(exchangeWithReceiver(start(), alias, prepared.serverId, { ...delivery, output }),
       { problem: 'receiver-destination' });
     // Replace the directory, keeping the SSH user, path and server ID.

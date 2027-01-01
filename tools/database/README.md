@@ -120,6 +120,8 @@ Host library-receiver
 4. Sign in as administrator and choose **Export to Jellyfin → Review on this server → Between computers**. Enable **Build the database on the SSH receiver**. Review the alias, absolute remote path, ID and free space. A review opens the connection and closes it without sending database contents. Approving delivery also requires confirming the private transfer and the service interruption.
 5. Check the verified receipt and stream digest. If the connection breaks after publication, keep the target intact. Check it independently or retry to a new filename. The receiver refuses existing targets and SQLite recovery files.
 
+Both SSH receivers report exit status `7` when a write exhausts the receiving volume or its quota. This can happen after approval as SQLite builds indexes and journals. Free space on that volume, preserve partial transfers and review the destination again. The sender checks this status only for an approved delivery. Keep the receiver's exit status intact in any command wrapper.
+
 ## Full Jellyfin instance over SSH
 
 Use this route for an independent Jellyfin copy of a MediaManager installation. It includes private accounts, configuration, logs, cache, program data, artwork, plugin code and plugin databases. Only trust a sender whose files you would install. Media files stay on their volumes. Review plugins and local settings such as certificate paths before starting the destination. Stop the source before giving the new installation access to shared writable media.

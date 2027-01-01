@@ -5,6 +5,7 @@ import { nativeModel } from '../../src/database/model.js';
 import { sendJellyfinDatabase } from '../../src/migration/jellyfin-stream.js';
 import type { PostgresDatabase } from '../../src/database/postgres.js';
 import { pathApi } from '../../src/migration/mounted-asset.js';
+import { databaseCliExitCodes } from './cli-common.ts';
 import { digestPattern, Input, instanceFormat, InstanceTransferError, type InstanceGreeting } from './instance-channel.ts';
 import { reviewInstanceSource, sendInstance } from './instance-sender.ts';
 
@@ -12,6 +13,31 @@ export type Receiver = { alias: string; output: string; destination: string; ava
 type Delivery = { output: string; destination: string; database: PostgresDatabase };
 export class ReceiverError extends Error {
   constructor() { super('Check the configured SSH receiver, destination, server identity and connection.'); }
+}
+
+// EPIPE or EOF can precede the SSH exit status. Only accept that status
+// after a matching greeting and delivery approval. Keep stderr private.
+function deliveryStatus(child: ChildProcessWithoutNullStreams, closed: Promise<unknown>, fail: () => void) {
+  let approved = false;
+  let timer: NodeJS.Timeout | undefined;
+  const finish = () => {
+    if (!approved) return fail();
+    timer ??= setTimeout(fail, 3000);
+  };
+  child.stdin.on('error', finish);
+  child.once('close', () => clearTimeout(timer));
+  return {
+    approve() { approved = true; },
+    async check() {
+      if (!approved) return;
+      if (child.exitCode === null && child.signalCode === null &&
+          (child.stdin.destroyed || child.stdin.errored || child.stdout.readableEnded)) {
+        finish();
+        await closed;
+      }
+      if (child.exitCode === databaseCliExitCodes.receiverSpace) throw new InstanceTransferError('receiver-space');
+    },
+  };
 }
 
 export function receiverName(name?: string) {
@@ -64,7 +90,7 @@ export async function connectInstanceReceiver(alias: string, serverId: string, s
   };
   const deadline = setTimeout(fail, 30000);
   child.once('error', fail);
-  child.stdin.on('error', fail);
+  const status = deliveryStatus(child, closed.promise, fail);
   child.stdout.on('error', fail);
   child.stderr.on('error', fail);
   child.stderr.resume();
@@ -83,11 +109,12 @@ export async function connectInstanceReceiver(alias: string, serverId: string, s
     let sent: Awaited<ReturnType<typeof sendInstance>> | undefined;
     if (delivery) {
       clearTimeout(deadline);
+      status.approve();
       sent = await sendInstance(greeting, source, delivery.database, input, child.stdin);
     } else await reviewInstanceSource(source, greeting);
     child.stdin.end();
     const result = await input.record();
-    if (!await input.eof() || !await closed.promise || failed) throw new ReceiverError();
+    if (!await input.eof() || !await closed.promise || failed || child.stdin.errored) throw new ReceiverError();
     let pendingLogins: number | undefined;
     if (sent) {
       if (result.verified !== true || result.serverId !== serverId || result.output !== output ||
@@ -99,6 +126,7 @@ export async function connectInstanceReceiver(alias: string, serverId: string, s
     return { alias, serverId, output, destination, availableBytes, partial, ...sent, pendingLogins };
   } catch (error) {
     if (error instanceof InstanceTransferError) throw error;
+    await status.check();
     throw new ReceiverError();
   } finally {
     clearTimeout(deadline);
@@ -130,7 +158,7 @@ export async function exchangeWithReceiver(child: ChildProcessWithoutNullStreams
     if (!ended) child.kill();
   }
   child.once('error', fail);
-  child.stdin.on('error', fail);
+  const status = deliveryStatus(child, closed.promise, fail);
   child.stdout.on('error', fail);
   child.stderr.on('error', fail);
   child.stderr.resume();
@@ -163,6 +191,7 @@ export async function exchangeWithReceiver(child: ChildProcessWithoutNullStreams
     input = '';
     let streamSha256: string | undefined;
     if (delivery) {
+      status.approve();
       streamSha256 = await sendJellyfinDatabase(delivery.database, serverId, bytes => new Promise<void>((resolve, reject) => {
         if (failed || ended || input) return reject(new ReceiverError());
         child.stdin.write(bytes, error => error ? reject(new ReceiverError()) : resolve());
@@ -170,7 +199,7 @@ export async function exchangeWithReceiver(child: ChildProcessWithoutNullStreams
     }
     child.stdin.end();
     await closed.promise;
-    if (failed) throw new ReceiverError();
+    if (failed || child.stdin.errored) throw new ReceiverError();
     const result = parse(input);
     if (result.destination !== destination) throw new ReceiverError();
     if (delivery ? result.verified !== true || result.serverId !== serverId ||
@@ -180,6 +209,9 @@ export async function exchangeWithReceiver(child: ChildProcessWithoutNullStreams
     if (delivery && (typeof pendingLogins !== 'number' || !Number.isSafeInteger(pendingLogins) || pendingLogins < 0))
       throw new ReceiverError();
     return { alias, serverId, output, destination, availableBytes, streamSha256, pendingLogins };
+  } catch (error) {
+    await status.check();
+    throw error;
   } finally {
     clearTimeout(deadline);
     if (!ended) fail();

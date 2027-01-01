@@ -5,7 +5,8 @@ import { isServerIdentity } from '../../src/core/server-identity.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { sendJellyfinDatabase, receiveJellyfinDatabase } from '../../src/migration/jellyfin-stream.js';
 import { isCliEntry } from '../cli-entry.ts';
-import { parseNamedOptions, readExplicitPostgresSchema, readExplicitPostgresUrl, runDatabaseCli, writeJsonLine } from './cli-common.ts';
+import { cliError, databaseCliExitCodes, parseNamedOptions, readExplicitPostgresSchema, readExplicitPostgresUrl, runDatabaseCli, writeJsonLine } from './cli-common.ts';
+import { migrationWriteFailure } from './migration-write-failure.ts';
 import { directory } from '../../src/migration/emby/files.js';
 import { receiveInstance } from './instance-receiver.ts';
 import { connectInstanceReceiver } from './ssh-receiver.ts';
@@ -30,6 +31,15 @@ destination to the source before reading. An empty pipe is a review only.
 Use instance-receiver on a separate restricted key for full installations.
 Run instance-send first without the four delivery options to review.
 `;
+
+// A receiver can exhaust its volume after accepting the manifest. SSH
+// forwards this status even if the remaining binary input is cut short.
+function reportReceiverFailure(error: unknown): never {
+  if (migrationWriteFailure(error) === 'storage-full') {
+    throw cliError('RECEIVER_SPACE', 'Insufficient space on the receiving volume.', databaseCliExitCodes.receiverSpace, error);
+  }
+  throw error;
+}
 
 if (isCliEntry(import.meta)) {
   const [action, ...argv] = process.argv.slice(2);
@@ -59,7 +69,7 @@ if (isCliEntry(import.meta)) {
       if (process.stdin.isTTY || process.stdout.isTTY) throw new Error('Use an authenticated SSH pipe without a TTY.');
       const options = parseNamedOptions(args, { required: ['--expect-server-id', '--output', '--libraries'] });
       return receiveInstance({ serverId: options['--expect-server-id'], output: options['--output'],
-        libraries: options['--libraries'] }, process.stdin, process.stdout);
+        libraries: options['--libraries'] }, process.stdin, process.stdout).catch(reportReceiverFailure);
     } });
   } else if (action === 'instance-send') {
     process.exitCode = await runDatabaseCli({ argv, usage, async operation(args) {
@@ -105,7 +115,7 @@ if (isCliEntry(import.meta)) {
             yield chunk.value;
           }
         }
-        const receipt = await receiveJellyfinDatabase(bytes(), output, id, { destination });
+        const receipt = await receiveJellyfinDatabase(bytes(), output, id, { destination }).catch(reportReceiverFailure);
         return { serverId: id, output, destination, verified: receipt.verified, streamSha256: receipt.streamSha256,
           pendingLogins: receipt.pendingLogins, tables: receipt.tables.length };
       }

@@ -12,6 +12,7 @@ export const databaseCliExitCodes = Object.freeze({
   compatibility: 4,
   postgres: 5,
   operation: 6,
+  receiverSpace: 7,
 });
 
 type ExitCode = (typeof databaseCliExitCodes)[keyof typeof databaseCliExitCodes];
