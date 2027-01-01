@@ -56,6 +56,7 @@ test('designated Jellyfin Web browses official M3U live TV and opens, decodes, s
     authenticatedAt?: string;
     sessionId?: unknown;
     views?: { Items: Array<{ CollectionType: string; }> };
+    homeProgram?: { id: string; channelId: string; title: string };
     channelList?: { Items: { length: number } };
     detail?: { Type: string; Name: string };
     mediaRowsBefore?: Awaited<ReturnType<typeof mediaRows>>;
@@ -102,6 +103,7 @@ test('designated Jellyfin Web browses official M3U live TV and opens, decodes, s
       'src/apps/legacy/controllers/livetv/livetvsuggested.js', 'src/apps/legacy/controllers/livetv.html', 'src/RootAppRouter.tsx',
       'src/components/layoutManager.js', 'src/apps/modern/features/libraries/components/LibraryPage.tsx',
       'src/apps/modern/features/libraries/components/LibraryViewMenu.tsx', 'src/apps/modern/features/libraries/constants/libraryRoutes.ts',
+      'src/components/homesections/sections/liveTv.ts', 'src/elements/emby-scrollbuttons/emby-scrollbuttons.js',
       'src/utils/query/queryClient.ts']) {
       const bytes = await readFile(path.join(web.root, 'source', relative)); (fixtureValue(report, "client", "sourceBindings") as unknown[]).push({ relative, bytes: bytes.length, sha256: sha256(bytes) });
     }
@@ -175,12 +177,25 @@ test('designated Jellyfin Web browses official M3U live TV and opens, decodes, s
     await page.locator('#selectServerPage .btnAddServer').click(); await page.locator('#txtServerHost').fill(fixture.origin);
     await page.locator('.addServerForm button[type="submit"]').click(); await page.locator('#loginPage').waitFor({ state: 'visible' });
     await page.locator('#txtManualName').fill(fixture.username); await page.locator('#txtManualPassword').fill(fixture.password);
-    const [authenticated, viewsResponse] = await Promise.all([api(/\/Users\/AuthenticateByName$/iu, 'POST'), api(/\/(?:UserViews|Users\/[^/]+\/Views)$/iu),
+    const [authenticated, viewsResponse, onNowResponse] = await Promise.all([api(/\/Users\/AuthenticateByName$/iu, 'POST'), api(/\/(?:UserViews|Users\/[^/]+\/Views)$/iu),
+      api(/\/LiveTv\/Programs\/Recommended$/iu, 'GET', response => new URL(response.url()).searchParams.get('isAiring') === 'true'),
       page.locator('.manualLoginForm button[type="submit"]').click()]);
     const login = await json(authenticated); fixture.secrets.add(login.AccessToken); report.authenticatedAt = new Date().toISOString();
     assert.equal(login.User.Id, fixture.userId); report.sessionId = login.SessionInfo.Id; report.views = await json(viewsResponse);
     const liveView = report.views!.Items.find((item) => item.CollectionType === 'livetv'); assert.ok(liveView);
     await page.waitForURL(/#\/home(?:[?]|$)/u); await page.locator('#indexPage').waitFor({ state: 'visible' });
+    // The library link becomes interactive before the asynchronous On Now scroller is mounted.
+    // Verify the listing rendered by that scroller before leaving Home and detaching its buttons.
+    const onNow = await json(onNowResponse);
+    assert.deepEqual(onNow.Items.map((item: { Id: string; ChannelId: string; Name: string }) =>
+      [item.Id, item.ChannelId, item.Name]), [[channel.listing.Id, channel.Id, channel.listing.Name]]);
+    const homeProgram = page.locator('#indexPage .homeSectionsContainer .card[data-type="Program"][data-id="' + channel.listing.Id + '"]');
+    await homeProgram.waitFor({ state: 'visible' });
+    assert.equal(await homeProgram.getAttribute('data-channelid'), channel.Id);
+    assert.ok((await homeProgram.innerText()).includes(channel.listing.Name));
+    await homeProgram.screenshot({ path: path.join(output, 'home-on-now.png') });
+    report.homeProgram = { id: channel.listing.Id, channelId: channel.Id, title: channel.listing.Name };
+    await mark('home-on-now-program-and-channel');
     await page.locator('#indexPage a[aria-label="' + (fixtureValue(liveView, "Name") as string) + '"]').click();
     await page.locator('#liveTvPage').waitFor({ state: 'visible' });
     await page.locator('button[aria-controls="library-view-menu"]').click();
