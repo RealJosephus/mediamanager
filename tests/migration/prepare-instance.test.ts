@@ -19,6 +19,7 @@ import { createMigrationService } from '../../tools/database/migration-service.t
 import { executeRecovery, reviewRecovery, reviewRecoveryFolders, recoverySummary } from '../../tools/database/recover-backup.ts';
 import { setupResume } from '../../tools/database/setup-resume.ts';
 import { serverSelection, stageHandoffSetup } from '../../tools/database/first-start.ts';
+import { retainedJellyfinPostgresBytes, retainedPostgresBytes } from '../../tools/database/handoff-schema.ts';
 import { planActivation } from '../../tools/database/migration-switch.ts';
 import { planStorage } from '../../tools/database/plan-storage.ts';
 import { exchangeWithReceiver, receiverName } from '../../tools/database/ssh-receiver.ts';
@@ -1371,6 +1372,19 @@ test('a new production instance completes startup and keeps its identity and acc
       assert.equal(await exists(path.join(target, 'data/metadata/poster.jpg')), false);
       assert.equal(await readFile(path.join(shared, 'poster.jpg'), 'utf8'), 'original artwork');
       assert.ok((await readFile(path.join(target, 'config/system.xml'), 'utf8')).includes(shared));
+      const reviewAgain = describePlan(await planMigration({ '--workspace': work, '--jellyfin': target },
+        { direction: 'from-jellyfin', stopped: true, reuse: true, compact: true, name: 'OnlyReview', schema: schema() },
+        { MEDIAMANAGER_POSTGRES: postgresTestConnectionString }));
+      const connection = postgresTestConnectionString!;
+      assert.ok('retainedPostgresBytes' in reviewAgain && reviewAgain.retainedPostgresBytes);
+      assert.equal(reviewAgain.retainedPostgresBytes, await retainedPostgresBytes(connection, next));
+      assert.equal(reviewAgain.estimatedCopyBytes, '0');
+      assert.ok(!JSON.stringify(reviewAgain).includes(next));
+      assert.equal(await exists(path.join(work, 'OnlyReview')), false);
+      const data = path.join(target, 'data'), artwork = await metadataVolumeIdentity(shared);
+      assert.equal(await retainedJellyfinPostgresBytes(connection, randomUUID(), data, artwork), undefined);
+      assert.equal(await retainedJellyfinPostgresBytes(connection, prepared.serverId, path.join(run.instancePath, 'data'), artwork), undefined);
+      assert.equal(await retainedJellyfinPostgresBytes(connection, prepared.serverId, data, await metadataVolumeIdentity(empty)), undefined);
     }
   }
   // Recover a disconnected volume without touching the imported database

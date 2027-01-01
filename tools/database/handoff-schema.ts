@@ -3,6 +3,7 @@ import path from 'node:path';
 import { quoteIdentifier } from '../../src/database/model.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { directory, fileHash, stateDirectory } from '../../src/migration/emby/files.js';
+import { metadataVolumeIdentity } from '../../src/migration/metadata-volume.js';
 import { readExplicitPostgresSchema } from './cli-common.ts';
 
 // Count each table, its indexes and its TOAST relation once. This measures
@@ -56,18 +57,41 @@ export async function rememberedEmbySource(connectionString: string, schema: str
   } finally { await database.close(); }
 }
 
-export async function rememberHandoff(connectionString: string, schema: string, root: string) {
-  const digest = await handoffDigest(root);
+type HandoffKey = 'embyHandoff' | 'jellyfinHandoff';
+
+async function registerHandoff(connectionString: string, schema: string, key: HandoffKey, value: string) {
   // The control schema itself is fingerprinted. Registration is data
   // belonging to this instance, never a new table or a schema change.
   const database = await PostgresDatabase.open({ connectionString, schema: readExplicitPostgresSchema({ '--schema': schema }),
     deferRuntimeSchemaInitialization: true });
   try {
-    await database.setState('embyHandoff', digest);
+    await database.setState(key, value);
   } finally { await database.close(); }
 }
 
-export async function previousHandoff(connectionString: string, digest: string) {
+export async function rememberHandoff(connectionString: string, schema: string, root: string) {
+  await registerHandoff(connectionString, schema, 'embyHandoff', await handoffDigest(root));
+}
+
+// Native Jellyfin changes its catalog after the handoff. Bind the two
+// persistent directories and the server identity instead of a database
+// checksum. This record authorizes a size measurement only.
+async function jellyfinStorage(serverId: string, data: string, artworkId: string) {
+  return JSON.stringify([serverId, await metadataVolumeIdentity(data, 'source'), artworkId]);
+}
+
+export async function rememberJellyfinHandoff(connectionString: string, schema: string, serverId: string,
+  instance: string, artworkId: string) {
+  await registerHandoff(connectionString, schema, 'jellyfinHandoff',
+    await jellyfinStorage(serverId, path.join(instance, 'data'), artworkId));
+}
+
+export async function retainedJellyfinPostgresBytes(connectionString: string, serverId: string, data: string, artworkId: string) {
+  const schema = await previousHandoff(connectionString, await jellyfinStorage(serverId, data, artworkId), 'jellyfinHandoff');
+  if (schema) return retainedPostgresBytes(connectionString, schema);
+}
+
+export async function previousHandoff(connectionString: string, digest: string, key: HandoffKey = 'embyHandoff') {
   const client = new pg.Client({ connectionString });
   await client.connect();
   try {
@@ -80,7 +104,7 @@ export async function previousHandoff(connectionString: string, digest: string) 
     let found: string | undefined;
     for (const { name } of tables.rows) {
       const table = quoteIdentifier(name) + '.state';
-      if (!(await client.query("SELECT 1 FROM ONLY " + table + " WHERE key='embyHandoff' AND value=$1", [digest])).rowCount) continue;
+      if (!(await client.query("SELECT 1 FROM ONLY " + table + " WHERE key=$1 AND value=$2", [key, digest])).rowCount) continue;
       if (found) return; // Ambiguous restored copies need an explicit operator selection.
       found = name.slice(0, -4);
     }

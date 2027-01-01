@@ -15,7 +15,7 @@ import { directory, exists, fileHash, inside, readEmbyExportManifest, readEmbyIm
 import { artworkIdentity, assertStoppedEmby, nativeFingerprint } from '../../src/migration/emby/handoff.js';
 import { readExplicitPostgresSchema, readExplicitPostgresUrl } from './cli-common.ts';
 import { runEmby } from './emby.ts';
-import { handoffDigest, previousHandoff, rememberedEmbySource, retainedPostgresBytes } from './handoff-schema.ts';
+import { handoffDigest, previousHandoff, rememberedEmbySource, retainedJellyfinPostgresBytes, retainedPostgresBytes } from './handoff-schema.ts';
 import { checkUnusedMetadata, jellyfinInstallations } from './jellyfin-layout.ts';
 import { migrateInstance } from './migrate-instance.ts';
 import { planStorage } from './plan-storage.ts';
@@ -231,10 +231,12 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
     const { revision, ...size } = await inspectMetadata(review.paths.metadata ?? path.join(review.paths.data, 'metadata'),
       !review.paths.metadata).catch(() => reject('artwork'));
     files.push(revision);
+    const artworkId = metadata === 'reuse' ? await metadataVolumeIdentity(metadataOutput!) : undefined;
+    const retained = !artworkId ? undefined : inbound
+      ? await retainedJellyfinPostgresBytes(connection, review.serverId, review.paths.data, artworkId)
+      : await retainedPostgresBytes(connection, schema);
     return { ...review, ...base, ...manifest, source: inbound ? review.paths.data : source, template: undefined, files,
-      artworkId: metadata === 'reuse' ? await metadataVolumeIdentity(metadataOutput!) : undefined,
-      metadataOutput, ...size, ...!inbound && metadata === 'reuse' &&
-        { retainedPostgresBytes: await retainedPostgresBytes(connection, schema) },
+      artworkId, metadataOutput, ...size, ...retained && { retainedPostgresBytes: retained },
       metadata: review.paths.metadata, command: [...command, '--expect-server-id', review.serverId, '--stopped', 'confirmed'] };
   }
   const lineage = inbound ? await readEmbyExportManifest(source) : await readEmbyImportManifest(source);

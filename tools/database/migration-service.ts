@@ -14,7 +14,7 @@ import { ChangedExchangeInput } from '../../src/migration/metadata-inventory.js'
 import { BlockedHandoff } from '../../src/migration/emby/exchange.js';
 import { EmbyRecoveryRequired } from '../../src/migration/emby/handoff.js';
 import { beginHandoff } from '../../src/migration/offline-handoff.js';
-import { rememberEmbySource, rememberHandoff } from './handoff-schema.ts';
+import { rememberEmbySource, rememberHandoff, rememberJellyfinHandoff } from './handoff-schema.ts';
 import { describePlan, executeMigration, installationChoices, planMigration, ReviewError, reviewAccounts, reviewEmptyFolders, reviewFolders, storageRecovery, verifyMigrationDestination } from './migration-plan.ts';
 import type { Input } from './migration-plan.ts';
 import { executeRecovery, reviewRecovery, reviewRecoveryFolders, recoveryLocation, recoverySummary, verifyRecoveryAdmission, type RecoveryPlan } from './recover-backup.ts';
@@ -431,6 +431,12 @@ export function createMigrationService(environment: ProductionEnvironment, selec
                     plan.source).catch(() => undefined);
                 }
                 if (operation.fence && session) {
+                  if (plan.direction === 'to-jellyfin' && plan.artworkId) {
+                    // The native installation has already been published.
+                    // Missing size information must never reopen its old writer.
+                    await rememberJellyfinHandoff(env.MEDIAMANAGER_POSTGRES!, plan.schema, plan.serverId,
+                      receipt.output, plan.artworkId).catch(() => undefined);
+                  }
                   const reconnect = plan.direction === 'to-emby' && !await rememberHandoff(env.MEDIAMANAGER_POSTGRES!,
                     plan.schema, receipt.output).then(() => true, () => false);
                   const status = { id, direction: plan.direction, state: 'done' as const,
