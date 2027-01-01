@@ -9,12 +9,15 @@ import path from 'node:path';
 import test from 'node:test';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { createPasswordHash } from '../../src/core/password.js';
+import { defaultServerVersion } from '../../src/core/server-identity.js';
 import { startProductionInstance } from '../../src/main.js';
 import { publishProductionTarget } from '../../src/production-target.js';
 import { bindMetadataVolume, metadataVolumeIdentity } from '../../src/migration/metadata-volume.js';
 import { beginHandoff, offlineHandoff } from '../../src/migration/offline-handoff.js';
 import { serveHandoff } from '../../src/http/handoff-receipt.js';
 import { SystemLifecycle } from '../../src/system/lifecycle.js';
+import { backupFormat, writeBackupArchive } from '../../src/system/backup-archive.js';
+import { backupEngineVersion } from '../../src/system/backups.js';
 import { createMigrationService } from '../../tools/database/migration-service.ts';
 import { executeRecovery, reviewRecovery, reviewRecoveryFolders, recoverySummary } from '../../tools/database/recover-backup.ts';
 import { setupResume } from '../../tools/database/setup-resume.ts';
@@ -1066,6 +1069,25 @@ test('a new production instance completes startup and keeps its identity and acc
     MEDIAMANAGER_POSTGRES: postgresTestConnectionString!, MEDIAMANAGER_POSTGRES_SCHEMA: first };
   {
     const archive = path.join(work, 'restore.zip'), hash = await fileHash(archive);
+    const manifest = { DateCreated: new Date().toISOString(), ServerVersion: defaultServerVersion,
+      BackupEngineVersion: backupEngineVersion, Options: { Database: true, Metadata: true, Subtitles: true, Trickplay: true } };
+    const rejected = [
+      ['backup-newer', { ...manifest, ServerVersion: '999.0.0' }],
+      ['backup-engine', { ...manifest, BackupEngineVersion: '99.0.0' }],
+      ['backup-invalid', { ...manifest, ServerVersion: 'missing' }],
+      ['backup-database', { ...manifest, Options: { ...manifest.Options, Database: false } }],
+    ] as const;
+    for (const [problem, header] of rejected) {
+      const filename = path.join(work, problem + '.zip');
+      await writeBackupArchive(filename, work, header, { format: backupFormat, serverId: prepared.serverId }, async () => {});
+      const before = await readdir(work);
+      await assert.rejects(reviewRecovery({ ...selected, MEDIAMANAGER_RECOVERY_ARCHIVE: filename }, work), { message: problem });
+      assert.deepEqual(await readdir(work), before);
+    }
+    const corrupt = path.join(work, 'corrupt.zip');
+    await writeFile(corrupt, 'not a ZIP');
+    await assert.rejects(reviewRecovery({ ...selected, MEDIAMANAGER_RECOVERY_ARCHIVE: corrupt }, work), { message: 'backup-invalid' });
+    assert.equal(await fileHash(archive), hash);
     const switched = path.join(work, 'replacement.zip');
     const stale = await reviewRecovery(selected, work);
     await rename(archive, switched);

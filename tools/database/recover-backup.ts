@@ -20,6 +20,7 @@ import { backupFormat, payloadPath, publicManifest, stageBackupArchive, withBack
   type BackupArchive, type BackupFile } from '../../src/system/backup-archive.js';
 import { recoverBackupDatabase } from '../../src/system/backup-database.js';
 import { backupDestination, backupRoots, storageDefinitionKey } from '../../src/system/backup-files.js';
+import { BackupRejection } from '../../src/system/backup-rejection.js';
 import { checkBackupVersions } from '../../src/system/backups.js';
 import { inspectWorkspace, ReviewError } from './migration-plan.ts';
 import { checkImportedLogin } from './migration-switch.ts';
@@ -98,6 +99,31 @@ async function localMedia(definition: StorageConfiguration, replacement: boolean
 
 const defaultArchive = (workspace: string) => path.join(workspace, 'restore.zip');
 
+// Keep first-run diagnostics independent of the private archive path. Only
+// errors reading the ZIP and its headers belong to the archive itself.
+async function reviewArchive<T>(source: string, review: (archive: BackupArchive,
+  manifest: ReturnType<typeof publicManifest>, descriptor: unknown) => Promise<T>) {
+  let opened = false;
+  try {
+    return await withBackupArchive(source, archive => {
+      const manifest = publicManifest(source, archive.json('manifest.json'));
+      checkBackupVersions(manifest, defaultServerVersion);
+      const descriptor = archive.json('mediamanager.json');
+      opened = true;
+      return review(archive, manifest, descriptor);
+    });
+  } catch (error) {
+    if (opened) throw error;
+    if (error instanceof BackupRejection) {
+      if (error.reason === 'newer_server_required') throw new ReviewError('backup-newer');
+      if (error.reason === 'unsupported_engine') throw new ReviewError('backup-engine');
+    }
+    const code = failureProperty(error, 'code');
+    if (code === 'EACCES' || code === 'EPERM' || code === 'ENOENT') throw new ReviewError('backup-missing');
+    throw invalid();
+  }
+}
+
 export function recoveryLocation(env: ProductionEnvironment, workspace: string) {
   // An operator-specified archive may live outside the setup workspace.
   // Do not publish that private path through the first-run API.
@@ -120,10 +146,7 @@ export async function reviewRecovery(env: ProductionEnvironment, workspace: stri
   const programDataPath = path.join(output, 'data'), dataPath = path.join(programDataPath, 'data');
   const metadataPath = path.join(programDataPath, 'metadata'), configurationDirectoryPath = path.join(output, 'config');
   const network = path.join(current, 'config/network.xml'), listener = await fileHash(network);
-  return withBackupArchive(source, async archive => {
-    const manifest = publicManifest(source, archive.json('manifest.json')), descriptor = archive.json('mediamanager.json');
-    try { checkBackupVersions(manifest, defaultServerVersion); }
-    catch { throw invalid(); }
+  return reviewArchive(source, async (archive, manifest, descriptor) => {
     if (!manifest.Options.Database) throw new ReviewError('backup-database');
     const serverId = failureProperty(descriptor, 'serverId'), metadata = failureProperty(descriptor, 'metadataPath');
     if (failureProperty(descriptor, 'format') !== backupFormat ||
