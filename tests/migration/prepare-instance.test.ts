@@ -35,7 +35,9 @@ import { fileURLToPath } from 'node:url';
 import { reserveStoppedSqlite } from '../../tools/database/cli-common.ts';
 import { migrateInstance } from '../../tools/database/migrate-instance.ts';
 import { verifyJellyfinAssets } from '../../src/migration/jellyfin-assets.js';
-import { describePlan, executeMigration, planMigration, storageRecovery } from '../../tools/database/migration-plan.ts';
+import { describePlan, executeMigration, planMigration, revalidateMigration, storageRecovery } from '../../tools/database/migration-plan.ts';
+import { installationLocation } from '../../tools/database/installation-storage.ts';
+import { containingVolume, parseLinuxVolumes } from '../../src/storage/host-capacity.js';
 import { runEmby } from '../../tools/database/emby.ts';
 import { exportJellyfinSqlite } from '../../tools/database/export-jellyfin.ts';
 import { prepareInstance } from '../../tools/database/prepare-instance.ts';
@@ -44,6 +46,29 @@ import { waitForLibraryScan } from '../helpers/wait-for-reviewed-scan.ts';
 import { exchangeFixture, exchangeId, stoppedEmby } from './emby-exchange-fixture.ts';
 
 export const requiredValidationServices = ['postgres'];
+
+test('installation review distinguishes nested bind mounts, application files, memory and the container layer', () => {
+  const volumes = parseLinuxVolumes([
+    'invalid entry',
+    '101 100 8:1 / / rw - overlay overlay rw,upperdir=/private',
+    '102 101 0:3 / /tmp rw - tmpfs tmpfs rw',
+    '103 102 8:1 /private /tmp/shared\\040volume ro - ext4 /dev/hidden ro',
+    '104 101 8:1 /app /server ro - ext4 /dev/hidden ro',
+    '105 104 8:1 /data /server/data rw - ext4 /dev/hidden rw',
+  ].join('\n'));
+  const location = (folder: string) => installationLocation(folder, '/server', volumes, true);
+  assert.equal(location('/tmp/shared volume'), 'mounted');
+  assert.equal(location('/tmp/shared volume/art'), 'mounted');
+  assert.equal(location('/tmp/shared volume-old'), 'memory');
+  assert.equal(location('/server/data'), 'mounted');
+  assert.equal(location('/server/data2'), 'program');
+  assert.equal(location('/server2/data'), 'container');
+  assert.equal(installationLocation('/data', '/server', volumes, false), 'unknown');
+  assert.equal(installationLocation('/data', '/server', [], true), 'unknown');
+  assert.equal(installationLocation('/var/db', '/server', undefined, false), 'host');
+  assert.equal(containingVolume('/tmp/shared volume/art', volumes)?.id, '103');
+  assert.doesNotMatch(JSON.stringify(volumes), /private|hidden/);
+});
 
 test('Jellyfin reuse checks virtual artwork, avatars, chapters and VobSub pairs without following unreviewed paths', async t => {
   const work = await realpath(await mkdtemp(path.join(tmpdir(), 'shared-assets-')));
@@ -467,6 +492,17 @@ test('migration review is bound to the operator and refuses replay, disconnectio
   const options = { '--workspace': workspace, '--jellyfin': root };
   const fields = { ...review, stopped: true };
   const recoveryPlan = await planMigration(options, fields, environment);
+  const preservation = describePlan(recoveryPlan).preservation;
+  assert.ok(preservation && recoveryPlan.preservation);
+  assert.equal(preservation.program, path.resolve(import.meta.dirname, '../..'));
+  assert.deepEqual(Object.fromEntries(preservation.folders.map(folder => [folder.role, folder.path])), {
+    source: path.join(root, 'data'), configuration: path.join(root, 'config'), catalog: path.join(root, 'data/data'),
+    metadata: path.join(root, 'data/metadata'), destination: recoveryPlan.output,
+  });
+  assert.ok(preservation.folders.every(folder => !('mountId' in folder)));
+  const remounted = structuredClone(recoveryPlan);
+  remounted.preservation!.folders[0].mountId = 'replacement';
+  await assert.rejects(revalidateMigration(options, fields, remounted, environment), /changed/);
   assert.equal(describePlan({ ...recoveryPlan, availableBytes: '1' }).copySpaceWarning, true);
   assert.equal(describePlan({ ...recoveryPlan, availableBytes: '4294967296' }).copySpaceWarning, false);
   const pending = path.join(workspace, 'offline-import');
@@ -576,7 +612,11 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   assert.deepEqual((await control.request(setup, { ...review, metadataFolder: 'separate' })).body, { problem: 'metadata' });
   const start = (await control.request(setup, review)).body as { id: string;
     plan: { originalLogins: boolean; embyAccounts: unknown[]; managerAccounts: unknown[]; output: string;
+      preservation: { folders: { role: string; path: string }[] };
       metadataOutput: string; metadataFiles: number; metadataBytes: string; databaseBytes: string } };
+  assert.ok(!('program' in start.plan.preservation));
+  assert.equal(start.plan.preservation.folders.find(folder => folder.role === 'catalog')?.path, path.join(source, 'data'));
+  assert.ok(start.plan.preservation.folders.every(folder => !('mountId' in folder)));
   assert.equal(start.plan.metadataFiles, 1);
   assert.ok('metadataFormats' in start.plan);
   assert.deepEqual(start.plan.metadataFormats, { JPG: 1 });

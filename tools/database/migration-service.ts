@@ -109,7 +109,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
     if (setup && plan.direction === 'from-emby' && !('restoredServerId' in plan && plan.restoredServerId) &&
       !plan.embyAccounts.some(a => a.administrator && a.canKeepPassword)) throw new ReviewError('original-login');
     pending = { id: randomUUID(), input, plan, owner, expires: Date.now() + life };
-    return { body: { id: pending.id, plan: { ...describePlan(plan), ...setup
+    return { body: { id: pending.id, plan: { ...describePlan(plan, setup), ...setup
       ? { embyAccounts: [], managerAccounts: [], originalLogins: true } : { currentOwner: matchingOwner(plan, local) } } } };
   }
 

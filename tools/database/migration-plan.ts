@@ -18,6 +18,7 @@ import { runEmby } from './emby.ts';
 import { handoffDigest, postgresFootprint, previousHandoff, previousJellyfinHandoff, rememberedEmbySource,
   rememberInstallations } from './handoff-schema.ts';
 import { checkUnusedMetadata, jellyfinInstallations } from './jellyfin-layout.ts';
+import { describeInstallation, inspectInstallation } from './installation-storage.ts';
 import { migrateInstance } from './migrate-instance.ts';
 import { planStorage } from './plan-storage.ts';
 import { inspectInstanceConfiguration } from '../../src/configuration.js';
@@ -151,7 +152,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
         await identity(path.join(source, 'config/network.xml')));
     }
     return { direction, source, schema, serverId, output: receiver.output, availableBytes: receiver.availableBytes,
-      workspaceId: undefined, artworkId: undefined,
+      workspaceId: undefined, artworkId: undefined, preservation: undefined,
       pendingLogins: storage.pendingLogins, wholeInstance, resuming: !!remote?.partial,
       receiver: alias, storage, metadata: undefined, template: undefined, metadataMode: wholeInstance ? 'copy' : '', databaseMode: 'stream',
       embyAccounts: [] as Accounts, managerAccounts: [] as Accounts, command: [] as string[], files };
@@ -177,6 +178,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
     const port = field(input.port) || '8096';
     if (!/^[1-9]\d{0,4}$/u.test(port) || Number(port) > 65535) reject('port');
     return { ...base, ...manifest, port, source: '', serverId: '', storage: undefined, template: undefined, artworkId: undefined,
+      preservation: await inspectInstallation({ destination: output }),
       metadata: undefined, metadataMode: '', databaseMode: '', files: [], command: ['--new', output, '--port', port, ...pg] };
   }
   const override = field(input.source);
@@ -241,6 +243,8 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
         ? await previousJellyfinHandoff(connection, review.serverId, review.paths.data, artworkId)
         : undefined;
     return { ...review, ...base, ...manifest, source: inbound ? review.paths.data : source, template: undefined, files,
+      preservation: await inspectInstallation({ source: review.paths.data, configuration: review.paths.config,
+        catalog: inbound ? path.join(review.paths.data, 'data') : undefined, metadata: review.paths.metadata, destination: output }),
       artworkId, metadataOutput, ...size, ...artworkId && await postgresFootprint(connection, previous, setup),
       metadata: review.paths.metadata, command: [...command, '--expect-server-id', review.serverId, '--stopped', 'confirmed'] };
   }
@@ -310,11 +314,13 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
   const files = [revision];
   let retainedEmbyBytes: string | undefined;
   const templateMetadata = returning ? metadata : args['--template-metadata-root'];
+  let templateArtwork: string | undefined;
   if (template) {
     if (returning && await nativeFingerprint(template, metadata) !== lineage?.handoff?.catalog) reject('original-catalog');
     const capture = await inspectExchangeInput(template, 'emby', templateMetadata)
       .catch(() => reject('artwork'));
     if (inside(capture.metadata, output) || inside(output, capture.metadata)) reject('overlap');
+    if (capture.metadata !== metadata) templateArtwork = capture.metadata;
     if (returning) retainedEmbyBytes = capture.databaseBytes;
     files.push(capture.revision);
   }
@@ -324,6 +330,10 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
     ...inbound ? flags(['--mount-contract']) : [], ...template ? ['--template', template,
       ...templateMetadata ? ['--template-metadata-root', templateMetadata] : []] : []];
   return { ...base, ...manifest, source, serverId, restoredServerId, template, files, storage, metadata, metadataMode: reuse ? 'reuse' : 'convert',
+    preservation: await inspectInstallation({ source: inbound ? source : path.join(source, 'data'),
+      configuration: path.join(source, 'config'), catalog: inbound ? path.join(source, 'data') : undefined, metadata,
+      template, templateConfiguration: template && path.join(template, 'config'), templateCatalog: template && path.join(template, 'data'),
+      templateMetadata: templateArtwork, destination: output }),
     artworkId: reuse ? await metadataVolumeIdentity(metadata) : undefined,
     ...retainedEmbyBytes && { retainedEmbyBytes },
     ...reuse && await postgresFootprint(connection, inbound ? previous : schema, setup),
@@ -394,7 +404,8 @@ export function reviewAccounts(plan: Plan, input: Input, keepOwner: boolean) {
   return {};
 }
 
-export function describePlan({ command: _command, files: _files, workspaceId: _workspace, artworkId: _artwork, ...publicPlan }: Plan) {
+export function describePlan({ command: _command, files: _files, workspaceId: _workspace, artworkId: _artwork,
+  preservation, ...publicPlan }: Plan, setup = false) {
   if ('handoffDigest' in publicPlan) delete publicPlan.handoffDigest;
   if ('retainedInstallations' in publicPlan) delete publicPlan.retainedInstallations;
   const storage = publicPlan.storage;
@@ -409,7 +420,8 @@ export function describePlan({ command: _command, files: _files, workspaceId: _w
     const total = database + artwork * (publicPlan.metadataMode === 'reuse' ? 0n : publicPlan.metadataMode === 'convert' ? 2n : 1n);
     copies = { estimatedCopyBytes: total.toString(), copySpaceWarning: total > 0n && total >= BigInt(publicPlan.availableBytes) };
   }
-  return { ...publicPlan, ...copies, ...publicPlan.direction === 'from-emby' && { embyAccounts: ownerChoices(publicPlan.embyAccounts) },
+  return { ...publicPlan, ...copies, ...preservation && { preservation: describeInstallation(preservation, setup) },
+    ...publicPlan.direction === 'from-emby' && { embyAccounts: ownerChoices(publicPlan.embyAccounts) },
     storage: storage && { folders: storage.folders.map(({ directoryId: _private, ...folder }) => folder), ready: storage.ready,
     unsupported: storage.unsupported } };
 }
@@ -427,7 +439,8 @@ export async function reviewFolders(args: MigrationOptions, source: Input, saved
   const input = { ...source, paths: Object.fromEntries([...mappings(source), ...changed]) };
   const plan = await planMigration(args, input, env);
   if (plan.serverId !== saved.serverId || plan.source !== saved.source || plan.workspaceId !== saved.workspaceId ||
-    plan.artworkId !== saved.artworkId || generation(plan.files) !== generation(saved.files))
+    plan.artworkId !== saved.artworkId || generation(plan.preservation) !== generation(saved.preservation) ||
+    generation(plan.files) !== generation(saved.files))
     reject('changed');
   return { input, plan };
 }
