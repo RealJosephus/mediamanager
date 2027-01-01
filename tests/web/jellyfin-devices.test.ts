@@ -10,7 +10,7 @@ interface Device { Id: string; Name: string; CustomName?: string; LastUserId: st
 test('Jellyfin Web discovers a second browser on the live dashboard and sends it a temporary message', {
   timeout: 180000,
 }, async t => {
-  const recipients: string[] = [], events: string[] = [];
+  const recipients: string[] = [], events: { id: string; control: boolean; message: boolean }[] = [];
   let phase = 'dashboard';
   t.after(() => t.diagnostic(JSON.stringify({ phase, events, recipients })));
   const { fixture, client, page, signIn, check } = await administrator(t, async server => {
@@ -22,8 +22,9 @@ test('Jellyfin Web discovers a second browser on the live dashboard and sends it
     browser.on('websocket', socket => socket.on('framereceived', ({ payload }) => {
       if (typeof payload !== 'string' || !/Sessions|DisplayMessage/u.test(payload)) return;
       const { MessageType, Data } = JSON.parse(payload);
-      if (MessageType === 'Sessions' && Array.isArray(Data) && Data.some(row => row.UserName === 'Cinema viewer')) {
-        events.push(id);
+      if (MessageType === 'Sessions' && Array.isArray(Data)) {
+        const row = Data.find(item => item.UserName === 'Cinema viewer');
+        if (row) events.push({ id, control: row.SupportsRemoteControl === true, message: row.SupportedCommands?.includes('DisplayMessage') === true });
       }
       if (MessageType === 'GeneralCommand' && Data?.Name === 'DisplayMessage') recipients.push(id);
     }));
@@ -51,7 +52,7 @@ test('Jellyfin Web discovers a second browser on the live dashboard and sends it
   const card = dashboard.locator('.MuiCard-root').filter({ has: page.getByText(Name, { exact: true }) });
   const send = card.getByRole('button');
   await send.waitFor();
-  assert.ok(events.includes(fixture.userId));
+  assert.ok(events.some(row => row.id === fixture.userId && row.control && row.message));
   const sessions = await (await fixture.administratorRequest('/Sessions')).json();
   const matches = sessions.filter((row: { UserId: string }) => row.UserId === viewerId);
   assert.equal(matches.length, 1);

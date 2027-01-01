@@ -1,6 +1,7 @@
 import { createServer as createHttpServer, validateHeaderValue } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
-import type { RequestListener, Server as HttpServer } from 'node:http';
+import type { IncomingMessage, RequestListener, Server as HttpServer } from 'node:http';
+import type { Duplex } from 'node:stream';
 import type { Server as HttpsServer } from 'node:https';
 import type { Socket } from 'node:net';
 import * as fs from 'node:fs/promises';
@@ -33,6 +34,7 @@ interface Listener extends ListenerSpecification {
   server: ListenerServer;
   bound: boolean;
   closed: Promise<void>;
+  releaseUpgrades(): void;
 }
 
 export type BoundListener = Pick<Listener, 'scheme' | 'address' | 'port' | 'family' | 'server' | 'bound'>;
@@ -94,6 +96,7 @@ export class NetworkHost {
   #startupComplete = false;
   #listeners: Listener[] = [];
   #sockets = new Set<Socket>();
+  #reservedUpgrades = new Set<Duplex>();
   #backgroundErrors: unknown[] = [];
   #updated: ConfigurationListener;
   #observing = false;
@@ -202,6 +205,7 @@ export class NetworkHost {
       this.#observing = true;
       this.#configurationStore?.on('updated', this.#updated);
       this.namedConfiguration?.on('updated', this.#updated);
+      for (const listener of this.#listeners) listener.releaseUpgrades();
       return this.listeners;
     } catch (error) {
       this.detachConfiguration();
@@ -259,7 +263,38 @@ export class NetworkHost {
   async #listen(specification: ListenerSpecification) {
     const server = specification.scheme === 'https'
       ? createHttpsServer(this.#certificate ?? {}, starting) : createHttpServer(starting);
-    const entry: Listener = { ...specification, server, bound: false, closed: new Promise<void>(resolve => server.once('close', resolve)) };
+    // A reconnect can arrive after a production restart reserves its port
+    // but before auth and session services exist. Preserve a bounded number
+    // of handshakes and submit each to the normal upgrade handler exactly once.
+    const pending = new Set<() => void>();
+    const defer = (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+      if (this.#closed || request.headers.upgrade?.toLowerCase() !== 'websocket' ||
+          this.#reservedUpgrades.size >= 32 || head.length > 65536) { socket.destroy(); return; }
+      this.#reservedUpgrades.add(socket);
+      const timeout = setTimeout(() => socket.destroy(), 15000).unref();
+      const remove = () => {
+        clearTimeout(timeout);
+        pending.delete(release);
+        this.#reservedUpgrades.delete(socket);
+        socket.off('close', remove);
+        socket.off('error', abort);
+      };
+      const abort = () => { socket.destroy(); };
+      const release = () => {
+        remove();
+        if (socket.destroyed) return;
+        if (this.#closed || !server.emit('upgrade', request, socket, head)) socket.destroy();
+      };
+      socket.once('close', remove);
+      socket.on('error', abort);
+      pending.add(release);
+    };
+    server.on('upgrade', defer);
+    const entry: Listener = { ...specification, server, bound: false, closed: new Promise<void>(resolve => server.once('close', resolve)),
+      releaseUpgrades() {
+        server.off('upgrade', defer);
+        for (const release of pending) release();
+      } };
     this.#listeners.push(entry);
     server.on('connection', socket => { this.#sockets.add(socket); socket.once('close', () => this.#sockets.delete(socket)); });
     try {
@@ -314,7 +349,11 @@ export class NetworkHost {
     if (restart) this.#pendingRestart = true;
   }
 
-  beginClose() { this.#closed = true; this.#controller.abort(closed()); }
+  beginClose() {
+    this.#closed = true;
+    this.#controller.abort(closed());
+    for (const socket of this.#reservedUpgrades) socket.destroy();
+  }
 
   detachConfiguration() {
     if (!this.#observing) return;

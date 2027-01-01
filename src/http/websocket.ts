@@ -30,7 +30,8 @@ import type { UserSnapshot } from '../users/user-contracts.js';
 import type { RouteAuthentication, RoutePolicy } from './route-contracts.js';
 
 const messageTypes = ['ForceKeepAlive', 'GeneralCommand', 'UserDataChanged', 'Sessions', 'Play', 'SyncPlayCommand', 'SyncPlayGroupUpdate', 'Playstate', 'RestartRequired', 'ServerShuttingDown', 'ServerRestarting', 'LibraryChanged', 'UserDeleted', 'UserUpdated', 'SeriesTimerCreated', 'TimerCreated', 'SeriesTimerCancelled', 'TimerCancelled', 'RefreshProgress', 'ScheduledTaskEnded', 'PackageInstallationCancelled', 'PackageInstallationFailed', 'PackageInstallationCompleted', 'PackageInstalling', 'PackageUninstalled', 'ActivityLogEntry', 'ScheduledTasksInfo', 'ActivityLogEntryStart', 'ActivityLogEntryStop', 'SessionsStart', 'SessionsStop', 'ScheduledTasksInfoStart', 'ScheduledTasksInfoStop', 'KeepAlive'];
-const eventForces = [['SessionStarted', true], ['SessionEnded', true], ['PlaybackStart', true], ['PlaybackStopped', true],
+const eventForces = [['SessionStarted', true], ['SessionEnded', true], ['SessionControllerConnected', true],
+  ['PlaybackStart', true], ['PlaybackStopped', true],
   ['PlaybackProgress', (event: unknown) => !failureProperty(event, 'IsAutomated')], ['CapabilitiesChanged', true], ['SessionActivity', false]] as const;
 const field = (value: object, name: string) => {
   const properties: Readonly<Record<string, unknown>> = Object(value);
@@ -502,7 +503,9 @@ export function createWebSocketServer(options: WebSocketOptions) {
       }
       let controller = controllers.get(session.Id);
       if (!controller) {
-        controller = { connections: new Set<SocketConnection>(),
+        // A browser can report its capabilities before opening the socket.
+        // Publish the connected event with a live receiver already attached.
+        controller = { connections: new Set<SocketConnection>([connection]),
           hasConnections() { return this.connections.size > 0; },
           isActive() { return [...this.connections].some(value => value.socket.readyState === WebSocket.OPEN); },
           get supportsMediaControl() { return this.isActive(); },
@@ -521,8 +524,7 @@ export function createWebSocketServer(options: WebSocketOptions) {
         };
         controller.detach = sessions.attachController(session.Id, controller);
         controllers.set(session.Id, controller);
-      }
-      controller.connections.add(connection);
+      } else controller.connections.add(connection);
       connection.controller = controller;
       if (socket.readyState !== WebSocket.OPEN) { releaseConnection(connection); return; }
       socket.on('message', bytes => localization.run(locale, async () => {
@@ -574,7 +576,10 @@ export function createWebSocketServer(options: WebSocketOptions) {
   }
   const handleUpgradeRequest = async (request: IncomingMessage, socket: Duplex, head: Buffer) => {
     try {
-      if (closed || !accepting || (options.networkHost && !options.networkHost.coreStartupHasCompleted)) {
+      // Jellyfin's WebSocketHandler precedes ServerStartupMessage. Once
+      // attached, upgrades use normal network and session authorization even
+      // while ordinary HTTP reads still see the loading page.
+      if (closed || !accepting) {
         socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); return;
       }
       const url = requestUrl(request);
@@ -610,7 +615,7 @@ export function createWebSocketServer(options: WebSocketOptions) {
           startupWizardCompleted: Boolean(currentConfiguration?.IsStartupWizardCompleted ?? true),
         });
       }
-      if (closed || !accepting || (options.networkHost && !options.networkHost.coreStartupHasCompleted)) {
+      if (closed || !accepting) {
         socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); return;
       }
       const locale = localization.negotiate({ url: request.url, headers: request.headers });

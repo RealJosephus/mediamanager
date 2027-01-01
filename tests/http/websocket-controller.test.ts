@@ -10,6 +10,7 @@ import { DeviceService } from '../../src/users/device-service.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocket } from 'ws';
 import { createWebSocketServer, type WebSocketOptions } from '../../src/http/websocket.js';
+import { NetworkHost } from '../../src/network/host.js';
 import { parseLosslessJson, stringifyNativeJson } from '../../src/core/json.js';
 
 type Auth = Parameters<WebSocketOptions['sessions']['logActivity']>[0];
@@ -79,6 +80,81 @@ async function connect(origin: string, path = '/socket?ApiKey=test-token') {
   await received.next((message) => message.MessageType === 'ForceKeepAlive');
   return { socket, received };
 }
+
+test('a reserved restart listener hands upgrades to authentication before the HTTP loading gate opens', { timeout: 10000 }, async t => {
+  const host = new NetworkHost(testDouble<ConstructorParameters<typeof NetworkHost>[0]>({
+    network: { getAllBindInterfaces: () => ['127.0.0.1'] },
+    getNetworkConfiguration: () => ({ InternalHttpPort: 0, InternalHttpsPort: 8920, EnableIPv4: true }),
+    getSystemConfiguration: () => ({})
+  }));
+  const attempts: string[] = [];
+  const webSockets = testSocketServer({ networkHost: host, sessions: new FakeSessions(),
+    authentication: { async authenticate(request) {
+      attempts.push(request.url!);
+      return { IsAuthenticated: request.url === '/socket?ApiKey=test-token' };
+    } },
+    localization: { negotiate: () => testDouble<import('../../src/core/i18n.js').LocalizationContext>({ uiCulture: 'en-US' }), run: runInLocale },
+  });
+  t.after(async () => { await webSockets.close(); await host.close(); });
+  const [reservation] = await host.reserve();
+  const origin = 'http://127.0.0.1:' + reservation.port;
+  const waiting = once(reservation.server, 'upgrade');
+  const pending = connect(origin);
+  await waiting;
+  assert.deepEqual(attempts, []);
+  const ping = await fetch(origin + '/System/Ping', { signal: t.signal });
+  assert.equal(ping.status, 503);
+  await ping.text();
+  await host.start({ webSockets, handler: (_req, response) => response.writeHead(503).end() });
+  const viewer = await pending;
+  assert.equal(host.coreStartupHasCompleted, false);
+  await assert.rejects(connect(origin, '/socket?ApiKey=revoked'), /403/);
+  assert.deepEqual(attempts, ['/socket?ApiKey=test-token', '/socket?ApiKey=revoked']);
+  host.completeStartup();
+  viewer.socket.send(JSON.stringify({ MessageType: 'KeepAlive' }));
+  await viewer.received.next(message => message.MessageType === 'KeepAlive');
+  viewer.socket.close();
+  await once(viewer.socket, 'close');
+});
+
+test('a dashboard receives the control state when the player connects after reporting capabilities', { timeout: 5000 }, async t => {
+  const server = createServer(), sessions = new FakeSessions();
+  let controllable = false;
+  sessions.logActivity = async auth => ({ Id: auth.DeviceId! });
+  sessions.getSessions = async () => [{ Id: 'player', SupportsRemoteControl: controllable }];
+  const attach = sessions.attachController.bind(sessions);
+  sessions.attachController = (id, controller) => {
+    const detach = attach(id, controller);
+    if (id === 'player') controllable = Boolean(controller.supportsMediaControl);
+    sessions.emit('SessionControllerConnected', { SessionInfo: { Id: id } });
+    return detach;
+  };
+  const webSockets = testSocketServer({ sessions,
+    authentication: { async authenticate(request) {
+      return { IsAuthenticated: true, DeviceId: new URL(request.url!, 'http://localhost').searchParams.get('device') };
+    } },
+    localization: { negotiate: () => testDouble<import('../../src/core/i18n.js').LocalizationContext>({ uiCulture: 'en-US' }), run: runInLocale },
+  });
+  webSockets.attach(server);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await webSockets.close(); await new Promise<Error | undefined>(resolve => server.close(resolve)); });
+  const origin = 'http://127.0.0.1:' + listeningPort(server);
+  const dashboard = await connect(origin, '/socket?device=dashboard');
+  dashboard.socket.send(JSON.stringify({ MessageType: 'SessionsStart', Data: '0,60000' }));
+  dashboard.socket.send(JSON.stringify({ MessageType: 'KeepAlive' }));
+  await dashboard.received.next(message => message.MessageType === 'KeepAlive');
+  sessions.emit('CapabilitiesChanged', { SessionInfo: { Id: 'player' } });
+  const sessionsFrame = (enabled: boolean) => (message: WireMessage) => {
+    if (message.MessageType !== 'Sessions' || !Array.isArray(message.Data)) return false;
+    const row = message.Data[0];
+    return !!row && typeof row === 'object' && !Array.isArray(row) && row.Id === 'player' && row.SupportsRemoteControl === enabled;
+  };
+  await dashboard.received.next(sessionsFrame(false));
+  const player = await connect(origin, '/socket?device=player');
+  await dashboard.received.next(sessionsFrame(true));
+  player.socket.close();
+  dashboard.socket.close();
+});
 
 for (const stage of ['localization', 'controller attachment']) {
   test(`a failed WebSocket ${stage} closes the client and allows a new connection`, { timeout: 5000 }, async t => {
