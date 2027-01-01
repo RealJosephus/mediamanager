@@ -450,6 +450,9 @@ export function describePlan({ command: _command, files: _files, workspaceId: _w
 export async function reviewFolders(args: MigrationOptions, source: Input, saved: Plan, raw: unknown, env: NodeJS.ProcessEnv) {
   const rows = saved.storage?.folders;
   if (!rows || !Array.isArray(raw) || !saved.direction.startsWith('from-') || raw.length !== rows.length) reject('request');
+  // Only an inbound plan with a reviewed installation may remap media.
+  // Never authorize a missing inventory by comparing two absent values.
+  if (!saved.preservation) reject('changed');
   const changed: [string, string][] = [];
   for (const [index, row] of rows.entries()) {
     const value = field(raw[index]);
@@ -459,7 +462,7 @@ export async function reviewFolders(args: MigrationOptions, source: Input, saved
   }
   const input = { ...source, paths: Object.fromEntries([...mappings(source), ...changed]) };
   const plan = await planMigration(args, input, env);
-  if (plan.serverId !== saved.serverId || plan.source !== saved.source || plan.workspaceId !== saved.workspaceId ||
+  if (!plan.preservation || plan.serverId !== saved.serverId || plan.source !== saved.source || plan.workspaceId !== saved.workspaceId ||
     plan.artworkId !== saved.artworkId || generation(plan.preservation) !== generation(saved.preservation) ||
     generation(plan.files) !== generation(saved.files))
     reject('changed');
