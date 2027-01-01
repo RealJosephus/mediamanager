@@ -324,7 +324,7 @@ test('committed device removal finishes notifications and session cleanup after 
   const events: string[] = [];
   const database = {
     async rows() { return rows; },
-    async delete(_table: unknown, { Id }: { Id: unknown }) { events.push('delete ' + Id); },
+    async delete(_table: unknown, { Id }: { Id: unknown }) { events.push('delete ' + Id); return 1n; },
     async deleteWhere() { events.push('delete devices'); },
   };
   const notification = new Error('revocation listener failed'), cleanup = new Error('device cleanup failed');

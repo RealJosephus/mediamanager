@@ -117,7 +117,10 @@ test('postgres: user DTO defaults match the real pinned Jellyfin HTTP response',
     assert.equal(first.SessionInfo.Id, second.SessionInfo.Id);
     assert.equal((await database.rows('Devices')).length, 1);
     await assert.rejects(authentication.authenticate(request), { status: 401 });
-    await authentication.logout(second.AccessToken);
+    let revocations = 0;
+    authentication.on('TokenRevoked', token => { if (token === second.AccessToken) revocations++; });
+    await Promise.all([authentication.logout(second.AccessToken), authentication.logout(second.AccessToken)]);
+    assert.equal(revocations, 1);
     assert.equal((await database.rows('Devices')).length, 0);
     assert.equal(sessions.countUserSessions(created.Id), 0);
   });

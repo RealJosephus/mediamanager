@@ -414,9 +414,12 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
     if (!token) throw domainError(400, 'Access token is required.');
     const device = await this.store.transaction(async database => {
       const device = (await database.rows('Devices', { where: { AccessToken: token }, limit: 1 }))[0];
-      if (device) await database.delete('Devices', { Id: device.Id });
-      return device;
-    });
+      if (!device) return;
+      // Both Web sign-out requests can authenticate before either commits.
+      // Only the transaction that removes the original token owns revocation.
+      const removed = await database.delete('Devices', { Id: device.Id, AccessToken: token });
+      return removed === 1n ? device : undefined;
+    }, { isolation: 'read-committed' });
     if (device) await this.#finishRevocations([device]);
     else await this.sessions?.endByToken?.(token);
   }

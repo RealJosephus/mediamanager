@@ -121,16 +121,18 @@ test('Jellyfin Web pairs a separate browser as the selected viewer and revokes t
   assert.equal(await display.locator('#quickConnectPreferencesPage #userId').count(), 0);
   const menu = await userMenu(display);
   await settled();
-  const finishSignOut = observeSignOut(display);
-  const [logout] = await Promise.all([
+  const finishSignOut = observeSignOut(display, session.AccessToken);
+  await Promise.all([
     response(display, '/Sessions/Logout', 'POST'), menu.getByRole('menuitem', { name: 'Sign Out', exact: true }).click(),
   ]);
-  assert.equal(logout.status(), 204);
   await display.locator('#selectServerPage:visible, #loginPage:visible').first().waitFor();
   await settled();
-  finishSignOut();
-  // The pinned Web connection manager calls both the legacy and SDK routes.
-  assert.deepEqual(logouts, [204, 204]);
+  await finishSignOut();
+  // The legacy and SDK calls race. One must succeed. The other may reach
+  // authentication after the same token has already been revoked.
+  assert.equal(logouts.length, 2);
+  assert.equal(logouts.includes(204), true);
+  assert.ok(logouts.every(status => status === 204 || status === 401));
   const retired = await fetch(fixture.origin + '/Users/Me', {
     headers: { 'X-Emby-Token': session.AccessToken }, signal: t.signal,
   });

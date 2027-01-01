@@ -200,6 +200,7 @@ test('postgres: Quick Connect token insertion failure preserves logout and reque
   assert.equal(repeated.status, 200);
   assert.deepEqual(repeated.body, result.body, 'stored authentication results are not regenerated or consumed');
   assert.equal((await state.request('/Sessions/Logout', { method: 'POST', token: result.body.AccessToken })).status, 204);
+  assert.equal((await state.request('/Sessions/Logout', { method: 'POST', token: result.body.AccessToken })).status, 401);
   const revoked = await redeem();
   assert.equal(revoked.status, 404);
   assert.ok(!revoked.text.includes(result.body.AccessToken));

@@ -108,11 +108,25 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
   const verifiedMusic = new Set<number>();
   const hlsErrors = new Map<number, ConsoleMessage>();
   const rejectedPaths: string[] = [];
-  let leaving: Page | undefined, posted = false;
-  function observeSignOut(browser: Page) {
+  const logoutRequests = new Set<Request>();
+  let leaving: Page | undefined, revocations = 0;
+  function observeSignOut(browser: Page, token: string) {
+    const { authentication } = fixture.application;
+    const revoked = (value: string) => { if (value === token) revocations++; };
+    authentication.on('TokenRevoked', revoked);
+    t.after(() => { authentication.off('TokenRevoked', revoked); });
     leaving = browser;
-    posted = false;
-    return () => { leaving = undefined; };
+    logoutRequests.clear();
+    revocations = 0;
+    return async () => {
+      leaving = undefined;
+      assert.equal(logoutRequests.size, 2);
+      assert.equal(revocations, 1);
+      for (const request of logoutRequests) {
+        const auth = authentication.read({ headers: await request.allHeaders(), url: request.url() });
+        assert.ok(auth.Token === token, 'Both sign-out requests must use the paired viewer token');
+      }
+    };
   }
   const socketEndpoint = fixture.origin.replace(/^http:/u, 'ws:') + '/socket';
   const restart = { offlineAttempts: 0, offlineReads: [] as string[], authenticated: new Set<string>() };
@@ -149,8 +163,8 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
       if (page !== leaving) return;
       const { origin, pathname } = new URL(request.url());
       if (origin !== fixture.origin) return;
-      if (request.method() === 'POST' && pathname === '/Sessions/Logout') posted = true;
-      if (posted && request.method() === 'GET' && ['/System/Info', '/SyncPlay/List', '/UserViews', '/Users'].includes(pathname)) {
+      if (request.method() === 'POST' && pathname === '/Sessions/Logout') logoutRequests.add(request);
+      if (logoutRequests.size && request.method() === 'GET' && ['/System/Info', '/SyncPlay/List', '/UserViews', '/Users'].includes(pathname)) {
         retiring.add(request);
       }
     });
@@ -166,7 +180,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     page.on('console', message => {
       if (message.type() !== 'error') return;
       const text = message.text();
-      if (page === leaving && posted && text === 'Failed to load resource: the server responded with a status of 401 (Unauthorized)'
+      if (page === leaving && logoutRequests.size && text === 'Failed to load resource: the server responded with a status of 401 (Unauthorized)'
         && message.location().url.startsWith(fixture.origin + '/')) {
         signOutErrors.set(consoleErrors.length, new URL(message.location().url).pathname);
       }
@@ -203,7 +217,8 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
       const entry = { origin: url.origin, ...observation };
       requests.push(entry);
       if (starting.has(response.request()) || offline()) probes.observe(entry, response);
-      if (response.status() === 401 && retiring.has(response.request())) {
+      const alreadyRevoked = page === leaving && revocations === 1 && logoutRequests.has(response.request());
+      if (response.status() === 401 && (alreadyRevoked || retiring.has(response.request()))) {
         denied.add(entry);
         rejectedPaths.push(url.pathname);
       }
