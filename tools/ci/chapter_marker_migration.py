@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import time
 import zipfile
+from migration_catalog import export_native_catalog
 from skipper_private_migration import verify_private_copies
 
 
@@ -99,12 +100,7 @@ def marker_roundtrip(work, package, dll, jellyfin, emby, template, target_user, 
     report = exchange("import", original, manager, schema, "--template", template, "--identity-map", mapping,
                       "--mount-contract", mounts, "--credits-end", "runtime")
     assert any(i["status"] == "inferred" and i["field"] == "CreditsSkip" for i in report), report
-    database = manager / "data/data/jellyfin.db"
-    exported = work / "pg-return.db"
-    assert command("export-jellyfin", "--output", exported, *pg(schema))["verified"]
-    for suffix in ("-wal", "-shm", "-journal"):
-        Path(str(database) + suffix).unlink(missing_ok=True)
-    exported.replace(database)
+    database = export_native_catalog(manager, schema)
     with closing(sqlite3.connect(database)) as db, db:
         movie = db.execute("SELECT Id FROM BaseItems WHERE Path=?", (str(film),)).fetchone()[0]
         id_before = db.execute("SELECT Id,SegmentProviderId FROM MediaSegments WHERE Type=5 AND ItemId=?", (movie,)).fetchone()
@@ -226,12 +222,7 @@ def verify_skipper_sources(command, pg, work, original, movie, storage, username
         db.execute("INSERT INTO Chapters3(ItemId,ChapterIndex,MarkerType,StartPositionTicks,Name) VALUES(?,?,3,95000001,'Credits Start')", (emby_item,index))
     returned_schema = "marker_skipper_native_return"
     exchange("import",native_emby,native_jellyfin,returned_schema,"--credits-end","runtime")
-    # A fresh import owns a PostgreSQL catalog. Materialize the native
-    # SQLite catalog only when the original Jellyfin process takes over.
-    returned_db = native_jellyfin / "data/data/jellyfin.db"
-    for suffix in ("", "-wal", "-shm", "-journal"):
-        assert not Path(str(returned_db) + suffix).exists(), suffix
-    assert command("export-jellyfin", "--output", returned_db, *pg(returned_schema))["verified"]
+    returned_db = export_native_catalog(native_jellyfin, returned_schema)
     with closing(sqlite3.connect(returned_db)) as db:
         assert db.execute("SELECT RunTimeTicks FROM BaseItems WHERE Id=?", (movie,)).fetchall() == [(runtime,)]
     with closing(sqlite3.connect(native_jellyfin/"data/data/introskipper/introskipper-v2.db")) as db, db:

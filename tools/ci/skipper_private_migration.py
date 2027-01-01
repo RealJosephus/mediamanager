@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
+from migration_catalog import export_native_catalog
 
 
 V2 = "introskipper-v2.db"
@@ -43,7 +44,9 @@ def verify_private_copies(work, case, schema, command, pg, dll, jellyfin, movie,
     def export(source, outgoing):
         return command("emby", "export", "--source", source, "--output", outgoing, *pg(schema))
 
-    def expect_editor(instance, ticks, disabled):
+    def expect_editor(instance, returned_schema, ticks, disabled):
+        export_native_catalog(instance, returned_schema)
+
         def native(get, user):
             selected = get("/MediaSegments/" + movie)["Items"]
             assert [(s["Type"], s["StartTicks"], s["EndTicks"]) for s in selected] == [("Intro", start, ticks)], selected
@@ -76,7 +79,7 @@ def verify_private_copies(work, case, schema, command, pg, dll, jellyfin, movie,
                 assert db.execute("SELECT End FROM DbSegment").fetchone() == (4.0,)
             returned = work / "coexisting-return"
             command("emby", "import", "--source", outgoing, "--output", returned, *pg("skip_coexisting"))
-            expect_editor(returned, end+11, False)
+            expect_editor(returned, "skip_coexisting", end+11, False)
         observed[name] = True
 
     interrupted_main, interrupted_private = work / "interrupted.db", work / "interrupted-private"
@@ -123,7 +126,7 @@ def verify_private_copies(work, case, schema, command, pg, dll, jellyfin, movie,
     invoke("interrupt-import", *args, expected=73)
     assert not returned.exists()
     command("emby", "import", *args)
-    expect_editor(returned, end+45, True)
+    expect_editor(returned, "skip_conflict_return", end+45, True)
     observed["divergentCopiesAndWal"] = conflict
     observed["recoveredEmbyPublication"] = True
     (work.parents[1] / "results/intro-skipper-private.json").write_text(json.dumps(observed, indent=2) + "\n")

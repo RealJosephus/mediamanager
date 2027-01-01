@@ -8,6 +8,7 @@ import socket
 import sqlite3
 import subprocess
 import time
+from migration_catalog import export_native_catalog
 
 
 def verify_episodes(root, dll, jellyfin, emby, password):
@@ -89,20 +90,16 @@ def verify_episodes(root, dll, jellyfin, emby, password):
                          "--identity-map", mapping, "--mount-contract", mounts)
         command("emby", schema, "export", "--source", manager, "--output", returned)
         shutil.copytree(manager, repaired)
-        with closing(sqlite3.connect(repaired / "data/data/jellyfin.db")) as db, db:
-            db.execute("UPDATE BaseItems SET SeasonId=NULL, SeasonName=NULL WHERE Path=?", (str(paths["first"]),))
+        with closing(sqlite3.connect(export_native_catalog(repaired, schema))) as db, db:
+            changed = db.execute("UPDATE BaseItems SET SeasonId=NULL, SeasonName=NULL WHERE Path=?", (str(paths["first"]),))
+            assert changed.rowcount == 1, paths["first"]
         with closing(sqlite3.connect(returned / "data/library.db")) as db, db:
             db.execute("UPDATE MediaItems SET ParentId=?,ParentIndexNumber=2 WHERE Id=?", (seasons[2], emby_items["moved"][0]))
         after = command("emby", schema + "_edit", "import", "--source", returned, "--output", edited,
                         "--template", repaired, "--mount-contract", mounts)
 
         def check(instance, schema_name, receipt, moved):
-            database = instance / "data/data/jellyfin.db"
-            exported = case / (schema_name + ".db")
-            assert command("export-jellyfin", schema_name, "--output", exported)["verified"]
-            for suffix in ("-wal", "-shm", "-journal"):
-                Path(str(database) + suffix).unlink(missing_ok=True)
-            exported.replace(database)
+            database = export_native_catalog(instance, schema_name)
             with closing(sqlite3.connect(database)) as db, db:
                 rows = {name: db.execute("SELECT Id,ParentId,SeriesId,SeasonId,SeasonName FROM BaseItems WHERE Path=?",
                                          (str(location),)).fetchone() for name, location in paths.items()}

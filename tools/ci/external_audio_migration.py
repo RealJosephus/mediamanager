@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import time
 import urllib.error
+from migration_catalog import export_native_catalog
 
 
 def verify_external_audio(root, dll, jellyfin, emby):
@@ -89,12 +90,7 @@ def verify_external_audio(root, dll, jellyfin, emby):
     for relative in [*tracks, idx, sub]:
         assert (manager / "data/metadata/migration-assets/media" / relative).read_bytes() == (accessible / relative).read_bytes()
     assert not (manager / "data/metadata/migration-assets/media" / unrelated).exists()
-    native_db = work / "mounted-jellyfin.db"
-    assert command("export-jellyfin", "--output", native_db, "--target-mount-contract", target_mounts)["verified"]
-    database = manager / "data/data/jellyfin.db"
-    for suffix in ("-wal", "-shm", "-journal"):
-        Path(str(database) + suffix).unlink(missing_ok=True)
-    native_db.replace(database)
+    database = export_native_catalog(manager, schema, "--target-mount-contract", target_mounts)
     with closing(sqlite3.connect(database)) as db, db:
         items = [db.execute("SELECT Id FROM BaseItems WHERE Path=?", (str(accessible / movie),)).fetchone()[0] for movie in movies]
         assert db.execute("SELECT StreamIndex,StreamType,Path FROM MediaStreamInfos WHERE ItemId=? AND IsExternal=1 ORDER BY StreamIndex", (items[0],)).fetchall() == [

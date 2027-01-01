@@ -17,6 +17,7 @@ from contextlib import closing, contextmanager
 from chapter_marker_migration import verify_chapter_markers
 from episode_migration import verify_episodes
 from external_audio_migration import verify_external_audio
+from migration_catalog import export_native_catalog
 
 runroot = Path(os.environ["RUNNER_TEMP"])
 output = runroot / "results" / "history.json"
@@ -223,11 +224,7 @@ def exchange_servers(native_dll,manager,schema,user,item,channel,package):
         call(f'/Users/{account}/FavoriteItems/{track["Id"]}',"DELETE")
     after_schema="migration_cross_"+channel
     exchange("import",target,returned,after_schema)
-    db=returned/"data/data/jellyfin.db"
-    output_db=work/"postgres-return.db"
-    subprocess.run(["node","tools/database/export-jellyfin.ts","--output",str(output_db),"--schema",after_schema,"--postgres-url-env","MEDIAMANAGER_TEST_POSTGRES"],stdout=subprocess.DEVNULL,check=True)
-    for suffix in ("-shm","-wal","-journal"): Path(str(db)+suffix).unlink(missing_ok=True)
-    output_db.replace(db)
+    export_native_catalog(returned, after_schema)
     result=run_host(native_dll,returned,fresh=False,edit_item=item,expected_favorite=False)
     assert result["userId"]==user
     return json.loads((package/"receipts/reference-input.json").read_text())["version"]
