@@ -206,6 +206,11 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
       const url = new URL(request.url());
       const entry = { origin: url.origin, path: url.pathname, method: request.method(), failure: request.failure()?.errorText };
       requests.push(entry);
+      if (entry.failure === 'net::ERR_NO_BUFFER_SPACE') {
+        const peer = url.origin === fixture.origin ? 'server' : url.origin === client.origin ? 'web' : 'other';
+        t.diagnostic(JSON.stringify({ failure: entry.failure, peer, method: entry.method, resource: request.resourceType(),
+          route: peer === 'server' ? entry.path.split('/')[1] : undefined, time: request.timing() }));
+      }
       if (offline() && entry.origin === fixture.origin && entry.method === 'GET' && entry.failure === 'net::ERR_CONNECTION_REFUSED') {
         disconnected.add(entry);
         restart.offlineReads.push(entry.path);

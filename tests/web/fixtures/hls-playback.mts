@@ -15,7 +15,7 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
   const workers = new Set<string>();
   const errors: ConsoleMessage[] = [];
   const exceptions: { scriptId: string; message: string; workers: string[]; pauseMs: number }[] = [];
-  const transfers: { file: string; start: number; headers: number; end: number }[] = [];
+  const transfers: { file: string; start: number; sent: number; headers: number; end: number }[] = [];
   const observingSince = Date.now();
   page.on('requestfinished', request => {
     const url = new URL(request.url());
@@ -23,7 +23,7 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
     const times = request.timing();
     const file = /\/hls\//iu.test(url.pathname) ? 'live-segment' : url.pathname.slice(url.pathname.lastIndexOf('/') + 1);
     transfers.push({ file, start: Math.round(times.startTime - observingSince),
-      headers: Math.round(times.responseStart), end: Math.round(times.responseEnd) });
+      sent: Math.round(times.requestStart), headers: Math.round(times.responseStart), end: Math.round(times.responseEnd) });
     if (transfers.length > 16) transfers.shift();
   });
   let breakpoint: string | undefined, segment = false;
@@ -96,6 +96,7 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
   }
   // Called only after real decoding, position progress and session teardown.
   return async () => {
+    t.diagnostic(JSON.stringify({ event: 'hlsTransfers', transfers }));
     let verified = 0;
     try {
       for (const { scriptId, message, workers: observed, pauseMs } of exceptions) {

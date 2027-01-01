@@ -535,7 +535,16 @@ export async function loadPostgresPageGraph<Page extends GraphSeed, Navigation e
   // Navigation supplies library policy and display context, but is not part
   // of the selected page. Expanding its links loads unrelated media.
   const seeds = [...new Set(pageRows.map(row => idKey(row.Id)))];
-  if (!seeds.length) return [...rows.values()];
+  const related = await relationshipIds(database, seeds, { includeManualLinks, includeOwnedItems, signal });
+  const missingIds = related.filter(id => !rows.has(idKey(id)));
+  for (const row of await loadRows(database, missingIds, { signal })) rows.set(idKey(row.Id), row);
+  return [...rows.values()];
+}
+
+async function relationshipIds(database: PostgresDatabase, seeds: readonly string[], {
+  includeManualLinks, includeOwnedItems, signal,
+}: PageGraphOptions) {
+  if (!seeds.length) return [];
   const baseItems = qualified(database, 'BaseItems');
   const ancestors = qualified(database, 'AncestorIds');
   const links = qualified(database, 'LinkedChildren');
@@ -605,22 +614,21 @@ export async function loadPostgresPageGraph<Page extends GraphSeed, Navigation e
       SELECT DISTINCT "Id" FROM graph`,
     values: [seeds, includeManualLinks === true, includeOwnedItems === true], ...(signal && { signal }),
   }));
-  const missingIds = result.rows.map(decodeRepositoryId).filter(hasRepositoryId).filter(id => !rows.has(idKey(id)));
-  for (const row of await loadRows(database, missingIds, { signal })) rows.set(idKey(row.Id), row);
-
-  return [...rows.values()];
+  return result.rows.map(decodeRepositoryId).filter(hasRepositoryId);
 }
 
 /** Discover a bounded item/navigation relationship graph, then hydrate it once. */
 export async function loadPostgresItemGraph(database: PostgresDatabase, ids: readonly unknown[], {
   includeManualLinks = false, signal,
 }: Pick<PageGraphOptions, 'includeManualLinks' | 'signal'> = {}) {
-  const requestedRows = await loadPostgresDiscoveryRowsByIds(database, ids, { signal });
+  // The graph's seed SELECT already resolves the requested IDs against
+  // BaseItems. HLS fragments need fresh authorization, but neither the seed
+  // nor related items need to be decoded before the final typed read.
+  const seeds = [...new Set(ids.filter(nonemptyId).map(idKey))];
   const navigationRows = await loadPostgresNavigationRows(database, undefined,
     { deferBaseItemHydration: true, signal });
-  const graphRows = await loadPostgresPageGraph(database, requestedRows, navigationRows,
-    { includeManualLinks, deferBaseItemHydration: true, signal });
-  return loadPostgresRowsByIds(database, graphRows.map(row => row.Id), { signal });
+  const related = await relationshipIds(database, seeds, { includeManualLinks, signal });
+  return loadPostgresRowsByIds(database, [...navigationRows.map(row => row.Id), ...related], { signal });
 }
 
 /**

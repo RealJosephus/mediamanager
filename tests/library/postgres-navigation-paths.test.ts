@@ -301,6 +301,29 @@ test('real PostgreSQL page graphs follow N-format PrimaryVersionId from a D-form
     const graph = await loadPostgresPageGraph(database, [primary]);
     assert.deepEqual(new Set(graph.map(row => key(row.Id))), new Set(Object.values(ids).map(key)),
       'the alternate is hydrated through the idKey-equivalent version reference');
+    await database.withConnection(async session => {
+      const read = session.client.query;
+      const hydrated: string[] = [];
+      session.client.query = async <Row extends object>(...args: PostgresQueryArguments) => {
+        const result = await read<Row>(...args);
+        for (const row of result.rows) {
+          const id = failureProperty(row, 'Id');
+          if (Buffer.isBuffer(id) && Object.hasOwn(row, 'Data')) hydrated.push(key(id.toString('utf8')));
+        }
+        return result;
+      };
+      try {
+        const rows = await loadPostgresItemGraph(session, [key(ids.primary), ids.primary, randomUUID()]);
+        assert.deepEqual(rows, graph.toSorted((a, b) => Buffer.compare(nativeTextBytes(a.Id), nativeTextBytes(b.Id))));
+        assert.deepEqual(hydrated.toSorted(), Object.values(ids).map(key).sort(),
+          'a single item request reads the selected and alternate media rows exactly once');
+        await session.update('BaseItems', { Id: ids.alternate }, { PrimaryVersionId: null });
+        hydrated.length = 0;
+        const changed = await loadPostgresItemGraph(session, [ids.primary]);
+        assert.deepEqual(changed, [primary]);
+        assert.deepEqual(hydrated, [key(ids.primary)]);
+      } finally { session.client.query = read; }
+    });
   });
 
 test('real PostgreSQL page references preserve their reachable frame as unrelated items grow',
