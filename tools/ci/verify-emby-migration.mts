@@ -484,7 +484,9 @@ async function verifySettingsRoundtrip() {
   const source = path.join(root, 'settings-source'), template = path.join(root, 'settings-template');
   const manager = path.join(root, 'settings-manager'), target = path.join(root, 'settings-target');
   const back = path.join(root, 'settings-back'), schema = 'migration_settings';
-  const firstSort = 'Été 02 · Aube', editedSort = 'Hiver 03 · Crête';
+  // Both official builds strip the accents on an Emby metadata POST.
+  // Keep the submitted text distinct from what the stopped source can supply.
+  const submittedSort = 'Été 02 · Aube', firstSort = 'Ete 02 · Aube', editedSort = 'Hiver 03 · Crête';
   const detail = () => call('/Users/' + adminId + '/Items/' + wireId);
   const users: { name: string; flag?: string; duplicate?: boolean; id?: string; raw?: string }[] = [
     { name: 'IdLayout', flag: 'true' },
@@ -497,25 +499,41 @@ async function verifySettingsRoundtrip() {
     await login();
     const audio = await detail();
     assert.equal(audio.Id, wireId);
-    await call('/Items/' + wireId, 'POST', { ...audio, ForcedSortName: firstSort, SortName: firstSort, LockData: true });
+    await call('/Items/' + wireId, 'POST', { ...audio, ForcedSortName: submittedSort, SortName: submittedSort, LockData: true });
     assert.equal((await detail()).ForcedSortName, firstSort);
     for (const user of users) {
       user.id = (await call('/Users/New', 'POST', { Name: user.name })).Id;
       await call('/Users/' + user.id + '/Password', 'POST', { NewPw: pw });
     }
   });
-  const nativeCatalog = new DatabaseSync(path.join(source, 'data/library.db'), { readOnly: true });
-  try {
-    const statement = nativeCatalog.prepare('SELECT * FROM MediaItems WHERE Id=?');
-    statement.setReadBigInts(true);
-    const row = statement.get(wireId);
-    assert.ok(row);
-    // Report storage layout only. Never log the native row or an account document.
-    const extra = nativeCatalog.prepare('SELECT t.Name FROM ItemExtradata e JOIN ItemExtradataTypes t ' +
-      'ON t.ExtradataTypeId=e.ExtradataTypeId WHERE e.ItemId=? AND instr(CAST(e.Value AS TEXT),?)>0').all(wireId, firstSort);
-    console.log(JSON.stringify({ version: receipt.version, sortColumns: Object.keys(row).filter(name => /sort/i.test(name)),
-      exactColumns: Object.keys(row).filter(name => String(row[name]).includes(firstSort)), extra: extra.map(value => value.Name) }));
-  } finally { nativeCatalog.close(); }
+  function nativeItem(instance: string) {
+    const catalog = new DatabaseSync(path.join(instance, 'data/library.db'), { readOnly: true });
+    try {
+      const statement = catalog.prepare('SELECT * FROM MediaItems WHERE Id=?');
+      statement.setReadBigInts(true);
+      const row = statement.get(wireId);
+      assert.ok(row);
+      // Only report field names that contain this fixture's title.
+      const match = (title: string) => ({
+        columns: Object.keys(row).filter(name => String(row[name]).includes(title)),
+        extra: catalog.prepare('SELECT t.Name FROM ItemExtradata e JOIN ItemExtradataTypes t ' +
+          'ON t.ExtradataTypeId=e.ExtradataTypeId WHERE e.ItemId=? AND instr(CAST(e.Value AS TEXT),?)>0').all(wireId, title)
+          .map(value => value.Name),
+      });
+      return { row, submitted: match(submittedSort), saved: match(firstSort), edited: match(editedSort) };
+    } finally { catalog.close(); }
+  }
+  const before = nativeItem(original).row;
+  const { row, submitted, saved } = nativeItem(source);
+  const columns = Object.keys(row);
+  console.log(JSON.stringify({ version: receipt.version, sortColumns: columns.filter(name => /sort/i.test(name)),
+    changedColumns: columns.filter(name => !(row[name] instanceof Uint8Array) && row[name] !== before[name]), submitted, saved }));
+  assert.ok(typeof row.SortName === 'string' && row.SortName);
+  const manual = columns.find(name => name.toLowerCase() === 'forcedsortname');
+  // The actual stored spelling takes precedence if the wire representation
+  // differs. A missing column must not turn a manual title into an empty one.
+  const storedTitle = manual ? row[manual] : firstSort;
+  assert.ok(storedTitle === submittedSort || storedTitle === firstSort);
   await runEmby('import', [...flags(source, manager, schema), '--mount-contract', contractFile,
     '--admin-user', username, '--admin-password-env', 'MM_TEST_ADMIN'], env);
   await cloneDirectory(source, template);
@@ -581,16 +599,21 @@ async function verifySettingsRoundtrip() {
   await writeFile(xml, '<LibraryOptions xmlns:extension="urn:test">' + keptXml +
     '<SaveLocalMetadata note="keep">true</SaveLocalMetadata><PathInfos version="2">' + preservedPath +
     '<extension:ExtraInfo/><MediaPathInfo><Path>' + extra + '</Path></MediaPathInfo></PathInfos></LibraryOptions>');
+  const key = sortName({ Type: 'Audio', Name: 'Round trip', ForcedSortName: editedSort });
+  assert.ok(key && key !== editedSort);
   await postgres(schema, async db => {
     const audio = (await db.rows('BaseItems', { where: { Id: item } }))[0];
-    assert.equal(audio.ForcedSortName, firstSort);
-    const key = sortName({ Type: 'Audio', Name: 'Round trip', ForcedSortName: editedSort });
-    assert.ok(key && key !== editedSort);
+    assert.equal(audio.ForcedSortName, storedTitle);
+    assert.equal(audio.SortName, row.SortName);
     await db.update('BaseItems', { Id: item }, { ForcedSortName: editedSort, SortName: key });
     for (const user of users) await db.update('Users', { Id: nativeGuid(user.id) },
       { Username: 'Renamed' + user.name, NormalizedUsername: ('Renamed' + user.name).toUpperCase() });
   });
   const exported = await runEmby('export', [...flags(manager, target, schema), '--template', template], env);
+  const written = nativeItem(target);
+  console.log(JSON.stringify({ version: receipt.version, edited: written.edited }));
+  assert.equal(written.row.SortName, key);
+  if (manual) assert.equal(written.row[manual], editedSort);
   const issues = JSON.parse(await readFile(exported.report, 'utf8')).issues;
   assert.ok(issues.some((i: { field: string; id: string; reason: string }) => i.field === 'Username' && i.id === nativeGuid(users.at(-1)!.id) &&
     i.reason === 'Ambiguous JSON property Name'), JSON.stringify(issues));
@@ -630,7 +653,9 @@ async function verifySettingsRoundtrip() {
     PathInfos: [{ Path: replacement }, { Path: media }] }));
   await runEmby('import', [...flags(target, back, schema + '_back'), '--mount-contract', contractFile], env);
   await postgres(schema + '_back', async db => {
-    assert.equal((await db.rows('BaseItems', { where: { Id: item } }))[0].ForcedSortName, editedSort);
+    const audio = (await db.rows('BaseItems', { where: { Id: item } }))[0];
+    assert.equal(audio.ForcedSortName, editedSort);
+    assert.equal(audio.SortName, key);
   });
   const xmlBack = await readFile(path.join(back, 'data/root/default/Exchange/options.xml'), 'utf8');
   assert.ok(xmlBack.includes(keptXml) && xmlBack.includes(preservedPath), xmlBack);
