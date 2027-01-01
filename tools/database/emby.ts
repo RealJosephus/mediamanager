@@ -278,6 +278,19 @@ export async function runEmby(command: string | undefined, argv: readonly string
               // Keep the conversion through crash recovery. Successful publication
               // removes the private build, leaving PostgreSQL as the only live catalog.
               await rename(filename, stable);
+            } else {
+              // A template in WAL mode can leave the converted catalog and
+              // recovery files in the unpublished target. The snapshot above
+              // already includes its committed changes. Retain the entire
+              // closed set in the private build until publication succeeds.
+              await inspectStoppedSqlite(stable);
+              const retained = path.join(work, 'converted-sqlite');
+              await mkdir(retained, { mode: 0o700 });
+              for (const suffix of ['', '-journal', '-wal', '-shm']) {
+                if (!suffix || await exists(filename + suffix)) {
+                  await rename(filename + suffix, path.join(retained, 'jellyfin.db' + suffix));
+                }
+              }
             }
             return hashes;
           }

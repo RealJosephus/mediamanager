@@ -852,7 +852,9 @@ test('Emby import resumes its own empty schema after creation committed before t
     assert.equal(fixtureValue(result, "output"), output);
     assert.ok(await observer.readTransferReceipt());
     await access(path.join(output, 'data', 'data', 'device.txt'));
-    await assert.rejects(access(path.join(output, 'data/data/jellyfin.db')), { code: 'ENOENT' });
+    for (const suffix of ['', '-journal', '-wal', '-shm']) {
+      await assert.rejects(access(path.join(output, 'data/data/jellyfin.db' + suffix)), { code: 'ENOENT' });
+    }
     await assert.rejects(access(converted), { code: 'ENOENT' });
   } finally {
     const cleanup = new pg.Client({ connectionString: options.connectionString });
