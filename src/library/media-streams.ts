@@ -5,6 +5,8 @@ import phrasesResource from './resources/stream-phrases.json' with { type: 'json
 import type { PostgresDatabase } from '../database/postgres.js';
 import type { PlaybackPreferences } from '../users/emby-preferences.js';
 
+export type SourceProjection = 'details' | 'delivery';
+
 // Jellyfin exposes compact lowercase GUIDs. Imported BaseItems and their
 // keyframes retain the exact database text, including for alternate cuts.
 const sourceRecords = new WeakMap<object, string>();

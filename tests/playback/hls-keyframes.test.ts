@@ -177,15 +177,31 @@ test('stored keyframes drive the real HLS HTTP result on PostgreSQL', {
       programDataPath: state.root, vfs: fixture.vfs, identityMap: fixture.identityMap });
     const projection = t.mock.method(runtime.library, 'getPlaybackItemSources');
     const separateRead = t.mock.method(runtime.library, 'getMediaSources');
+    const reads = t.mock.method(PostgresDatabase.prototype, 'rows');
     const result = await runtime.playback.hlsStream(itemId, 'main', { ...options, QueryString: 'MediaSourceId=' + sourceId + '&SegmentContainer=ts' });
     assert.equal(projection.mock.callCount(), 1);
     assert.equal(separateRead.mock.callCount(), 0, 'The same visibility scope supplies the item and versions.');
     await runtime.playback.hlsStream(itemId, 'segment', { ...options, SegmentIndex: 0 });
     assert.equal(projection.mock.callCount(), 2, 'The segment checks the library again.');
     assert.equal(separateRead.mock.callCount(), 0);
+    const tables = () => reads.mock.calls.map(call => String(call.arguments[0]));
+    assert.ok(!tables().includes('AttachmentStreamInfos'));
+    assert.ok(!tables().includes('MediaSegments'));
+    const delivered = await Promise.all(projection.mock.calls.map(call => call.result));
+    for (const playback of delivered) {
+      const source = playback?.sources?.[0];
+      assert.ok(source?.MediaStreams?.length);
+      assert.equal(Object.hasOwn(source, 'HasSegments'), false);
+      assert.equal(Object.hasOwn(source, 'MediaAttachments'), false);
+    }
     const signal = AbortSignal.abort();
     await assert.rejects(runtime.playback.hlsStream(itemId, 'segment', { ...options, signal, SegmentIndex: 1 }), { name: 'AbortError' });
     assert.equal(projection.mock.callCount(), 2);
+    const details = (await runtime.library.getPlaybackItemSources(itemId)).sources?.[0];
+    assert.ok(details && Object.hasOwn(details, 'HasSegments') && Object.hasOwn(details, 'MediaAttachments'));
+    assert.ok(tables().includes('AttachmentStreamInfos'));
+    assert.deepEqual(details.MediaStreams, delivered[0]?.sources?.[0].MediaStreams);
+    reads.mock.restore();
     const server = http.createServer((request, response) => result.send(request, response));
     server.listen(0, '127.0.0.1'); await once(server, 'listening');
     t.after(() => new Promise<Error | undefined>(resolve => server.close(resolve)));

@@ -17,7 +17,7 @@ import { requireNativeList } from './item-relations.js';
 import { parseQuery, resolveOfficialRatingRanges, binaryCompare, type EmbyFacetPage, type EmbyTagPage } from './query.js';
 import { dtoOptions, inheritedOriginalLanguage, prefetchPostgresDtoRelations, projectItem, projectSessionSource, projectUserData, projectSearchHints, mediaSources } from './dto.js';
 import { sortMediaSources } from './media-versions.js';
-import { selectDefaultTracks } from './media-streams.js';
+import { selectDefaultTracks, type SourceProjection } from './media-streams.js';
 import { nativePathWithin, sameNativePath } from './native-path.js';
 import { nativeArtistIdentity, nativeGenreIdentity, nativeMusicGenreIdentity, nativePersonIdentity, nativeStudioIdentity, nativeUserSubviewIdentity } from './identity.js';
 import { nativeYearIdentity } from './year-identity.js';
@@ -4945,12 +4945,12 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     return this.#readVisibleRecord(id, user, embyClient, item => this.#rememberRecord(item), signal);
   }
 
-  getPlaybackItemSources(id: unknown, { user = null, signal }: UserRequestOptions = {}) {
+  getPlaybackItemSources(id: unknown, { user = null, signal, projection }: UserRequestOptions & { projection?: SourceProjection } = {}) {
     // Project the versions against this request's visibility and user data.
     // Tuner and growing recording discovery must run outside the SQL scope.
     return this.#readVisibleRecord(id, user, false, async (item, state) => {
       const sources = item.SourceType === 'LiveTV' || item.Type === 'LiveTvChannel'
-        ? undefined : await this.#projectMediaSources(item, state, user, []);
+        ? undefined : await this.#projectMediaSources(item, state, user, [], projection);
       return { item: this.#rememberRecord(item), sources };
     }, signal);
   }
@@ -5343,9 +5343,10 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }, { signal });
   }
 
-  async #projectMediaSources(item: DtoItem, state: LibraryQueryState, user: LibraryUser | null, dynamicSources: readonly LiveTvDiscoveredSource[]) {
+  async #projectMediaSources(item: DtoItem, state: LibraryQueryState, user: LibraryUser | null, dynamicSources: readonly LiveTvDiscoveredSource[],
+    projection: SourceProjection = 'details') {
     if (!VIDEO_TYPES.has(item.Type) && !['Audio', 'AudioBook', 'LiveTvChannel'].includes(item.Type)) return [];
-    const sources: LiveTvDiscoveredSource[] = await mediaSources(item, state, user, this.options);
+    const sources: LiveTvDiscoveredSource[] = await mediaSources(item, state, user, this.options, false, projection);
     for (const source of dynamicSources) {
       if (source.SupportsDirectStream) source.SupportsDirectStream = source.Protocol === 'File'
         || source.Protocol === 'Http' && source.Path != null && !source.Path.toLowerCase().includes('.m3u');

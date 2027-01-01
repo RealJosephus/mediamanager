@@ -26,7 +26,7 @@ import { readTrickplayResolutions } from './trickplay.js';
 import { guid, idKey, nonemptyId, VIDEO_TYPES } from '../library/records.js';
 import { canDownloadItem } from '../library/download-permission.js';
 import { substitutePath } from '../library/path-substitution.js';
-import { selectDefaultTracks, sourceRecordId } from '../library/media-streams.js';
+import { selectDefaultTracks, sourceRecordId, type SourceProjection } from '../library/media-streams.js';
 import { getMimeType } from '../http/mime-types.js';
 import { failureProperty, operationFailure } from '../core/operation-failure.js';
 import type { IncomingMessage } from 'node:http';
@@ -72,7 +72,7 @@ type PlaybackStorage = Pick<VirtualFileSystem, 'resolve' | 'openRead' | 'openRes
 type PlaybackLibrary = {
   store: Pick<PostgresStore<PostgresDatabase>, 'run' | 'transaction'>;
   getItemRecord(id: ItemId, options?: PlaybackAccess): PromiseLike<PlaybackItem>;
-  getPlaybackItemSources?(id: ItemId, options: PlaybackAccess): PromiseLike<{
+  getPlaybackItemSources?(id: ItemId, options: PlaybackAccess & { projection?: SourceProjection }): PromiseLike<{
     item: PlaybackItem; sources?: PlaybackSourcePayload[];
   }>;
   getPlaybackContext(id: ItemId, options: PlaybackAccess): PromiseLike<{
@@ -367,10 +367,10 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
 
   // The SQL projection is scoped to one request. A new HEAD, GET, or
   // segment must observe current visibility and version links independently.
-  async #lookupItem(itemId: ItemId, user: PlaybackUser, signal: AbortSignal | undefined, project: boolean) {
+  async #lookupItem(itemId: ItemId, user: PlaybackUser, signal: AbortSignal | undefined, projection: 'record' | SourceProjection) {
     signal?.throwIfAborted();
-    const result = project && this.library.getPlaybackItemSources
-      ? await this.library.getPlaybackItemSources(itemId, { user, signal })
+    const result = projection !== 'record' && this.library.getPlaybackItemSources
+      ? await this.library.getPlaybackItemSources(itemId, { user, signal, projection })
       : { item: await this.library.getItemRecord(itemId, { user, signal }), sources: undefined };
     signal?.throwIfAborted();
     return result;
@@ -381,7 +381,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       && !user.Policy.EnableAudioPlaybackTranscoding && !user.Policy.EnableVideoPlaybackTranscoding);
     // Always check item visibility before returning a policy error. Never
     // reuse a previous playlist or segment's visibility or version choice.
-    const result = await this.#lookupItem(itemId, user, signal, !liveId && !denied);
+    const result = await this.#lookupItem(itemId, user, signal, !liveId && !denied ? 'delivery' : 'record');
     if (denied) throw httpError(403, deniedMessage);
     if ((liveId || result.item.Type === 'LiveTvChannel') && user && !user.Policy.IsAdministrator && user.Policy.EnableLiveTvAccess === false) {
       throw httpError(403, 'Live TV access is not allowed.');
@@ -412,7 +412,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
 
   async universalAudio(itemId: ItemId, { user, auth, embyClient, remoteEndPoint, signal, ...options }: UniversalAudioOptions) {
     let lookup;
-    try { lookup = await this.#lookupItem(itemId, user, signal, true); }
+    try { lookup = await this.#lookupItem(itemId, user, signal, 'details'); }
     catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
     const { item, sources: initial } = lookup;
     const profile = universalAudioProfile(options.Containers ?? [], options);
@@ -498,7 +498,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
   // for both absent and inaccessible items. Keep this boundary around the
   // lookup only. Failures while opening the media have their own semantics.
   async #controllerItem(itemId: ItemId, user: PlaybackUser, signal: AbortSignal | undefined, project: boolean) {
-    try { return await this.#lookupItem(itemId, user, signal, project); }
+    try { return await this.#lookupItem(itemId, user, signal, project ? 'details' : 'record'); }
     catch (error) {
       if (failureProperty(error, 'status') === 404) throw notFound();
       throw error;

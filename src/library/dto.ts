@@ -2,7 +2,7 @@ import path from 'node:path';
 import { metadataFieldName } from '../metadata/fields.js';
 import { md5Guid, getNewItemId, lowerInvariant } from '../core/identity.js';
 import { readUserData, userDataDto, supportsPlayed } from '../sessions/user-data.js';
-import { bindSourceRecord, loadStreams, selectDefaultTracks } from './media-streams.js';
+import { bindSourceRecord, loadStreams, selectDefaultTracks, type SourceProjection } from './media-streams.js';
 import { withNativeNulls, withNativeFloats } from '../core/json.js';
 import { failureProperty } from '../core/operation-failure.js';
 import type { ItemSortConfiguration } from '../database/postgres-item-query-contracts.js';
@@ -459,7 +459,7 @@ export function inheritedOriginalLanguage(item: DtoItem, byId: ReadonlyMap<strin
 
 const discContainerTypes: ReadonlySet<unknown> = new Set(['Dvd', 'BluRay', 'Iso']);
 async function mediaSource(item: DtoItem, queriedItem: DtoItem, type: MediaVersionType, prefix: string | null, state: MediaSourceReadState,
-  user: DtoUserOption, options: DtoOptions, enablePathSubstitution: boolean) {
+  user: DtoUserOption, options: DtoOptions, enablePathSubstitution: boolean, projection: SourceProjection) {
   const protocol = isFileSource(item) ? 'File' : knownRemoteProtocol(item.Path);
   if (!protocol) unsupported('This media source protocol is not implemented.');
   let shortcutProtocol: NonNullable<ReturnType<typeof knownRemoteProtocol>> | undefined;
@@ -471,7 +471,9 @@ async function mediaSource(item: DtoItem, queriedItem: DtoItem, type: MediaVersi
   const sourceProtocol = shortcutProtocol ?? protocol;
   const sourcePath = remoteShortcut ? item.ShortcutPath : enablePathSubstitution && protocol === 'File'
     ? substitutePath(item.Path, options.configuration?.PathSubstitutions) : item.Path;
-  const attachments = (await relationRows(state, item, 'attachmentRowsByItem',
+  // Only metadata and playback negotiation expose attachments and media
+  // segment flags. The encoder reads the tracks and selected input directly.
+  const attachments = projection === 'details' && (await relationRows(state, item, 'attachmentRowsByItem',
     ItemId => state.db.rows('AttachmentStreamInfos', { where: { ItemId } })))
     .map(({ Codec, CodecTag, Comment, Index, Filename, MimeType }) =>
       ({ Codec, CodecTag, Comment, Index, FileName: Filename, MimeType }));
@@ -490,12 +492,13 @@ async function mediaSource(item: DtoItem, queriedItem: DtoItem, type: MediaVersi
       && (!user || !VIDEO_TYPES.has(item.Type) || viewerPolicy(user).EnablePlaybackRemuxing === true),
     SupportsDirectPlay: true, IsInfiniteStream: false, UseMostCompatibleTranscodingProfile: false,
     RequiresOpening: false, RequiresClosing: false, RequiresLooping: false, SupportsProbing: true,
-    MediaStreams: await projectedStreams(state, item, options), MediaAttachments: attachments, Formats: [], Bitrate: item.TotalBitrate,
+    MediaStreams: await projectedStreams(state, item, options), ...attachments && { MediaAttachments: attachments },
+    Formats: [], Bitrate: item.TotalBitrate,
     RequiredHttpHeaders: new Map<string, string>(), TranscodingSubProtocol: 'http',
-    HasSegments: (VIDEO_TYPES.has(item.Type) || item.Type === 'Audio' || item.Type === 'AudioBook') && protocol === 'File'
+    ...projection === 'details' && { HasSegments: (VIDEO_TYPES.has(item.Type) || item.Type === 'Audio' || item.Type === 'AudioBook') && protocol === 'File'
       && (options.readProjectedSegmentFlags
         ? (await projectedSegmentFlags(state, [item.Id], options.readProjectedSegmentFlags)).get(idKey(item.Id))
-        : (await relationRows(state, item, 'segmentRowsByItem', ItemId => state.db.rows('MediaSegments', { where: { ItemId } }))).length > 0),
+        : (await relationRows(state, item, 'segmentRowsByItem', ItemId => state.db.rows('MediaSegments', { where: { ItemId } }))).length > 0) },
   };
   if (VIDEO_TYPES.has(item.Type)) Object.assign(source, { VideoType: item.VideoType ?? 'VideoFile', IsoType: item.IsoType, Video3DFormat: item.Video3DFormat, Timestamp: item.Timestamp });
   if (source.Bitrate == null) { const bitrate = source.MediaStreams.filter(stream => !stream.IsExternal).reduce((sum, stream) => (sum + (stream.BitRate ?? 0)) | 0, 0); if (bitrate > 0) source.Bitrate = bitrate; }
@@ -551,12 +554,12 @@ export async function projectSessionSource<State extends ScopedDtoState<State>>(
 }
 
 export function mediaSources(item: DtoItem, state: MediaSourceReadState, user: null | undefined,
-  options: DtoOptions, enablePathSubstitution?: boolean): Promise<DtoMediaSource[]>;
+  options: DtoOptions, enablePathSubstitution?: boolean, projection?: SourceProjection): Promise<DtoMediaSource[]>;
 export function mediaSources<State extends ScopedDtoState<State>>(item: DtoItem, state: State, user: DtoUserOption,
-  options: DtoOptions, enablePathSubstitution?: boolean): Promise<DtoMediaSource[]>;
+  options: DtoOptions, enablePathSubstitution?: boolean, projection?: SourceProjection): Promise<DtoMediaSource[]>;
 export async function mediaSources<State extends MediaSourceReadState>(item: DtoItem, state: State & { library?: {
   isItemVisible(item: DtoItem, user: DtoViewer, state: State): boolean | PromiseLike<boolean>;
-} }, user: DtoUserOption, options: DtoOptions, enablePathSubstitution = false): Promise<DtoMediaSource[]> {
+} }, user: DtoUserOption, options: DtoOptions, enablePathSubstitution = false, projection: SourceProjection = 'details'): Promise<DtoMediaSource[]> {
   if (item.Type === 'LiveTvChannel') {
     const protocol = ['Rtsp', 'Rtmp', 'Http', 'Rtp', 'Ftp', 'Udp'].find(value =>
       (item.Path ?? '').slice(0, value.length).toLowerCase() === value.toLowerCase())
@@ -605,7 +608,7 @@ export async function mediaSources<State extends MediaSourceReadState>(item: Dto
   const sources: Awaited<ReturnType<typeof mediaSource>>[] = [];
   for (const version of versions) {
     if (user && !sameId(version.item.Id, item.Id) && !await state.library!.isItemVisible(version.item, user, state)) continue;
-    sources.push(await mediaSource(version.item, item, version.type, prefix, state, user, options, enablePathSubstitution));
+    sources.push(await mediaSource(version.item, item, version.type, prefix, state, user, options, enablePathSubstitution, projection));
   }
   // BaseItem.GetMediaSources keeps static versions in the detail DTO, but
   // marks the whole set as placeholders while the queried video is growing.
