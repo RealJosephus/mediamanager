@@ -143,13 +143,18 @@ export function createMigrationService(environment: ProductionEnvironment, selec
       ? { embyAccounts: [], managerAccounts: [], originalLogins: true } : { currentOwner: matchingOwner(plan, local) } } } };
   }
 
-  async function complete(active: Task, original: Input, plan: Plan, receipt: Awaited<ReturnType<typeof executeMigration>>,
-    ownerId?: string) {
+  function visibleReceipt(receipt: Awaited<ReturnType<typeof executeMigration>>, startup: boolean) {
     const visible: Record<string, unknown> = { ...receipt };
     delete visible.loginAccountIds;
     delete visible.administratorIds;
-    const startup = active.owner.startsWith('setup:');
     if (startup) delete visible.loginNames;
+    return visible;
+  }
+
+  async function complete(active: Task, original: Input, plan: Plan, receipt: Awaited<ReturnType<typeof executeMigration>>,
+    ownerId?: string) {
+    const startup = active.owner.startsWith('setup:');
+    const visible = visibleReceipt(receipt, startup);
     active.result = { state: 'done', receipt: visible };
     if (!plan.direction.startsWith('from-')) return;
     if (startup) {
@@ -495,7 +500,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
                   const reconnect = plan.direction === 'to-emby' && !await rememberHandoff(env.MEDIAMANAGER_POSTGRES!,
                     plan.schema, receipt.output).then(() => true, () => false);
                   const status = { id, direction: plan.direction, state: 'done' as const,
-                    receipt: { ...receipt, handedOff: true, metadata: plan.metadata, reconnect, managedSetup: !!selector } };
+                    receipt: { ...visibleReceipt(receipt, false), handedOff: true, metadata: plan.metadata, reconnect, managedSetup: !!selector } };
                   const preferences = operation.digest && plan.artworkId ? { digest: operation.digest,
                     storage: await preferenceStorage(plan.direction, path.join(receipt.output, 'data'), plan.artworkId) } : undefined;
                   await operation.fence.seal({ session, expires: Date.now() + 2 * life, status, preferences });

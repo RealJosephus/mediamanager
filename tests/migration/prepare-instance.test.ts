@@ -966,6 +966,8 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   assert.deepEqual(pairs.managerAccounts, accounts);
   assert.deepEqual(pairs.embyAccounts, embyAccounts);
   assert.ok(!JSON.stringify(pairs).includes(password));
+  const newNames = ['New member', ...Array.from({ length: 24 }, (_, i) => 'Member ' + i + ' ' + 'x'.repeat(82))];
+  assert.ok(newNames.join('\n').length > 2048);
   const network = path.join(instance, 'config/network.xml'), xml = await readFile(network, 'utf8');
   assert.match(xml, /<EnableRemoteAccess>false<\/EnableRemoteAccess>/);
   await writeFile(network, xml.replace('8096', '0').replace('</NetworkConfiguration>',
@@ -1042,6 +1044,7 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
     assert.equal(localUser.Configuration.EnableLocalPassword, false);
     assert.equal(await outstanding(), 0);
     await runtime.users.createUser({ Name: 'New member', Password: readerPassword });
+    for (const Name of newNames.slice(1)) await runtime.users.createUser({ Name });
   } finally { await runtime.close(); }
   const returned = path.join(fixture.directory, 'Returned');
   const exported = await runEmby('export', ['--source', instance, '--output', returned, ...args]);
@@ -1057,9 +1060,19 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   } finally { catalog.close(); }
   assert.doesNotMatch(await readFile(exported.report, 'utf8'), /Emby\.Server\.Implementations\.Playlists\.PlaylistsFolder/);
   assert.equal(await readFile(path.join(returned, path.relative(source, reader), 'config.xml'), 'utf8'), playbackSettings);
-  assert.equal((await runEmby('inspect', ['--source', returned])).counts.users, 7);
-  assert.equal(exported.loginReviews, 1);
-  assert.deepEqual(exported.loginNames, ['New member']);
+  assert.equal((await runEmby('inspect', ['--source', returned])).counts.users, 6 + newNames.length);
+  assert.equal(exported.loginReviews, newNames.length);
+  assert.deepEqual(new Set(exported.loginNames), new Set(newNames));
+  const returnedUsers = new DatabaseSync(path.join(returned, 'data/users.db'), { readOnly: true });
+  try {
+    const lookup = returnedUsers.prepare("SELECT json_extract(data, '$.Name') AS name FROM LocalUsersv2 WHERE guid=?");
+    for (const [index, accountId] of exported.loginAccountIds.entries()) {
+      assert.equal(lookup.get(toBlob(accountId))?.name, exported.loginNames?.[index]);
+      const policy = await readFile(path.join(returned, 'config/users', accountId.replaceAll('-', '').toLowerCase(), 'policy.xml'), 'utf8');
+      assert.match(policy, /<IsDisabled>true<\/IsDisabled>/);
+      assert.match(policy, /<IsAdministrator>false<\/IsAdministrator>/);
+    }
+  } finally { returnedUsers.close(); }
   const savedId = (await readFile(path.join(instance, 'data/data/device.txt'), 'utf8')).trim();
   const restore = await runEmby('inspect', ['--source', returned, '--accounts', 'list']);
   assert.equal(restore.restoredServerId, savedId);

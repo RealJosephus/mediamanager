@@ -820,8 +820,10 @@ export async function exchange({
       // committed rows. Do not copy entire accounts into the receipt.
       if (targetType === 'emby' && loginAccountIds.length) {
         const names = loginAccountIds.map(id => committed.rows.get('user/' + id)?.Username);
+        // The signed-in operator can page the receipt after the writer
+        // shuts down. Never drop the whole list to fit one display page.
         if (names.every((name): name is string => typeof name === 'string' && !!name.trim()) &&
-          new Set(names).size === names.length && names.join('\n').length + 2 * names.length <= 2048) loginNames = names;
+          new Set(names).size === names.length) loginNames = names;
       }
       await removeDeletedLibraries?.(committed.rows);
       importedMarkerReader = targetType === 'jellyfin' && Boolean(committedDb.prepare(
