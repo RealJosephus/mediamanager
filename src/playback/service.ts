@@ -1126,7 +1126,6 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
         if (samiDocument) bytes = normalizeSamiDocument(bytes);
         else if (stream.IsTextSubtitleStream) bytes = normalizeSubtitleBytes(bytes);
         const text = stream.IsTextSubtitleStream ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes) : null;
-        if (textFallback && !['srt', 'subrip', 'vtt', 'webvtt', 'json', 'ass', 'ssa', 'ttml'].includes(format)) throw httpError(400, `Unsupported format: ${format}`);
         if (inputFormat !== format && !(inputFormat === 'ssa' && format === 'ass')) {
           if (inputFormat === undefined) throw new TypeError('The subtitle input format is unavailable.');
           const converted = convertSubtitle(text ?? decodeSubtitle(bytes), inputFormat, format, options);

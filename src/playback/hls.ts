@@ -600,7 +600,10 @@ export function subtitlePlaylist(source: Pick<HlsSource, 'RunTimeTicks'>, segmen
   vttTimestampMapMpegts: ExactInteger = defaultVttTimestampMapMpegts, embyClient = false) {
   const runtime = BigInt(source.RunTimeTicks ?? -1);
   if (runtime <= 0n) throw failure('invalid-request', 'HLS subtitles are not supported for this media.');
-  if (!Number.isSafeInteger(segmentLength) || segmentLength <= 0 || segmentLength > 86400) throw failure('invalid-request', 'The subtitle segment length must be positive.');
+  // SubtitleController accepts any positive Int32. Allocation is bounded
+  // by the number of segments, independent of the requested duration.
+  if (!Number.isInteger(segmentLength) || segmentLength <= 0 || segmentLength > 2147483647)
+    throw failure('invalid-request', 'The subtitle segment length must be a positive Int32.');
   const segmentTicks = BigInt(segmentLength) * 10000000n;
   if ((runtime + segmentTicks - 1n) / segmentTicks > 100000n) throw failure('invalid-request', 'The HLS subtitle playlist exceeds the supported segment count.');
   const credential = `${mediaTokenParameter(embyClient)}=${encodeURIComponent(String(accessToken))}`;

@@ -8,9 +8,10 @@ import type { SubtitleCue, SubtitleDocument } from './subtitle-contracts.js';
 
 export { decodeSubtitleBytes as decodeSubtitle } from './subtitle-charset.js';
 
+const readers = new Set(['srt', 'vtt', 'ass', 'ssa', 'smi']);
+const writers = new Set(['srt', 'subrip', 'vtt', 'webvtt', 'json', 'ass', 'ssa', 'ttml']);
 export function supportsSubtitleTextConversion(inputFormat?: string | null, outputFormat?: string | null) {
-  return ['srt', 'vtt', 'ass', 'ssa', 'smi'].includes(inputFormat?.toLowerCase() ?? '')
-    && ['srt', 'subrip', 'vtt', 'webvtt', 'json', 'ass', 'ssa', 'ttml'].includes(outputFormat?.toLowerCase() ?? '');
+  return readers.has(inputFormat?.toLowerCase() ?? '') && writers.has(outputFormat?.toLowerCase() ?? '');
 }
 
 function ticks(text: string) {
@@ -235,11 +236,8 @@ export function convertSubtitle(text: string, inputFormat: string, outputFormat:
   } = {}) {
   inputFormat = inputFormat.toLowerCase();
   outputFormat = outputFormat.toLowerCase();
-  if (['subrip', 'webvtt'].includes(inputFormat)) throw Object.assign(new Error(`Unsupported file extension: ${inputFormat}`), { status: 400 });
   if (inputFormat === 'sub') throw subtitleError('Unsupported format: sub');
-  if (!supportsSubtitleTextConversion(inputFormat, outputFormat)) {
-    throw Object.assign(new Error('This subtitle conversion has not been implemented.'), { status: 501 });
-  }
+  if (!readers.has(inputFormat)) throw subtitleError(`Unsupported file extension: ${inputFormat}`);
   const lines = text.replace(/^\uFEFF/, '').split(/\r\n|\n|\r/);
   const document: SubtitleDocument = ['ass', 'ssa'].includes(inputFormat) ? assDocument(text, inputFormat)
     : { cues: inputFormat === 'smi' ? readSamiCues(text) : [], format: inputFormat };
@@ -275,7 +273,9 @@ export function convertSubtitle(text: string, inputFormat: string, outputFormat:
     if (inputFormat === 'vtt') value = alignment + value.replaceAll('&gt;', '>').replaceAll('&lt;', '<').replaceAll('&amp;', '&').replace(/ {2,}/gu, ' ');
     cues.push({ Id: String(number), Text: value, StartPositionTicks: start, EndPositionTicks: end });
   }
-  if (!cues.length) throw Object.assign(new Error(`Unsupported format: ${inputFormat}`), { status: 400 });
+  if (!cues.length) throw subtitleError(`Unsupported format: ${inputFormat}`);
+  // SubtitleEncoder parses the input before looking up the requested writer.
+  if (!writers.has(outputFormat)) throw subtitleError(`Unsupported format: ${outputFormat}`);
   const start = BigInt(startPositionTicks), end = BigInt(endPositionTicks);
   const filtered = cues.filter(cue => !(cue.StartPositionTicks < start && cue.EndPositionTicks < start) && !(end > 0n && cue.StartPositionTicks > end));
   if (!copyTimestamps) for (const cue of filtered) {

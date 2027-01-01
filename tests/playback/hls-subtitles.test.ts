@@ -92,7 +92,13 @@ test('HLS subtitle delivery, master renditions and subtitle playlist match the c
   assert.deepEqual([...fmp4Master.matchAll(/VttTimestampMapMpegts=(\d+)/gu)].map(match => match[1]), ['0', '0']);
   assert.throws(() => subtitlePlaylist({ ...source, RunTimeTicks: 0 }, 30, token), { code: 'invalid-request' });
   assert.throws(() => subtitlePlaylist(source, 0, token), { code: 'invalid-request' });
-  assert.throws(() => subtitlePlaylist(source, 86401, token), { code: 'invalid-request' });
+  for (const seconds of [86401, 2147483647]) {
+    const manifest = subtitlePlaylist(source, seconds, token);
+    assert.ok(manifest.includes('#EXT-X-TARGETDURATION:' + seconds + '\r\n'));
+    assert.equal(manifest.match(/#EXTINF:/gu)?.length, 1);
+    assert.ok(manifest.includes('StartPositionTicks=0&EndPositionTicks=' + source.RunTimeTicks + '&'));
+  }
+  assert.throws(() => subtitlePlaylist(source, 2147483648, token), { code: 'invalid-request' });
   assert.throws(() => subtitlePlaylist({ ...source, RunTimeTicks: 1000010000000n }, 1, token), { code: 'invalid-request' });
   assert.doesNotThrow(() => hlsPlan(source, streamingOptions(initialUrl)));
   const unavailable = sourceFixture(); requireFixture(unavailable.MediaStreams[3], 'selected HLS subtitle').IsExternal = false;

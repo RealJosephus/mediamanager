@@ -49,6 +49,7 @@ function seed(settings: { configuration: ConfigurationValues; networkConfigurati
   const insert = (type: string, fields: { Id: string; ParentId?: string; TopParentId?: string; Path: string; Name: string; MediaType?: string; IsMovie?: boolean; Data?: string;  IsFolder?: boolean; }) => sqlite.insert('BaseItems', postgresTestRow('BaseItems', {
     Type: entity(type), MediaType: 'Unknown', CleanName: fields.Name.toLowerCase(), SortName: fields.Name.toLowerCase(),
     ChannelId: nativeGuid('0'.repeat(32)), PresentationUniqueKey: idKey(fields.Id),
+    ...fields.IsMovie && { RunTimeTicks: 15000000n },
     DateCreated: date, DateModified: date, DateLastSaved: date, Data: '{}', ...fields,
   }));
   try {
@@ -213,6 +214,45 @@ test('Native and Node upload and remove external subtitles through real storage 
       const unshifted = await vtt('explicit zero overrides the route offset', url + '?startPositionTicks=0');
       assert.match(unshifted, /00:00:00\.000 --> 00:00:01\.500/u);
       assert.equal(await vtt('explicit legacy subtitle selection', '9999/Stream.srt?format=vtt&index=' + selected), unshifted);
+      assert.equal(await vtt('nullable end of the subtitle window', url + '?endPositionTicks=%20%20'), shifted);
+      const unknownWriter = await request('unsupported subtitle writer', 'GET', subtitle + selected + '/Stream.unknown');
+      assert.equal(unknownWriter.status, 400);
+      assert.equal(unknownWriter.body, 'Error processing request.');
+      const playlist = subtitle + selected + '/subtitles.m3u8';
+      for (const seconds of [86401, 2147483647]) {
+        const manifest = await request('long subtitle segment ' + seconds, 'GET',
+          playlist + '?SegmentLength=' + seconds + '&VttTimestampMapMpegts=0');
+        assert.equal(manifest.status, 200);
+        const rows = manifest.body.trim().split(/\r?\n/u);
+        assert.ok(rows.includes('#EXT-X-TARGETDURATION:' + seconds));
+        const segments = rows.filter(line => line && !line.startsWith('#'));
+        assert.equal(segments.length, 1);
+        const segment = new URL(segments[0], origin + playlist);
+        assert.equal(segment.pathname, subtitle + selected + '/stream.vtt');
+        assert.equal(segment.searchParams.get('StartPositionTicks'), '0');
+        assert.ok(BigInt(segment.searchParams.get('EndPositionTicks')!) > 0n);
+        assert.equal(segment.searchParams.get('VttTimestampMapMpegts'), '0');
+        assert.equal(segment.searchParams.get('CopyTimestamps'), 'true');
+        assert.equal(segment.searchParams.get('AddVttTimeMap'), 'true');
+        assert.ok(segment.searchParams.get('ApiKey') === current.accessToken);
+        const body = await request('read advertised subtitle segment ' + seconds, 'GET', segment.pathname + segment.search, { token: null });
+        assert.equal(body.status, 200);
+        assert.equal(body.body, unshifted.replace('WEBVTT', 'WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000'));
+      }
+      for (const [label, target, keys] of [
+        ['mixed route and query errors', subtitle + 'invalid/overflow/Stream.vtt?index=2&endPositionTicks=x&CopyTimestamps=x',
+          ['routeIndex', 'routeStartPositionTicks', 'endPositionTicks', 'copyTimestamps']],
+        ['empty non-nullable parameters', subtitle + selected + '/Stream.vtt?startPositionTicks=&copyTimestamps=&addVttTimeMap=&vttTimestampMapMpegts=',
+          ['startPositionTicks', 'copyTimestamps', 'addVttTimeMap', 'vttTimestampMapMpegts']],
+        ['invalid subtitle playlist', playlist + '?SegmentLength=2147483648&VttTimestampMapMpegts=bad',
+          ['segmentLength', 'vttTimestampMapMpegts']],
+      ] as const) {
+        const invalid = await request(label, 'GET', target);
+        assert.equal(invalid.status, 400, invalid.body);
+        const errors = JSON.parse(invalid.body).errors;
+        assert.deepEqual(Object.keys(errors).sort(), [...keys].sort());
+        observations.push({ name: label + ' errors', bytes: keys.map(key => JSON.stringify(errors[key])) });
+      }
       for (const [parameter, target] of [
         ['routeItemId', '/Videos/invalid/' + item + '/Subtitles/' + url + '?itemId=' + item],
         ['routeIndex', subtitle + 'invalid/Stream.vtt?index=' + selected],

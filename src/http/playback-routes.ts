@@ -173,26 +173,61 @@ function bindUniversalAudioQuery(query: QueryValues) {
   return options;
 }
 
-function bindSubtitleSelection({ params, query }: PlaybackQueryContext) {
-  // Both native actions bind the route before applying the obsolete,
-  // nullable query overrides. In particular, an empty override does not
-  // clear the offset in the URL or hide an invalid route parameter.
-  const item = guidValue(params.itemId, 'routeItemId');
-  const index = integerValue(params.index, 'routeIndex');
-  const start = longValue(params.startPositionTicks, 'routeStartPositionTicks', 0n);
-  const optional = (key: string) => {
-    const value = queryValue(query, key);
-    return value !== undefined && clrTrim(value) ? value : undefined;
+// The native controller binds every route and query parameter before
+// selecting a source. The same query key can be nullable on just one route.
+function subtitleParameters(query: QueryValues) {
+  const errors: Record<string, string[]> = {};
+  const route = <T>(convert: () => T) => {
+    try { return convert(); }
+    catch (error) {
+      if (!(error instanceof BindingError)) throw error;
+      Object.assign(errors, error.errors);
+    }
   };
-  return {
-    itemId: guidValue(optional('itemId'), 'itemId', item),
-    mediaSourceId: optional('mediaSourceId') ?? params.mediaSourceId,
-    index: integerValue(optional('index'), 'index', index),
-    startPositionTicks: longValue(params.startPositionTicks === undefined
-      ? queryValue(query, 'startPositionTicks') : optional('startPositionTicks'), 'startPositionTicks', start),
+  const scalar = <T>(key: string, convert: (raw: string, name: string) => T | undefined, nullable = false) => {
+    const values = [...query].filter(([name]) => name.toLowerCase() === key.toLowerCase()).map(([, value]) => value);
+    if (!values.length) return;
+    const value = clrTrim(values[0]);
+    if (!value && nullable) return;
+    try {
+      if (value) return convert(value, key);
+    } catch (error) {
+      if (!(error instanceof BindingError)) throw error;
+    }
+    errors[key] = [`The value '${values.join(',')}' is ${value ? 'not valid' : 'invalid'}.`];
+  };
+  const check = (required?: string) => {
+    if (required && queryValue(query, required) === undefined) errors[required] = [`The ${required} field is required.`];
+    if (!Object.keys(errors).length) return;
+    const error = new BindingError('', 'Invalid subtitle parameters.');
+    error.errors = errors;
+    throw error;
+  };
+  return { route, scalar, check };
+}
+
+function bindSubtitleSelection({ params, query }: PlaybackQueryContext) {
+  const { route, scalar, check } = subtitleParameters(query);
+  const item = route(() => guidValue(params.itemId, 'routeItemId'));
+  const index = route(() => integerValue(params.index, 'routeIndex'));
+  const start = route(() => longValue(params.startPositionTicks, 'routeStartPositionTicks', 0n));
+  const source = queryValue(query, 'mediaSourceId');
+  const selection = {
+    itemId: scalar<string>('itemId', guidValue, true) ?? item,
+    mediaSourceId: source && clrTrim(source) ? source : params.mediaSourceId,
+    index: scalar<number>('index', integerValue, true) ?? index,
     // An explicitly empty format is also used to request the raw sidecar.
     format: queryValue(query, 'format') ?? params.format,
+    timing: {
+      startPositionTicks: scalar<bigint>('startPositionTicks', longValue, params.startPositionTicks !== undefined) ?? start,
+      endPositionTicks: scalar<bigint>('endPositionTicks', longValue, true) ?? 0n,
+      copyTimestamps: scalar<boolean>('copyTimestamps', booleanValue) ?? false,
+      addVttTimeMap: scalar<boolean>('addVttTimeMap', booleanValue) ?? false,
+      vttTimestampMapMpegts: scalar<bigint>('vttTimestampMapMpegts', longValue),
+    },
   };
+  check();
+  return selection;
 }
 
 type PlaybackRouteService = Pick<PlaybackService, 'info' | 'universalAudio' | 'openLiveStream' | 'liveStreamMediaInfo' | 'closeLiveStream' | 'liveStreamFile' | 'attachment'
@@ -361,12 +396,15 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
       integerValue(routeIndex, 'routeIndex'), { user: context.auth.User, signal: context.signal });
   }, { abortOnDisconnect: true });
   add('GET', '/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/subtitles.m3u8', context => {
-    integerValue(context.params.index, 'index');
-    const segmentLength = integerValue(query(context, 'segmentLength'), 'segmentLength');
-    if (segmentLength == null) throw new BindingError('segmentLength', 'The segmentLength field is required.');
-    return playback.subtitleHlsPlaylist(itemId(context), context.params.mediaSourceId, segmentLength, {
+    const { route, scalar, check } = subtitleParameters(context.query);
+    const id = route(() => itemId(context));
+    route(() => integerValue(context.params.index, 'index'));
+    const segmentLength = scalar<number>('segmentLength', integerValue);
+    const vttTimestampMapMpegts = scalar<bigint>('vttTimestampMapMpegts', longValue);
+    check('segmentLength');
+    return playback.subtitleHlsPlaylist(id, context.params.mediaSourceId, segmentLength!, {
       user: context.auth.User, embyClient: context.embyClient, accessToken: context.auth.Token, signal: context.signal,
-      vttTimestampMapMpegts: longValue(query(context, 'vttTimestampMapMpegts'), 'vttTimestampMapMpegts'),
+      vttTimestampMapMpegts,
     });
   }, { abortOnDisconnect: true });
   for (const route of ['/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/Stream.{format}', '/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/{startPositionTicks}/Stream.{format}',
@@ -384,11 +422,7 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
           const file = await lyrics.readSidecar(id, index, format, { user: context.auth.User, signal: context.signal });
           return file && { ...file, attach };
         } : undefined,
-        startPositionTicks: selection.startPositionTicks,
-        endPositionTicks: longValue(query(context, 'endPositionTicks'), 'endPositionTicks', 0n),
-        copyTimestamps: booleanValue(query(context, 'copyTimestamps'), 'copyTimestamps', false),
-        addVttTimeMap: booleanValue(query(context, 'addVttTimeMap'), 'addVttTimeMap', false),
-        vttTimestampMapMpegts: longValue(query(context, 'vttTimestampMapMpegts'), 'vttTimestampMapMpegts') });
+        ...selection.timing });
     }, { abortOnDisconnect: true, corsExposeHeaders: fileResponseHeaders });
   }
 }
