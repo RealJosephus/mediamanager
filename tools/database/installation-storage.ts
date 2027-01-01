@@ -32,7 +32,8 @@ export function installationLocation(folder: string, program: string, volumes: V
   return volume.type === 'overlay' || volume.type === 'fuse.overlayfs' ? 'unknown' : 'host';
 }
 
-type Material = Parameters<ObserveInput>[0] | 'templateCatalog' | 'templateMetadata' | 'templateJournal';
+type Material = Parameters<ObserveInput>[0] | 'templateCatalog' | 'templateMetadata' | 'templateJournal'
+  | 'earlierJellyfin' | 'earlierEmby' | 'earlierJournal';
 type Usage = { bytes: bigint; allocated: bigint };
 
 // Use the actual file's device, including nested mounts within artwork.
@@ -40,6 +41,7 @@ type Usage = { bytes: bigint; allocated: bigint };
 // counts a multiply linked inode once, without retaining every path.
 export class InstallationFiles {
   readonly devices = new Map<string, Map<Material, Usage>>();
+  readonly earlierCatalogs = { verified: 0, unavailable: 0 };
   readonly #links = new Set<string>();
 
   record(kind: Material, state: BigIntStats) {
@@ -90,13 +92,20 @@ export async function inspectInstallation(locations: Locations, files = new Inst
       .map(([kind, usage]) => ({ kind, bytes: String(usage.bytes),
         ...process.platform !== 'win32' && { allocatedBytes: String(usage.allocated) } })),
   }));
-  return { program, folders, storage };
+  const { verified, unavailable } = files.earlierCatalogs;
+  return { program, folders, storage, ...(verified + unavailable > 0 && { earlierCatalogs: { verified, unavailable } }) };
 }
 
 export function describeInstallation(review: Awaited<ReturnType<typeof inspectInstallation>>, setup: boolean) {
   const index = new Map(review.storage.map(({ device }, i) => [device, i]));
   return { ...!setup && { program: review.program },
-    volumes: review.storage.map(({ device: _device, ...volume }) => volume),
+    ...review.earlierCatalogs && { earlierCatalogs: review.earlierCatalogs },
+    volumes: review.storage.map(({ device: _device, files, ...volume }) => {
+      // Older clients reject unknown file categories in the primary inventory.
+      const earlierFiles = files.filter(row => row.kind.startsWith('earlier'));
+      return { ...volume, files: files.filter(row => !row.kind.startsWith('earlier')),
+        ...earlierFiles.length && { earlierFiles } };
+    }),
     folders: review.folders.map(({ role, path, location, device }) => ({
       role, path, location, ...device !== undefined && { volume: index.get(device) },
     })) };

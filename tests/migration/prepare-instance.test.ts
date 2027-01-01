@@ -38,6 +38,7 @@ import { migrateInstance } from '../../tools/database/migrate-instance.ts';
 import { verifyJellyfinAssets } from '../../src/migration/jellyfin-assets.js';
 import { describePlan, executeMigration, planMigration, revalidateMigration, storageRecovery } from '../../tools/database/migration-plan.ts';
 import { describeInstallation, inspectInstallation, installationLocation, InstallationFiles } from '../../tools/database/installation-storage.ts';
+import { accountForCatalogs, readCatalogReceipts } from '../../tools/database/retained-catalogs.ts';
 import { inspectMetadata } from '../../src/migration/metadata-inventory.js';
 import { containingVolume, parseLinuxVolumes } from '../../src/storage/host-capacity.js';
 import { runEmby } from '../../tools/database/emby.ts';
@@ -97,6 +98,61 @@ test('installation review groups files by volume and counts linked artwork once 
   assert.deepEqual(view.volumes[artwork.volume!].files, [{ kind: 'metadata', bytes: '8200',
     ...process.platform !== 'win32' && { allocatedBytes: String(file.blocks * 512n) } }]);
   assert.doesNotMatch(JSON.stringify(view), /"device"|directoryId|mountId|cover\.jpg|backdrop\.jpg/);
+});
+
+test('earlier SQLite usage follows the original files without opening databases or charging the return template twice', async t => {
+  const workspace = await realpath(await mkdtemp(path.join(tmpdir(), 'mm-earlier-')));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const emby = path.join(workspace, 'Private prior', 'data');
+  const jellyfin = path.join(workspace, 'Returned', 'instance', 'data', 'data');
+  await mkdir(emby, { recursive: true });
+  await mkdir(jellyfin, { recursive: true });
+  const library = path.join(emby, 'library.db'), users = path.join(emby, 'users.db');
+  const catalog = path.join(jellyfin, 'jellyfin.db');
+  await writeFile(library, Buffer.alloc(4097));
+  await writeFile(users, Buffer.alloc(256));
+  await writeFile(users + '-wal', Buffer.alloc(27));
+  await link(library, catalog);
+  const source = { kind: 'emby', root: emby, importing: true } as const;
+  const first = await accountForCatalogs(workspace, new InstallationFiles(), [], source);
+  const both = await accountForCatalogs(workspace, new InstallationFiles(), first, {
+    kind: 'jellyfin', root: jellyfin, importing: true,
+  });
+  const recheck = async (template = false) => {
+    const usage = new InstallationFiles();
+    const history = await accountForCatalogs(workspace, usage, both,
+      template ? { ...source, importing: false } : undefined);
+    assert.deepEqual(history, both);
+    const preview = describeInstallation(await inspectInstallation({ destination: path.join(workspace, 'New') }, usage), true);
+    assert.doesNotMatch(JSON.stringify(preview), /Private prior|Returned|identity|jellyfin\.db|library\.db|users\.db/);
+    assert.equal(preview.volumes.length, 1);
+    assert.deepEqual(preview.volumes[0].files, []);
+    return { counts: preview.earlierCatalogs, files: preview.volumes[0].earlierFiles ?? [] };
+  };
+  const measured = await recheck();
+  assert.deepEqual(measured.counts, { verified: 2, unavailable: 0 });
+  assert.deepEqual(measured.files.map(file => [file.kind, file.bytes]),
+    [['earlierEmby', '4353'], ['earlierJellyfin', '4097'], ['earlierJournal', '27']]);
+  if (process.platform !== 'win32') {
+    const states = await Promise.all([library, users, users + '-wal'].map(file => lstat(file, { bigint: true })));
+    assert.equal(measured.files.reduce((sum, file) => sum + BigInt(file.allocatedBytes!), 0n),
+      states.reduce((sum, file) => sum + file.blocks * 512n, 0n));
+  }
+  const returning = await recheck(true);
+  assert.deepEqual(returning.counts, { verified: 1, unavailable: 0 });
+  assert.deepEqual(returning.files.map(file => file.kind), ['earlierJellyfin']);
+  await rename(users, users + '.original');
+  assert.deepEqual((await recheck()).counts, { verified: 1, unavailable: 1 });
+  await copyFile(users + '.original', users);
+  const replaced = await recheck();
+  assert.deepEqual(replaced.counts, { verified: 1, unavailable: 1 });
+  assert.deepEqual(replaced.files.map(file => file.kind), ['earlierJellyfin']);
+  await rename(users, users + '.replacement');
+  await rename(users + '.original', users);
+  assert.deepEqual(await recheck(), measured);
+  for (const folder of [['..', 'data'], ['/tmp', 'data'], ['C:', 'data'], ['nest/..', 'data'], ['nested', 'not-data']])
+    assert.throws(() => readCatalogReceipts([{ ...first[0], folder }]), /Invalid catalog receipt/);
+  assert.throws(() => readCatalogReceipts([...first, ...first]), /Invalid catalog receipt/);
 });
 
 test('installation review distinguishes nested bind mounts, application files, memory and the container layer', () => {
@@ -1593,6 +1649,16 @@ test('a new production instance completes startup and keeps its identity and acc
       assert.equal(usage.setupPostgres?.count, 1);
       assert.equal(usage.setupPostgres?.bytes, (await postgresFootprint(connection, wizard)).retainedPostgresBytes);
       assert.equal(usage.retainedInstallations?.catalogs.length, 2);
+      const history = usage.retainedInstallations?.native;
+      assert.equal(history?.length, 1);
+      assert.ok(history);
+      const retained = new InstallationFiles();
+      await accountForCatalogs(work, retained, history);
+      assert.deepEqual(retained.earlierCatalogs, { verified: 1, unavailable: 0 });
+      const retainedView = describeInstallation(await inspectInstallation({ destination: path.join(work, 'Future') }, retained), true);
+      const currentFile = await lstat(path.join(target, 'data/data/jellyfin.db'), { bigint: true });
+      assert.equal(retainedView.volumes.flatMap(row => row.earlierFiles ?? [])
+        .find(row => row.kind === 'earlierJellyfin')?.bytes, String(currentFile.size));
       assert.equal((await postgresFootprint(connection, first)).earlierPostgres, undefined);
     }
   }

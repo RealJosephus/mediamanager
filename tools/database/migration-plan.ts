@@ -19,6 +19,7 @@ import { handoffDigest, postgresFootprint, previousHandoff, previousJellyfinHand
   rememberInstallations } from './handoff-schema.ts';
 import { checkUnusedMetadata, jellyfinInstallations } from './jellyfin-layout.ts';
 import { describeInstallation, inspectInstallation, InstallationFiles } from './installation-storage.ts';
+import { accountForCatalogs } from './retained-catalogs.ts';
 import { migrateInstance } from './migrate-instance.ts';
 import { planStorage } from './plan-storage.ts';
 import { inspectInstanceConfiguration } from '../../src/configuration.js';
@@ -220,6 +221,16 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
   const artworkFlags = artwork ? ['--metadata-root', artwork] : [];
   const storageFlags = flags(['--paths', '--rclone-mounts']);
   const usage = new InstallationFiles();
+  async function retained(previous: string | undefined, catalog?: string) {
+    const footprint = await postgresFootprint(connection, previous, setup);
+    const history = footprint.retainedInstallations;
+    const receipts = await accountForCatalogs(workspace, usage, history?.native ?? [], catalog
+      ? { kind: emby ? 'emby' : 'jellyfin', root: catalog, importing: inbound } : undefined);
+    if (inbound && receipts.length) footprint.retainedInstallations = {
+      catalogs: history?.catalogs ?? [], setups: history?.setups ?? [], native: receipts,
+    };
+    return footprint;
+  }
   if (!emby) {
     const metadata = input.reuse === true ? 'reuse' : 'copy';
     const detected = discovered ? [['--config', env.JELLYFIN_CONFIG_DIR], ['--cache', env.JELLYFIN_CACHE_DIR],
@@ -244,10 +255,12 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       : await exists(path.join(review.paths.config, metadataVolumeMarker))
         ? await previousJellyfinHandoff(connection, review.serverId, review.paths.data, artworkId)
         : undefined;
+    const catalog = inbound ? path.join(review.paths.data, 'data') : undefined;
+    const footprint = artworkId ? await retained(previous, catalog) : undefined;
     return { ...review, ...base, ...manifest, source: inbound ? review.paths.data : source, template: undefined, files,
       preservation: await inspectInstallation({ source: review.paths.data, configuration: review.paths.config,
-        catalog: inbound ? path.join(review.paths.data, 'data') : undefined, metadata: review.paths.metadata, destination: output }, usage),
-      artworkId, metadataOutput, ...size, ...artworkId && await postgresFootprint(connection, previous, setup),
+        catalog, metadata: review.paths.metadata, destination: output }, usage),
+      artworkId, metadataOutput, ...size, ...footprint,
       metadata: review.paths.metadata, command: [...command, '--expect-server-id', review.serverId, '--stopped', 'confirmed'] };
   }
   const lineage = inbound ? await readEmbyExportManifest(source) : await readEmbyImportManifest(source);
@@ -335,6 +348,8 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
     ...reuse ? ['--metadata', 'reuse'] : [], ...previous ? ['--previous-schema', previous] : [],
     ...inbound ? flags(['--mount-contract']) : [], ...template ? ['--template', template,
       ...templateMetadata ? ['--template-metadata-root', templateMetadata] : []] : []];
+  const footprint = reuse ? await retained(inbound ? previous : schema,
+    inbound ? path.join(source, 'data') : template && path.join(template, 'data')) : undefined;
   return { ...base, ...manifest, source, serverId, restoredServerId, template, files, storage, metadata, metadataMode: reuse ? 'reuse' : 'convert',
     preservation: await inspectInstallation({ source: inbound ? source : path.join(source, 'data'),
       configuration: path.join(source, 'config'), catalog: inbound ? path.join(source, 'data') : undefined, metadata,
@@ -342,7 +357,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       templateMetadata: templateArtwork, destination: output }, usage),
     artworkId: reuse ? await metadataVolumeIdentity(metadata) : undefined,
     ...retainedEmbyBytes && { retainedEmbyBytes },
-    ...reuse && await postgresFootprint(connection, inbound ? previous : schema, setup),
+    ...footprint,
     ...size, ...digest && { handoffDigest: digest }, metadataOutput: reuse ? metadata : metadataDirectory(output, inbound ? 'jellyfin' : 'emby'),
     databaseMode: reuse ? inbound ? 'retained-source' : 'build-at-destination' : 'exchange', counts: details?.counts, command };
 }

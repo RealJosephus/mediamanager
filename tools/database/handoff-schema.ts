@@ -5,6 +5,7 @@ import { PostgresDatabase } from '../../src/database/postgres.js';
 import { directory, fileHash, stateDirectory } from '../../src/migration/emby/files.js';
 import { metadataVolumeIdentity } from '../../src/migration/metadata-volume.js';
 import { readExplicitPostgresSchema } from './cli-common.ts';
+import { readCatalogReceipts, type CatalogReceipt } from './retained-catalogs.ts';
 
 // Count each table, its indexes and its TOAST relation once. This measures
 // the existing installation, not an estimate for SQLite or the cluster WAL.
@@ -32,7 +33,7 @@ async function ownedControls(client: pg.Client) {
 
 // These are local creation receipts, never schema selectors. A restored
 // copy, an unrelated installation or a reused name cannot inherit a charge.
-type Installations = { catalogs: string[]; setups: string[] };
+type Installations = { catalogs: string[]; setups: string[]; native?: CatalogReceipt[] };
 type Usage = { count: number; bytes: string };
 type Footprint = { retainedInstallations?: Installations; retainedPostgresBytes?: string;
   earlierPostgres?: Usage; setupPostgres?: Usage };
@@ -71,6 +72,7 @@ export async function postgresFootprint(connectionString: string, current?: stri
         if (!Array.isArray(history?.catalogs) || !Array.isArray(history?.setups)) throw new Error('Invalid installation history.');
         parents = new Set(history.catalogs);
         seeds = new Set(history.setups);
+        if (history.native !== undefined) retained.native = readCatalogReceipts(history.native);
       }
     }
     for (const row of controls) {
