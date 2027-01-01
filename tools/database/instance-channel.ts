@@ -81,7 +81,8 @@ export function member(value: Record<string, unknown>): Member {
     typeof mode !== 'number' || !Number.isInteger(mode) || mode < 0 || mode > (sha256 === null ? 0o7777 : 0o777) ||
     typeof mtimeUs !== 'string' || !/^-?\d{1,18}$/u.test(mtimeUs) ||
     typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes < 0 ||
-    (sha256 === null ? bytes !== 0 : typeof sha256 !== 'string' || !digestPattern.test(sha256))) invalid();
+    sha256 !== null && (typeof sha256 !== 'string' || !digestPattern.test(sha256)) ||
+    sha256 === null && bytes !== 0) invalid();
   return { name, mode, mtimeUs, bytes, sha256 };
 }
 

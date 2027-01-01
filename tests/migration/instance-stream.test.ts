@@ -37,6 +37,11 @@ test('a remote instance never accepts a path outside the reviewed roots or reser
     member({ name, sha256: null, mode: 0o700, mtimeUs: '0', bytes: 0 }));
   for (const name of ['data/../outside', 'config/CON', 'data/C:/secret', mainCatalog, mainCatalog + '-wal',
     'log//child', 'cache/a\\b', 'config/' + metadataVolumeMarker]) assert.throws(() => member({ ...entries[0], name }));
+  for (const sha256 of [undefined, false, 0, {}, ['a'.repeat(64)], 'A'.repeat(64), 'a'.repeat(63)])
+    assert.throws(() => member({ ...entries[0], sha256 }), /instance transfer/);
+  assert.throws(() => member({ ...entries[0], bytes: 1 }), /instance transfer/);
+  const empty = { ...entries[0], name: 'config/empty', sha256: 'a'.repeat(64) };
+  assert.deepEqual(member(empty), empty);
   const header = { destination: greeting.destination, serverId, databaseBytes: Number.MAX_SAFE_INTEGER,
     streamSha256: 'a'.repeat(64), count: entries.length };
   await line(from, { ...header, generation: inventoryDigest(header, entries) });
