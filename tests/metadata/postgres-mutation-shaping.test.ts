@@ -11,6 +11,7 @@ import { tableDefinition } from '../../src/database/model.js';
 import { persistFolderLinks, persistImageMetadata, persistMetadata } from '../../src/metadata/persistence.js';
 import { assertMetadataBaseline, readMetadataRelationships } from '../../src/metadata/metadata-baseline.js';
 import { nativePersonIdentity } from '../../src/library/metadata-context.js';
+import { readItemImageRows } from '../../src/library/image-order.js';
 import { setupChildrenFixture } from './children-fixture.ts';
 
 test('PostgreSQL image replacement uses one set delete and one complete batch insert', async () => {
@@ -120,7 +121,19 @@ test('metadata contexts retain ordered item images and credits with a complete c
     await assertMetadataBaseline(db, loaded);
   }), { code: 'metadata-conflict', status: 409 });
   assert.deepEqual(await database.rows('BaseItemProviders', { where: { ItemId: ownerId } }), []);
+  // The first backdrop has the larger GUID. Persisting a field edit or
+  // refreshing image metadata must leave both public indexes intact.
+  loaded.item.Overview = 'Edited without reordering artwork';
+  await persistMetadata(fixture.store, loaded, { Item: loaded.item, Images: loaded.context.images });
+  assert.deepEqual(await readItemImageRows(database, ownerId), images.slice(1));
+  await persistImageMetadata(fixture.store, loaded, loaded.context.images);
+  assert.deepEqual(await readItemImageRows(database, ownerId), images.slice(1));
   await loaded.dispose();
+  const reopened = await fixture.loadContext(ownerId);
+  try {
+    assert.equal(reopened.item.Overview, 'Edited without reordering artwork');
+    assert.deepEqual(reopened.context.images, images.slice(1).map(image => ({ ...image, Type: 'Backdrop' })));
+  } finally { await reopened.dispose(); }
 });
 
 test('metadata contexts reject repository edits made after their item frame was captured', {

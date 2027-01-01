@@ -207,9 +207,7 @@ export async function persistImageMetadata(store: MetadataStore, loaded: Pick<Me
     await store.run(db => db.deleteWhere('BaseItemImageInfos', { ItemId: id }));
     const rows = await store.transaction(async db => {
       if (!(await db.rows('BaseItems', { where: { Id: id } })).length) return [];
-      // Image routes expose the live sequence as indexes across separate requests.
-      if (preserveIndexOrder) await db.insertBatch('BaseItemImageInfos', imageRows);
-      else await insertNativeImageBatch(db, imageRows);
+      await insertMetadataImages(db, loaded, imageRows, preserveIndexOrder);
       return db.rows('BaseItemImageInfos', { where: { ItemId: id } });
     });
     loaded.relationships ??= {};
@@ -225,6 +223,17 @@ const imageRow = (id: string, image: PersistableImage) => {
     DateModified: image.DateModified ?? '0001-01-01 00:00:00', Width: image.Width ?? 0, Height: image.Height ?? 0, Blurhash: image.Blurhash ?? null,
   };
 };
+
+async function insertMetadataImages(db: PostgresDatabase, loaded: Pick<MetadataPersistenceContext, 'relationships'>,
+  rows: ReturnType<typeof imageRow>[], preserveIndexOrder = false) {
+  // A metadata edit rewrites the entire relation. The loaded sequence already
+  // defines the public indexes within each type, even if its GUIDs run in
+  // reverse order. Only fresh batches need native SaveChanges ordering.
+  const existing = loaded.relationships?.BaseItemImageInfos;
+  const indexed = existing?.length && new Set(rows.map(row => row.ImageType)).size < rows.length;
+  if (preserveIndexOrder || indexed) await db.insertBatch('BaseItemImageInfos', rows);
+  else await insertNativeImageBatch(db, rows);
+}
 
 export async function persistMetadataInDatabase(db: PostgresDatabase, loaded: MetadataPersistenceContext, result: MetadataSaveResult,
   { signal, saveVideoRelations = true, captureInsertedRow }: DatabaseSaveOptions = {}) {
@@ -278,14 +287,14 @@ export async function persistMetadataInDatabase(db: PostgresDatabase, loaded: Me
       const images = result.Images;
       if (images == null) throw new TypeError(`Cannot read properties of ${images} (reading 'map')`);
       const rows = images.map(image => imageRow(id, image));
-      await insertNativeImageBatch(db, rows);
+      await insertMetadataImages(db, loaded, rows);
     } else {
       // SaveItems maps the live entity's images, not a provider's image result.
       // Updated items rewrite owned image rows wholesale inside the transaction.
       const rows = (item.ImageInfos ?? []).map(image => imageRow(id, {
         ...image, Blurhash: image.BlurHash == null ? null : Buffer.from(image.BlurHash, 'utf8')
       }));
-      await insertNativeImageBatch(db, rows);
+      await insertMetadataImages(db, loaded, rows);
     }
     if (item.Type === 'Trailer') {
       const orderedTrailerRows = await readItemTrailerRows(db, id);
