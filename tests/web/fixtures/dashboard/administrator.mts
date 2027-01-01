@@ -10,7 +10,7 @@ import { browserInputs } from '../../../../tools/validation/browser-inputs.ts';
 import { jellyfinWebInputs } from '../../../../tools/validation/jellyfin-web-inputs.ts';
 import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservationPolicy, serveWebClient, type WebLibrary } from '../../web-fixture.ts';
 import { startupProbes } from '../restart/network-probes.mts';
-import { recoveredWorkerError } from '../hls-playback.mts';
+import { recoveredPlaybackError } from '../hls-playback.mts';
 import { observeLoginSockets } from './login-sockets.mts';
 
 type Fixture = Awaited<ReturnType<typeof createWebServerFixture>>;
@@ -398,7 +398,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
       if (verifiedLoginDenials.has(index) || deniedReconnects.has(index)) return false;
       if (verifiedMusic.has(index) || !probes.unverified(entry)) return false;
       const hls = hlsErrors.get(index);
-      if (hls && recoveredWorkerError(hls)) return false;
+      if (hls && recoveredPlaybackError(hls)) return false;
       const pending = offlineErrors.has(index) ? interrupted : remaining;
       const path = offlineErrors.get(index) ?? signOutErrors.get(index);
       const position = path ? pending.indexOf(path) : -1;

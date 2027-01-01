@@ -1,9 +1,11 @@
 import type { TestContext } from 'node:test';
 import type { ConsoleMessage, Page } from 'playwright';
+import { gapController, resolvedInitialWait, type MediaSample, type StartupReport } from './hls-startup.mts';
 
 const internalException = 'HLS Error: Type: otherError Details: internalException Fatal: false';
+const bufferStalled = 'HLS Error: Type: mediaError Details: bufferStalledError Fatal: false';
 const recovered = new WeakSet<ConsoleMessage>();
-export const recoveredWorkerError = (message: ConsoleMessage) => recovered.has(message);
+export const recoveredPlaybackError = (message: ConsoleMessage) => recovered.has(message);
 
 // Record native media events on the same clock as the playlist and segment
 // requests. Do not retain elements, source URLs, session IDs or error text.
@@ -11,8 +13,7 @@ async function observeMediaEvents(page: Page, start: number) {
   return page.evaluateHandle(since => {
     const listeners = new AbortController();
     const elements = new WeakMap<HTMLMediaElement, { id: number; progressed: boolean }>();
-    const events: { ms: number; id: number; kind: string; event: string; time: number; ready: number;
-      paused: boolean; seeking: boolean; buffer: number[][]; frames?: number; dropped?: number; error?: number }[] = [];
+    const events: MediaSample[] = [];
     let id = 0;
     function record({ type, target }: Event) {
       if (!(target instanceof HTMLMediaElement) || events.length >= 48) return;
@@ -25,7 +26,8 @@ async function observeMediaEvents(page: Page, start: number) {
       }
       const ranges = target.buffered;
       const quality = target instanceof HTMLVideoElement ? target.getVideoPlaybackQuality() : undefined;
-      events.push({ ms: Date.now() - since, id: state.id, kind: target.localName, event: type, time: target.currentTime,
+      events.push({ ms: Math.round(performance.timeOrigin + performance.now() - since),
+        id: state.id, kind: target.localName, event: type, time: target.currentTime,
         ready: target.readyState, paused: target.paused, seeking: target.seeking, error: target.error?.code,
         buffer: Array.from({ length: Math.min(ranges.length, 3) }, (_, index) => [ranges.start(index), ranges.end(index)]),
         frames: quality?.totalVideoFrames, dropped: quality?.droppedVideoFrames });
@@ -50,6 +52,10 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
   const scripts = new Map<string, string>();
   const workers = new Set<string>();
   const errors: ConsoleMessage[] = [];
+  const stalls: ConsoleMessage[] = [];
+  const gap = await gapController();
+  let resolution: string | undefined, controller: string | undefined, initial: StartupReport | undefined;
+  let reports = 0, resolutions = 0;
   const exceptions: { scriptId: string; message: string; workers: string[]; pauseMs: number }[] = [];
   const transfers: { file: string; start: number; sent: number; headers: number; end: number }[] = [];
   const observingSince = Date.now();
@@ -79,10 +85,26 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
   });
   page.on('console', message => {
     if (message.type() === 'error' && message.text() === internalException) errors.push(message);
+    if (message.type() === 'error' && message.text() === bufferStalled) stalls.push(message);
   });
   session.on('Debugger.paused', async ({ callFrames, hitBreakpoints }) => {
     const paused = Date.now();
     try {
+      if (resolution && hitBreakpoints?.includes(resolution)) {
+        resolutions++;
+        const receiver = callFrames[0].this.objectId;
+        if (!receiver || !controller || !initial) return;
+        // A different player, a pause and a seek can also dispatch
+        // STALL_RESOLVED. Inspect the very object that reported the wait.
+        const { result } = await session.send('Runtime.callFunctionOn', {
+          objectId: controller, arguments: [{ objectId: receiver }], returnByValue: true,
+          functionDeclaration: 'function (other) { return this === other && this.stalled === null && !this.stallReported'
+            + ' && !this.waiting && this.moved && !this.nudgeRetry && !this.seeking && !this.media.seeking'
+            + ' && !this.media.paused && !this.media.error && this.media.currentTime > 0; }',
+        });
+        if (result.value === true) initial.resolved = paused - observingSince;
+        return;
+      }
       if (!breakpoint || !hitBreakpoints?.includes(breakpoint)) return;
       const frame = callFrames.find(({ location }) => {
         const url = scripts.get(location.scriptId);
@@ -104,6 +126,21 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
         // Never discard an HLS error based on the amount of buffered data.
         const stallStartMs = Number.isFinite(waiting) ? Math.round(timeOrigin + waiting - observingSince) : null;
         t.diagnostic(JSON.stringify({ details, type, fatal, elapsed: paused - observingSince, stallStartMs, buffer, transfers }));
+        reports++;
+        const reporter = gap && callFrames.find(({ location }) => location.lineNumber === 0 &&
+          location.columnNumber >= gap.report && location.columnNumber < gap.end &&
+          scripts.get(location.scriptId)?.split('?')[0] === client + gap.file);
+        const [length, start, end, next] = buffer;
+        if (reports !== 1 || !reporter || !resolution || type !== 'mediaError' || fatal !== false ||
+            typeof message !== 'string' || !message.startsWith('Playback stalling at @0 due to low buffer (') ||
+            stallStartMs === null || start !== 0 || length !== end || next != null || !segment ||
+            !transfers.some(transfer => transfer.file === '0.mp4' && transfer.end >= 0)) return;
+        const snapshot = await session.send('Debugger.evaluateOnCallFrame', {
+          callFrameId: reporter.callFrameId, objectGroup: 'initial-wait', throwOnSideEffect: true,
+          expression: 'this.stalled === this.waiting && this.stallReported && !this.moved && !this.seeking && !this.nudgeRetry && this',
+        });
+        controller = snapshot.result.objectId;
+        if (controller) initial = { start: stallStartMs, raised: paused - observingSince, length };
         return;
       }
       if (event !== 'demuxerWorker' || type !== 'otherError' || details !== 'internalException' || fatal !== false
@@ -121,6 +158,13 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
     }
   });
   await session.send('Debugger.enable');
+  if (gap) {
+    const { breakpointId } = await session.send('Debugger.setBreakpointByUrl', {
+      urlRegex: '^' + (client + gap.file).replace(/[.*+?^${}()|[\]\\]/gu, '\\$&') + '(?:\\?.*)?$',
+      lineNumber: 0, columnNumber: gap.resolved,
+    });
+    resolution = breakpointId;
+  }
   // The distributed index appends the build hash as a query. Keep the
   // entire URL for matching the actual console entry after verification.
   const main = [...scripts].find(([, url]) => new URL(url).pathname.endsWith('/main.jellyfin.bundle.js'));
@@ -142,6 +186,12 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
     try {
       const events = await mediaEvents.evaluate(finish => finish());
       t.diagnostic(JSON.stringify({ event: 'mediaTimeline', events }));
+      if (stalls.length) {
+        const resolved = reports === 1 && resolutions === 1 && stalls.length === 1 && !!main &&
+          stalls[0].location().url === main[1] && !!initial && resolvedInitialWait(events, initial);
+        t.diagnostic(JSON.stringify({ event: 'initialWait', reports, resolutions, initial, resolved }));
+        if (resolved) recovered.add(stalls[0]);
+      }
       for (const { scriptId, message, workers: observed, pauseMs } of exceptions) {
         const { scriptSource } = await session.send('Debugger.getScriptSource', { scriptId });
         // The webpack module exports through its enclosing parameter. The
