@@ -54,8 +54,30 @@ type ExchangeStats = { sourceRecords: number; changes: number; targetRecords: nu
 const emptyCounts = (): Record<ExchangeStatus, number> => ({
   conflict: 0, external: 0, inferred: 0, missing: 0, 'origin-only': 0, 'requires-action': 0, retained: 0,
 });
+// Only fixed categories and counts can leave the private report. A field
+// name may be an unrecognized provider, marker or account setting.
+const originGroups = ['library', 'sortTitles', 'fieldLocks', 'metadata', 'artwork', 'tracks', 'chapters', 'accounts', 'history', 'other'] as const;
+type OriginGroup = typeof originGroups[number];
+type OriginCounts = Partial<Record<OriginGroup, number>>;
+function originGroup({ kind, field }: ExchangeIssue): OriginGroup {
+  if (kind === 'user') return 'accounts';
+  if (kind === 'play' || kind === 'search') return 'history';
+  if (kind !== 'item') return 'other';
+  if (isMarkerField(field) || ['Chapters3.MarkerType', 'Chapters3.MarkerMetadata', 'MediaSegments.Type'].includes(field)) return 'chapters';
+  switch (field) {
+    case 'type': case 'system root': case 'ParentId': case 'SeriesId': case 'Members':
+    case 'PhysicalFolders': case 'ItemLinks2.Type': return 'library';
+    case 'SortName': case 'ForcedSortName': return 'sortTitles';
+    case 'LockedFields': return 'fieldLocks';
+    case 'Images': return 'artwork';
+    case 'Streams': return 'tracks';
+    case 'Data': case 'People': case 'Providers': case 'ProviderIds': return 'metadata';
+    default: return 'other';
+  }
+}
 export type ExchangeResult = ExchangeStats & {
   output: string; issues: number; conflicts: number; report: string;
+  originOnlyCounts?: OriginCounts;
   issueCounts: Record<ExchangeStatus, number>; loginReviews: number; loginAccountIds: string[]; loginNames?: string[]; playbackNotes: number;
 };
 export class BlockedHandoff extends Error {
@@ -331,6 +353,13 @@ function assertExchangeResult(value: unknown, output: string): asserts value is 
     throw new Error('Invalid prepared migration result');
   }
   const counts = value.issueCounts, statuses = Object.keys(emptyCounts());
+  const groups = value.originOnlyCounts;
+  // Prepared handoffs from earlier installations have only status totals.
+  if (groups !== undefined && (!record(groups) ||
+      Object.entries(groups).some(([key, n]) => !originGroups.some(group => group === key) || !count(n) || !n) ||
+      Object.values(groups).reduce<number>((sum, n) => sum + Number(n), 0) !== counts['origin-only'])) {
+    throw new Error('Invalid prepared migration categories');
+  }
   if (Object.keys(counts).length !== statuses.length || !statuses.every(key => count(counts[key]))
     || statuses.reduce((n, key) => n + Number(counts[key]), 0) !== value.issues
     || counts.conflict !== value.conflicts || value.loginReviews > Number(counts['requires-action'])
@@ -469,10 +498,15 @@ export async function exchange({
     const stats: ExchangeStats = { sourceRecords: 0, changes: 0, targetRecords: 0 };
     const issues = catalogList<ExchangeIssue>(store);
     const issueCounts = emptyCounts();
+    const originOnlyCounts: OriginCounts = {};
     const loginAccountIds: string[] = [];
     let playbackNotes = 0;
     function addIssue(issue: ExchangeIssue) {
       issueCounts[issue.status]++;
+      if (issue.status === 'origin-only') {
+        const group = originGroup(issue);
+        originOnlyCounts[group] = (originOnlyCounts[group] ?? 0) + 1;
+      }
       if (issue.status === 'requires-action' && issue.kind === 'user' && issue.field === 'login')
         loginAccountIds.push(nativeGuid(issue.id));
       // Only known playback details are optional. An unmapped identity,
@@ -828,7 +862,8 @@ export async function exchange({
     const assets = { ...metadata, libraries: libraryAssets, paths: pathMaps,
       libraryRoots: { source: inputAssets.libraryRoots, target: [libraryRoot(output, targetType)] } };
     const loginReviews = loginAccountIds.length;
-    const header = { direction, sourceId, targetId, retainedSourceColumns, ...stats, issueCounts, loginReviews, playbackNotes };
+    const categories = issueCounts['origin-only'] ? { originOnlyCounts } : {};
+    const header = { direction, sourceId, targetId, retainedSourceColumns, ...stats, issueCounts, ...categories, loginReviews, playbackNotes };
     if (shared && (issueCounts.missing || issueCounts.conflict)) {
       // Leave only a private diagnostic. In particular do not commit an
       // inbound PG schema or fence the current writer behind a broken return.
@@ -874,6 +909,7 @@ export async function exchange({
       issues: issues.length,
       conflicts: issueCounts.conflict,
       issueCounts,
+      ...categories,
       loginReviews,
       loginAccountIds,
       ...loginNames && { loginNames },

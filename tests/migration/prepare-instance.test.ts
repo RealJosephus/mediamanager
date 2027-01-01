@@ -839,6 +839,7 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   assert.equal(imported.issueCounts['requires-action'], 1);
   assert.equal(imported.playbackNotes, 1);
   assert.equal(imported.issueCounts['origin-only'], 1);
+  assert.deepEqual(imported.originOnlyCounts, { accounts: 1 });
   assert.equal(imported.issues, 2);
   const outstanding = async () => {
     const db = await PostgresDatabase.open({ connectionString: postgresTestConnectionString, schema,

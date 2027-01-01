@@ -350,6 +350,8 @@ test('a catalog without a manual sort column keeps its key and reports the unapp
   const receipt = JSON.parse(await readFile(exported.report, 'utf8'));
   assert.ok(receipt.issues.some((issue: { status: string; field: string }) =>
     issue.status === 'origin-only' && issue.field === 'ForcedSortName'));
+  assert.deepEqual(exported.originOnlyCounts, { sortTitles: 2 });
+  assert.deepEqual(receipt.originOnlyCounts, exported.originOnlyCounts);
   withCatalog(exported.output, 'emby', db => {
     assert.equal(db.prepare('SELECT SortName FROM MediaItems WHERE Id=1').get()?.SortName, 'ridge walk');
   });
@@ -378,6 +380,9 @@ test('field locks exchange by name without erasing unrecognized native or Emby v
   assert.deepEqual(linkedFields(exported.output), ['CommunityRating', 'Name', 'PrivateMovieField', 'SortName', 'Tagline']);
   const receipt = JSON.parse(await readFile(exported.report, 'utf8'));
   assert.deepEqual(receipt.issueCounts, exported.issueCounts);
+  assert.deepEqual(exported.originOnlyCounts, { fieldLocks: exported.issueCounts['origin-only'] });
+  assert.deepEqual(receipt.originOnlyCounts, exported.originOnlyCounts);
+  assert.ok(!JSON.stringify(exported).includes('PrivateMovieField'));
   for (const [status, count] of Object.entries(exported.issueCounts))
     assert.equal(count, receipt.issues.filter((issue: { status: string }) => issue.status === status).length);
   assert.equal(Object.values(exported.issueCounts).reduce((a, b) => a + b, 0), exported.issues);
