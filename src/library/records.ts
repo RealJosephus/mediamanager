@@ -47,6 +47,7 @@ type MappingOptions = {
 };
 type LibraryOptions<Database extends LibraryReadDatabase> = {
   expandPath?: (value: string | null) => string | null | undefined;
+  isActiveRecording?(item: NativeItemEntity): boolean;
   userRoot?: object | null;
   programDataPath?: string;
   configuration?: { SkipDeserializationForBasicTypes?: boolean } & Record<string, unknown>;
@@ -56,7 +57,7 @@ type LibraryOptions<Database extends LibraryReadDatabase> = {
     flushReleases(options?: { session?: NativeLinkSession | null }): Promise<void>;
   };
 };
-export type LibraryScope = { baseRows?: readonly object[]; includeFolderLinks?: boolean;
+export type LibraryScope = { baseRows?: readonly object[]; includeFolderLinks?: boolean; deliveryItem?: string;
   includeLinkGraph?: boolean; includeUserData?: boolean; userId?: string | null; signal?: AbortSignal };
 export interface LibraryState<Database extends LibraryReadDatabase = LibraryReadDatabase> {
   items: NativeItemEntity[];
@@ -257,8 +258,8 @@ export function repositorySortKey(value: unknown): Buffer {
   return Buffer.from(value);
 }
 export async function loadLibrary<Database extends LibraryReadDatabase>(db: Database,
-  { expandPath = value => value, userRoot, programDataPath, configuration = {}, logger = {}, linkedChildren }: LibraryOptions<Database> = {}, {
-  baseRows,
+  { expandPath = value => value, userRoot, programDataPath, configuration = {}, logger = {}, linkedChildren, isActiveRecording }: LibraryOptions<Database> = {}, {
+  baseRows, deliveryItem,
   includeFolderLinks = false,
   includeLinkGraph = true,
   includeUserData = true,
@@ -290,8 +291,14 @@ export async function loadLibrary<Database extends LibraryReadDatabase>(db: Data
   const scopedIds = items.filter(item => !sameId(item.Id, transientUserRoot?.Id)).map(item => item.Id);
   // One scoped observation avoids separate empty relation reads. Nonempty
   // relations still use their complete typed readers and native row order.
-  const relationTables: LibraryRelation[] = ['BaseItemProviders', 'AncestorIds', 'BaseItemMetadataFields', 'BaseItemTrailerTypes',
-    'BaseItemImageInfos', 'ItemValuesMap', 'PeopleBaseItemMap'];
+  // Static HLS and remux requests consume neither artwork nor metadata
+  // editing fields. Keep the complete visibility graph, version links and
+  // user track choices on every request. Dynamic providers keep full items.
+  const delivery = deliveryItem ? byId.get(idKey(deliveryItem)) : undefined;
+  const staticMedia = delivery?.SourceType === 'Library' && !delivery.IsFolder &&
+    (delivery.MediaType === 'Audio' || delivery.MediaType === 'Video') && !isActiveRecording?.(delivery);
+  const relationTables: LibraryRelation[] = ['BaseItemProviders', 'AncestorIds', 'ItemValuesMap', 'PeopleBaseItemMap'];
+  if (!staticMedia) relationTables.push('BaseItemMetadataFields', 'BaseItemTrailerTypes', 'BaseItemImageInfos');
   if (includeUserData) relationTables.push('UserData');
   // Every playback fragment gets a fresh scope. Observe links on that same
   // round trip, including incoming versions whose parent is outside the scope.

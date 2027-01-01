@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { defaultConfiguration } from '../../src/core/configuration-xml.js';
 import http from 'node:http';
 import { once } from 'node:events';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -16,6 +16,7 @@ import { createTestPlaybackService } from '../helpers/playback-service.ts';
 import { bindSourceRecord } from '../../src/library/media-streams.js';
 import { computeKeyframeSegments, formatHlsDurationTicks, hlsDurationUrlTicks, HlsService, hlsPlan, mainPlaylist, storedKeyframeData } from '../../src/playback/hls.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
+import { postgresTestRow } from '../database/postgres-fixture.ts';
 import { tableDefinition } from '../../src/database/model.js';
 import { createTestRuntime } from '../helpers/runtime.ts';
 import { createPlaybackState } from './runtime-state.ts';
@@ -170,6 +171,11 @@ test('stored keyframes drive the real HLS HTTP result on PostgreSQL', {
   try {
     database = await PostgresDatabase.open({ connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES, schema, create: true });
     await seed(database);
+    await database.insert('BaseItemMetadataFields', { ItemId: itemId, Id: 5 });
+    await database.insert('BaseItemImageInfos', postgresTestRow('BaseItemImageInfos', {
+      Id: randomUUID(), ItemId: itemId, ImageType: 0, Path: 'Z:\\Hls\\poster.jpg',
+      DateModified: '2026-01-02 12:00:00', Width: 320, Height: 180,
+    }));
     fixture = await extractionFixture({ '/source.mkv': Buffer.from(reference.media, 'base64') });
     fixture.identityMap = new IdentityAccessMap();
     fixture.identityMap.addPrefix({ identityRoot: 'Z:\\Hls', accessRoot: '/', style: 'windows', returnAccess: 'Isolated HTTP fixture.' });
@@ -187,9 +193,12 @@ test('stored keyframes drive the real HLS HTTP result on PostgreSQL', {
     const tables = () => reads.mock.calls.map(call => String(call.arguments[0]));
     assert.ok(!tables().includes('AttachmentStreamInfos'));
     assert.ok(!tables().includes('MediaSegments'));
+    assert.ok(!tables().includes('BaseItemMetadataFields'));
     const delivered = await Promise.all(projection.mock.calls.map(call => call.result));
     for (const playback of delivered) {
       const source = playback?.sources?.[0];
+      assert.deepEqual(playback?.item.ImageInfos, []);
+      assert.deepEqual(playback?.item.LockedFields, []);
       assert.ok(source?.MediaStreams?.length);
       assert.equal(Object.hasOwn(source, 'HasSegments'), false);
       assert.equal(Object.hasOwn(source, 'MediaAttachments'), false);
@@ -197,9 +206,13 @@ test('stored keyframes drive the real HLS HTTP result on PostgreSQL', {
     const signal = AbortSignal.abort();
     await assert.rejects(runtime.playback.hlsStream(itemId, 'segment', { ...options, signal, SegmentIndex: 1 }), { name: 'AbortError' });
     assert.equal(projection.mock.callCount(), 2);
-    const details = (await runtime.library.getPlaybackItemSources(itemId)).sources?.[0];
+    const complete = await runtime.library.getPlaybackItemSources(itemId);
+    const details = complete.sources?.[0];
     assert.ok(details && Object.hasOwn(details, 'HasSegments') && Object.hasOwn(details, 'MediaAttachments'));
     assert.ok(tables().includes('AttachmentStreamInfos'));
+    assert.ok(tables().includes('BaseItemMetadataFields'));
+    assert.deepEqual(complete.item.LockedFields, ['Name']);
+    assert.equal(complete.item.ImageInfos?.[0].Path, 'Z:\\Hls\\poster.jpg');
     assert.deepEqual(details.MediaStreams, delivered[0]?.sources?.[0].MediaStreams);
     reads.mock.restore();
     const server = http.createServer((request, response) => result.send(request, response));

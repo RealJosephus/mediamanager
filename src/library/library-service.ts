@@ -276,6 +276,7 @@ type LibraryStateDraft = BaseLibraryState & Partial<Omit<LibraryQueryState, keyo
 };
 export interface LibraryLoadOptions {
   baseRows?: readonly object[];
+  deliveryItem?: string;
   signal?: AbortSignal;
   includeUserData?: boolean;
   includeFolderLinks?: boolean;
@@ -806,7 +807,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }, { signal, readOnly: true, lockTimeoutMs: 250 });
   }
 
-  async load(db: PostgresDatabase, user: LibraryUser | null | undefined, { includeUserData = true, baseRows, signal,
+  async load(db: PostgresDatabase, user: LibraryUser | null | undefined, { includeUserData = true, baseRows, deliveryItem, signal,
     includeFolderLinks = false, includeLinkGraph = true, channelAccess, expandPath = this.options.expandPath }: LibraryLoadOptions = {}): Promise<LibraryQueryState> {
     if (baseRows === undefined) throw new TypeError('LibraryService.load requires SQL-scoped baseRows.');
     if (!this.options.userRoot && this.options.programDataPath) {
@@ -820,7 +821,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }
     const loadUserData = Boolean(user && includeUserData);
     const state: LibraryStateDraft = await loadLibrary<PostgresDatabase>(db, { ...this.options, expandPath }, {
-      baseRows, includeFolderLinks, includeLinkGraph, includeUserData: loadUserData, userId: user?.Id, signal,
+      baseRows, deliveryItem, includeFolderLinks, includeLinkGraph, includeUserData: loadUserData, userId: user?.Id, signal,
     });
     state.library = this;
     const storedRoot = userRootItem(state);
@@ -1134,8 +1135,9 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   }
 
   async #loadPostgresItemState(db: PostgresDatabase, ids: readonly string[], user: LibraryUser | null | undefined,
-    { includeUserData = true, includeFolderStats = true, navigationRows = [], signal }:
-      { includeUserData?: boolean; includeFolderStats?: boolean; navigationRows?: readonly NativeItemRow[]; signal?: AbortSignal } = {}): Promise<LibraryQueryState> {
+    { includeUserData = true, includeFolderStats = true, navigationRows = [], deliveryItem, signal }:
+      { includeUserData?: boolean; includeFolderStats?: boolean; navigationRows?: readonly NativeItemRow[];
+        deliveryItem?: string; signal?: AbortSignal } = {}): Promise<LibraryQueryState> {
     const loaded = await loadPostgresItemGraph(db, ids, { signal });
     const requestedIds = new Set(ids.map(idKey));
     const hasRequestedFolder = loaded.some(row => requestedIds.has(idKey(row.Id)) && row.IsFolder === true);
@@ -1145,7 +1147,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
     }
     const graphRows = [...new Map([...navigationRows, ...loaded].map(row => [idKey(row.Id), row])).values()];
     const itemRows = graphRows.filter(row => requestedIds.has(idKey(row.Id)));
-    const state = await this.load(db, user, { includeUserData, baseRows: graphRows, signal });
+    const state = await this.load(db, user, { includeUserData, baseRows: graphRows, deliveryItem, signal });
     if (user && includeUserData && includeFolderStats) {
       state.folderStats = await this.#folderStats(db,
         itemRows.filter(row => row.IsFolder === true).map(row => row.Id), user, state, { signal });
@@ -4925,12 +4927,14 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
   }
 
   async #readVisibleRecord<Result>(id: unknown, user: LibraryUser | null, embyClient: boolean,
-    project: (item: DtoItem, state: LibraryQueryState) => Result | PromiseLike<Result>, signal?: AbortSignal): Promise<Result> {
+    project: (item: DtoItem, state: LibraryQueryState) => Result | PromiseLike<Result>, signal?: AbortSignal,
+    projection: SourceProjection = 'details'): Promise<Result> {
     signal?.throwIfAborted();
     const requested = guid(id);
     return this.#runWithStates<Result>(async db => {
       const normalized = embyClient ? (await this.#embyAlbumFolders(db, user, [requested], signal)).get(idKey(requested)) ?? requested : requested;
-      const state = await this.#loadPostgresItemState(db, nonemptyId(normalized) ? [normalized] : [], user, { includeFolderStats: false, signal });
+      const state = await this.#loadPostgresItemState(db, nonemptyId(normalized) ? [normalized] : [], user, {
+        includeFolderStats: false, signal, deliveryItem: projection === 'delivery' ? normalized : undefined });
       const item = nonemptyId(normalized) ? state.byId.get(idKey(normalized)) : state.items.find(item => item.Type === 'UserRootFolder');
       const visible = item && (!user || await this.#postgresStandaloneVisible(db, item, user, state));
       if (!visible) throw libraryError(404, 'Item not found.');
@@ -4952,7 +4956,7 @@ export class LibraryService extends EventEmitter<LibraryEvents> {
       const sources = item.SourceType === 'LiveTV' || item.Type === 'LiveTvChannel'
         ? undefined : await this.#projectMediaSources(item, state, user, [], projection);
       return { item: this.#rememberRecord(item), sources };
-    }, signal);
+    }, signal, projection);
   }
 
   getPlaybackContext(id: unknown, { user = null, signal }: UserRequestOptions = {}) {
