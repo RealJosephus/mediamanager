@@ -11,6 +11,7 @@ import { jellyfinWebInputs } from '../../../../tools/validation/jellyfin-web-inp
 import { assertWebObservationsClean, createWebServerFixture, jellyfinWebObservationPolicy, serveWebClient, type WebLibrary } from '../../web-fixture.ts';
 import { startupProbes } from '../restart/network-probes.mts';
 import { recoveredWorkerError } from '../hls-playback.mts';
+import { observeLoginSockets } from './login-sockets.mts';
 
 type Fixture = Awaited<ReturnType<typeof createWebServerFixture>>;
 
@@ -170,6 +171,15 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
   }
   const socketEndpoint = fixture.origin.replace(/^http:/u, 'ws:') + '/socket';
   const credentials = new WeakMap<Page, string>();
+  const loginSockets = new WeakMap<Page, ReturnType<typeof observeLoginSockets>>();
+  const verifiedLoginDenials = new Set<number>();
+  function verifyLoginSockets(page: Page) {
+    const observer = loginSockets.get(page), token = credentials.get(page);
+    assert.ok(observer && token);
+    const denials = observer.verify(token);
+    for (const index of denials) verifiedLoginDenials.add(index);
+    return { anonymousDenials: denials.length, keepAlive: true };
+  }
   const reconnects = new Map<WebSocket, { id: string; handshake?: 'starting' | 'ready' }>();
   const restart = { offlineAttempts: 0, offlineReads: [] as string[], authenticated: new Set<string>() };
   const starting = new WeakSet<Request>();
@@ -197,6 +207,8 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
   }
   async function openLogin(id: string, origin = fixture.origin) {
     const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
+    const sockets = observeLoginSockets(page, origin);
+    loginSockets.set(page, sockets);
     observe?.(page, id);
     // Installing packages also uses service worker notifications on an empty library.
     await page.context().grantPermissions(['notifications'], { origin: client.origin });
@@ -236,6 +248,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     page.on('console', message => {
       if (message.type() !== 'error') return;
       const text = message.text();
+      sockets.consoleError(text, consoleErrors.length);
       observeReconnect?.(page, text, consoleErrors.length);
       if (page === leaving && logoutRequests.size && text === 'Failed to load resource: the server responded with a status of 401 (Unauthorized)'
         && message.location().url.startsWith(fixture.origin + '/')) {
@@ -373,7 +386,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     frames: String(failureProperty(entry, 'stack')).split('\n').filter(line => /^\s+at /u.test(line)),
   }));
   return { fixture, client, page, userRequest, sessionId, responses, openLogin, signIn, signInAt, waitForQueryExpiry, observeRestart, observeSignOut, verifyParentalMusic,
-    runtimeFailures,
+    runtimeFailures, verifyLoginSockets,
     check(details: Record<string, unknown>,
     expectedMissingResource?: string) {
     const runtimeErrors = runtimeFailures();
@@ -382,7 +395,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     const remaining = [...rejectedPaths], interrupted = [...restart.offlineReads];
     verifyReconnects?.();
     const unexpected = consoleErrors.filter((entry, index) => {
-      if (deniedReconnects.has(index)) return false;
+      if (verifiedLoginDenials.has(index) || deniedReconnects.has(index)) return false;
       if (verifiedMusic.has(index) || !probes.unverified(entry)) return false;
       const hls = hlsErrors.get(index);
       if (hls && recoveredWorkerError(hls)) return false;

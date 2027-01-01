@@ -25,7 +25,7 @@ for (const mode of ['wma', 'audio-transcode', 'remux', 'video-transcode'] as con
 }
 
 async function comparePlayback(t: test.TestContext, mode: 'wma' | 'audio-transcode' | 'remux' | 'video-transcode') {
-  const { fixture, page, signInAt, check } = await administrator(t, undefined, mode);
+  const { fixture, page, signInAt, verifyLoginSockets, check } = await administrator(t, undefined, mode);
   const media = fixture.media;
   assert.ok(media?.filename && media.item?.Id);
   const music = mode === 'wma';
@@ -123,7 +123,8 @@ async function comparePlayback(t: test.TestContext, mode: 'wma' | 'audio-transco
     t.diagnostic(JSON.stringify({ mode, playbackReads: reads('playback') }));
     assert.deepEqual(actual.protocol, expected.protocol);
     assert.equal(await digest(), original.sha256);
-    check({ mode, input: original, actual: actual.protocol, expected: expected.protocol });
+    const sockets = { postgres: verifyLoginSockets(page), designated: verifyLoginSockets(reference.page) };
+    check({ mode, input: original, actual: actual.protocol, expected: expected.protocol, sockets });
     await reference.page.close();
   } finally {
     try {
