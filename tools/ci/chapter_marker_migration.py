@@ -224,7 +224,16 @@ def verify_skipper_sources(command, pg, work, original, movie, storage, username
         assert changed.rowcount == 1
         index = db.execute("SELECT coalesce(max(ChapterIndex),-1)+1 FROM Chapters3 WHERE ItemId=?", (emby_item,)).fetchone()[0]
         db.execute("INSERT INTO Chapters3(ItemId,ChapterIndex,MarkerType,StartPositionTicks,Name) VALUES(?,?,3,95000001,'Credits Start')", (emby_item,index))
-    exchange("import",native_emby,native_jellyfin,"marker_skipper_native_return","--credits-end","runtime")
+    returned_schema = "marker_skipper_native_return"
+    exchange("import",native_emby,native_jellyfin,returned_schema,"--credits-end","runtime")
+    # A fresh import owns a PostgreSQL catalog. Materialize the native
+    # SQLite catalog only when the original Jellyfin process takes over.
+    returned_db = native_jellyfin / "data/data/jellyfin.db"
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        assert not Path(str(returned_db) + suffix).exists(), suffix
+    assert command("export-jellyfin", "--output", returned_db, *pg(returned_schema))["verified"]
+    with closing(sqlite3.connect(returned_db)) as db:
+        assert db.execute("SELECT RunTimeTicks FROM BaseItems WHERE Id=?", (movie,)).fetchall() == [(runtime,)]
     with closing(sqlite3.connect(native_jellyfin/"data/data/introskipper/introskipper-v2.db")) as db, db:
         assert db.execute("SELECT EndTicks,Source FROM Segments WHERE Id='76968930-36BC-4736-BC3F-33E753020064'").fetchone() == (end+23,5)
         assert db.execute("SELECT StartTicks,EndTicks,Source FROM Segments WHERE ItemId=? AND Type=1 AND State=0", (movie,)).fetchone() == (95000001,runtime,5)
