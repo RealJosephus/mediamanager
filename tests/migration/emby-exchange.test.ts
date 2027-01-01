@@ -180,6 +180,64 @@ test('Emby image records preserve ticks, opaque fields and ordering across path 
   });
 });
 
+test('manual sort titles survive edits and clears independently of normalized sort keys', async t => {
+  const fixture = await exchangeFixture(t);
+  fixture.emby.exec('ALTER TABLE MediaItems ADD COLUMN ForcedSortName TEXT');
+  fixture.emby.prepare('INSERT INTO MediaItems(Id,guid,type,Name,SortName,ForcedSortName) VALUES(1,?,5,?,?,?)')
+    .run(toBlob(exchangeId(1)), 'Ridge walk', 'ete 02', 'Été 02');
+  const original = await stoppedEmby(fixture);
+  const step = (direction: 'import' | 'export', source: string, name: string, template?: string) =>
+    exchange(testDouble<NonNullable<Parameters<typeof exchange>[0]>>({ direction, source, output: path.join(fixture.directory, name), template }));
+  const inspect = (root: string, type: 'jellyfin' | 'emby') => withCatalog(root, type, db => {
+    const table = type === 'emby' ? 'MediaItems' : 'BaseItems';
+    const record = db.prepare('SELECT SortName,ForcedSortName FROM ' + table + " WHERE Name='Ridge walk'").get();
+    assert.ok(record);
+    return [record.SortName, record.ForcedSortName];
+  });
+  const imported = await step('import', original, 'initial');
+  assert.deepEqual(inspect(imported.output, 'jellyfin'), ['ete 02', 'Été 02']);
+  withCatalog(imported.output, 'jellyfin', db =>
+    db.exec("UPDATE BaseItems SET SortName='crete 03', ForcedSortName='Crête 03' WHERE Name='Ridge walk'"));
+  const returned = await step('export', imported.output, 'edited', original);
+  assert.deepEqual(inspect(returned.output, 'emby'), ['crete 03', 'Crête 03']);
+  assert.deepEqual(inspect(original, 'emby'), ['ete 02', 'Été 02']);
+  withCatalog(returned.output, 'emby', db => db.exec("UPDATE MediaItems SET SortName='ridge walk', ForcedSortName=NULL WHERE Id=1"));
+  const cleared = await step('import', returned.output, 'cleared');
+  assert.deepEqual(inspect(cleared.output, 'jellyfin'), ['ridge walk', null]);
+  // Both edits have the same normalized key. Comparing just that key
+  // would incorrectly report success and erase one editor's spelling.
+  withCatalog(cleared.output, 'jellyfin', db =>
+    db.exec("UPDATE BaseItems SET SortName='ete', ForcedSortName='Été' WHERE Name='Ridge walk'"));
+  withCatalog(returned.output, 'emby', db => db.exec("UPDATE MediaItems SET SortName='ete', ForcedSortName='ETE' WHERE Id=1"));
+  const conflict = await step('export', cleared.output, 'conflicting', returned.output);
+  assert.ok(conflict.conflicts > 0);
+  assert.deepEqual(inspect(conflict.output, 'emby'), ['ete', 'ETE']);
+  const receipt = JSON.parse(await readFile(conflict.report, 'utf8'));
+  assert.ok(receipt.issues.some((issue: { status: string; field: string }) =>
+    issue.status === 'conflict' && issue.field === 'ForcedSortName'));
+});
+
+test('a catalog without a manual sort column keeps its key and reports the unapplied title', async t => {
+  const fixture = await exchangeFixture(t);
+  fixture.emby.prepare('INSERT INTO MediaItems(Id,guid,type,Name,SortName) VALUES(1,?,5,?,?)')
+    .run(toBlob(exchangeId(1)), 'Ridge walk', 'ridge walk');
+  const original = await stoppedEmby(fixture);
+  const imported = await exchange(testDouble<NonNullable<Parameters<typeof exchange>[0]>>({
+    direction: 'import', source: original, output: path.join(fixture.directory, 'initial'),
+  }));
+  withCatalog(imported.output, 'jellyfin', db =>
+    db.exec("UPDATE BaseItems SET SortName='ete', ForcedSortName='Été' WHERE Name='Ridge walk'"));
+  const exported = await exchange(testDouble<NonNullable<Parameters<typeof exchange>[0]>>({
+    direction: 'export', source: imported.output, template: original, output: path.join(fixture.directory, 'unrepresentable'),
+  }));
+  const receipt = JSON.parse(await readFile(exported.report, 'utf8'));
+  assert.ok(receipt.issues.some((issue: { status: string; field: string }) =>
+    issue.status === 'origin-only' && issue.field === 'ForcedSortName'));
+  withCatalog(exported.output, 'emby', db => {
+    assert.equal(db.prepare('SELECT SortName FROM MediaItems WHERE Id=1').get()?.SortName, 'ridge walk');
+  });
+});
+
 test('field locks exchange by name without erasing unrecognized native or Emby values', async t => {
   const fixture = await exchangeFixture(t);
   fixture.emby.prepare('INSERT INTO MediaItems(Id,guid,type,Name,LockedFields) VALUES(1,?,5,?,?)')

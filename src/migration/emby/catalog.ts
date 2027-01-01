@@ -155,6 +155,9 @@ function baseItem(row: NativeRow, type: ItemRecord['type'], peer: ExchangeRow | 
   const item: ItemRecord = { ...shape, type, Providers: [], LockedFields: [], Images: [], Members: [], People: [], Chapters: [],
     Streams: [], Artists: [], AlbumArtists: [], Genres: [], Studios: [], Tags: [] };
   fields(row, scalarFields, item, peer);
+  // The display value entered in the editor is distinct from the generated
+  // sort key. Keep it sparse so untouched catalogs keep their serialized shape.
+  if (row.ForcedSortName != null) item.ForcedSortName = nativeText(row.ForcedSortName);
   return item;
 }
 function register<K, V>(map: Map<K, V>, key: K, value: V) {

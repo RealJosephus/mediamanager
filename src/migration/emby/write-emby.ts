@@ -390,6 +390,7 @@ export async function writeEmby(database: EmbyWriterDatabase, changes: Iterable<
   source: EmbyWriteSource, report: ExchangeReport, root: string,
   { retainRowBaseline, retainFieldBaseline, store, subtitleGrants, imagePaths }: EmbyWriteOptions = {}) {
   const db = withWriteStatements(database);
+  const manualSort = schemaColumns(db, 'MediaItems').has('ForcedSortName');
   const ids = catalogMap<string, EmbyInteger>(store), userIds = catalogMap<string, EmbyInteger>(store);
   for (const [id, row] of catalog.items) ids.set(id, embyInteger(row.Id));
   for (const [id, row] of catalog.users) userIds.set(id, embyInteger(row.Id));
@@ -516,7 +517,12 @@ export async function writeEmby(database: EmbyWriterDatabase, changes: Iterable<
     }
     for (const field of fields) {
       if (field === 'Name' || field === 'type') continue;
-      if (scalarFields.includes(field) || field === 'Container' || field === 'IndexNumberEnd')
+      if (!manualSort && (field === 'ForcedSortName' || field === 'SortName' && fields.includes('ForcedSortName'))) {
+        retainFieldBaseline?.(key, field);
+        report('origin-only', 'item', id, field, 'The target has no separate manual sort title column.');
+        continue;
+      }
+      if (scalarFields.includes(field) || field === 'Container' || field === 'IndexNumberEnd' || field === 'ForcedSortName')
         patch[field] = sqliteValue(field, value[field]);
       else if (dateFields.includes(field)) patch[field] = value[field] == null ? null : exactInteger(value[field]);
       else if (['ParentId', 'SeriesId'].includes(field)) {

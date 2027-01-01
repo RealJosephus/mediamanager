@@ -19,6 +19,7 @@ const columns: Readonly<Record<string, readonly string[] | undefined>> = {
     'ProviderIds',
     'Images',
     'LockedFields',
+    'ForcedSortName',
     ...scalarFields,
     ...dateFields,
   ],

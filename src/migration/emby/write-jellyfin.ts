@@ -558,7 +558,7 @@ export async function writeJellyfin(database: WriterDatabase, changes: Iterable<
       }
     }
     for (const field of fields) {
-      if (scalarFields.includes(field) || field === 'Album') patch[field] = sqliteValue(field, value[field]);
+      if (scalarFields.includes(field) || field === 'Album' || field === 'ForcedSortName') patch[field] = sqliteValue(field, value[field]);
       else if (dateFields.includes(field)) patch[field] = fromSeconds(value[field]);
       else if (['ParentId', 'SeriesId'].includes(field)) patch[field] = knownParent(db, resolveOptionalItemId(value[field], storedItemId));
       else if (field === 'type') patch.Type = value.type;

@@ -134,6 +134,11 @@ export function* changedRows(source: ExchangeRows, target: ExchangeRows, baseSou
       continue;
     }
     const changed: string[] = [];
+    // A missing sparse title is an explicit clear only after this endpoint
+    // previously supplied a manual title. Never clear a target-only value.
+    if (kind === 'item' && before?.ForcedSortName != null && value.ForcedSortName == null && current.ForcedSortName != null) {
+      value = { ...value, ForcedSortName: null };
+    }
     for (const name of Object.keys(value)) {
       if (!writable(name)) continue;
       if (name === 'Providers') {

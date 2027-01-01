@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { startProductionInstance } from '../../src/main.js';
 import { nativeTextBytes } from '../../src/database/native-text.js';
+import { sortName } from '../../src/library/dto.js';
 import { DatabaseSync } from 'node:sqlite';
 import { cloneDirectory } from '../../src/migration/emby/files.js';
 import { runEmby } from '../database/emby.ts';
@@ -483,6 +484,8 @@ async function verifySettingsRoundtrip() {
   const source = path.join(root, 'settings-source'), template = path.join(root, 'settings-template');
   const manager = path.join(root, 'settings-manager'), target = path.join(root, 'settings-target');
   const back = path.join(root, 'settings-back'), schema = 'migration_settings';
+  const firstSort = 'Été 02 · Aube', editedSort = 'Hiver 03 · Crête';
+  const detail = () => call('/Users/' + adminId + '/Items/' + wireId);
   const users: { name: string; flag?: string; duplicate?: boolean; id?: string; raw?: string }[] = [
     { name: 'IdLayout', flag: 'true' },
     { name: 'LegacyMissing' },
@@ -492,11 +495,27 @@ async function verifySettingsRoundtrip() {
   await cloneDirectory(original, source);
   await host(source, async () => {
     await login();
+    const audio = await detail();
+    assert.equal(audio.Id, wireId);
+    await call('/Items/' + wireId, 'POST', { ...audio, ForcedSortName: firstSort, SortName: firstSort, LockData: true });
+    assert.equal((await detail()).ForcedSortName, firstSort);
     for (const user of users) {
       user.id = (await call('/Users/New', 'POST', { Name: user.name })).Id;
       await call('/Users/' + user.id + '/Password', 'POST', { NewPw: pw });
     }
   });
+  const nativeCatalog = new DatabaseSync(path.join(source, 'data/library.db'), { readOnly: true });
+  try {
+    const statement = nativeCatalog.prepare('SELECT * FROM MediaItems WHERE Id=?');
+    statement.setReadBigInts(true);
+    const row = statement.get(wireId);
+    assert.ok(row);
+    // Report storage layout only. Never log the native row or an account document.
+    const extra = nativeCatalog.prepare('SELECT t.Name FROM ItemExtradata e JOIN ItemExtradataTypes t ' +
+      'ON t.ExtradataTypeId=e.ExtradataTypeId WHERE e.ItemId=? AND instr(CAST(e.Value AS TEXT),?)>0').all(wireId, firstSort);
+    console.log(JSON.stringify({ version: receipt.version, sortColumns: Object.keys(row).filter(name => /sort/i.test(name)),
+      exactColumns: Object.keys(row).filter(name => String(row[name]).includes(firstSort)), extra: extra.map(value => value.Name) }));
+  } finally { nativeCatalog.close(); }
   await runEmby('import', [...flags(source, manager, schema), '--mount-contract', contractFile,
     '--admin-user', username, '--admin-password-env', 'MM_TEST_ADMIN'], env);
   await cloneDirectory(source, template);
@@ -563,6 +582,11 @@ async function verifySettingsRoundtrip() {
     '<SaveLocalMetadata note="keep">true</SaveLocalMetadata><PathInfos version="2">' + preservedPath +
     '<extension:ExtraInfo/><MediaPathInfo><Path>' + extra + '</Path></MediaPathInfo></PathInfos></LibraryOptions>');
   await postgres(schema, async db => {
+    const audio = (await db.rows('BaseItems', { where: { Id: item } }))[0];
+    assert.equal(audio.ForcedSortName, firstSort);
+    const key = sortName({ Type: 'Audio', Name: 'Round trip', ForcedSortName: editedSort });
+    assert.ok(key && key !== editedSort);
+    await db.update('BaseItems', { Id: item }, { ForcedSortName: editedSort, SortName: key });
     for (const user of users) await db.update('Users', { Id: nativeGuid(user.id) },
       { Username: 'Renamed' + user.name, NormalizedUsername: ('Renamed' + user.name).toUpperCase() });
   });
@@ -598,16 +622,20 @@ async function verifySettingsRoundtrip() {
       if (user.flag !== 'true') assert.equal(session.User.Policy.EnableMediaPlayback, false);
     }
     await login();
+    assert.equal((await detail()).ForcedSortName, editedSort);
   });
   const replacement = path.join(root, 'settings-replacement');
   await mkdir(replacement);
   embyOptions(target, (current: string) => JSON.stringify({ ...JSON.parse(current), SaveLocalMetadata: false,
     PathInfos: [{ Path: replacement }, { Path: media }] }));
   await runEmby('import', [...flags(target, back, schema + '_back'), '--mount-contract', contractFile], env);
+  await postgres(schema + '_back', async db => {
+    assert.equal((await db.rows('BaseItems', { where: { Id: item } }))[0].ForcedSortName, editedSort);
+  });
   const xmlBack = await readFile(path.join(back, 'data/root/default/Exchange/options.xml'), 'utf8');
   assert.ok(xmlBack.includes(keptXml) && xmlBack.includes(preservedPath), xmlBack);
   assert.ok(xmlBack.includes('<SaveLocalMetadata note="keep">false</SaveLocalMetadata>') &&
     xmlBack.includes('<PathInfos version="2">') && xmlBack.includes('<extension:ExtraInfo/>'), xmlBack);
   assert.ok(xmlBack.indexOf(replacement) < xmlBack.indexOf(preservedPath) && !xmlBack.includes(extra), xmlBack);
-  return { accountBytes: true, legacyPolicyAndPassword: true, ambiguousName: true, jsonAndXmlOptions: true };
+  return { accountBytes: true, legacyPolicyAndPassword: true, ambiguousName: true, jsonAndXmlOptions: true, manualSortTitle: true };
 }
