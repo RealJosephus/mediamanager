@@ -37,6 +37,7 @@ test('a full migration volume after approval preserves both the stopped source a
   docker('run', '--rm', '--network=none', '--read-only', '--user', uid + ':' + gid, '--cap-drop=ALL',
     '--security-opt=no-new-privileges', '--tmpfs', '/tmp:rw,nosuid,nodev', '--env', 'HOME=/tmp',
     '--tmpfs', '/limited:rw,nosuid,nodev,size=8388608,mode=0700,uid=' + uid + ',gid=' + gid,
+    '--tmpfs', '/receipt:rw,nosuid,nodev,size=65536,mode=0700,uid=' + uid + ',gid=' + gid,
     '--workdir', '/server', ...server(), runtime, '/usr/local/bin/node', 'tools/ci/full-migration.ts');
 });
 

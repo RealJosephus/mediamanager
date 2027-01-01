@@ -357,6 +357,16 @@ export async function getNativeEnvelope(database: Pick<SqliteTransferDatabase, '
   return { ...value, sqliteSequence };
 }
 
+// SQLITE_FULL can roll the transaction back itself. A second ROLLBACK
+// would hide the disk failure from both the local operator and SSH sender.
+function rollbackSqliteWrite(database: DatabaseSync, failure: unknown): never {
+  if (database.isTransaction) {
+    try { database.exec('ROLLBACK'); }
+    catch (cleanup) { throw failureAggregate(failure, [cleanup], 'SQLite write and rollback failed'); }
+  }
+  throw failure;
+}
+
 export async function createSqliteTarget(filename: string, input: unknown): Promise<SqliteDatabase & { migrationFileIdentity: FileIdentity }> {
   const envelope = validateNativeEnvelope(input);
   let reserved: FileHandle | undefined;
@@ -372,7 +382,7 @@ export async function createSqliteTarget(filename: string, input: unknown): Prom
       database.exec('BEGIN');
       installNativeEnvelopeSchema(database, envelope.ddl);
       database.exec('COMMIT');
-    } catch (failure) { database.exec('ROLLBACK'); throw failure; }
+    } catch (failure) { rollbackSqliteWrite(database, failure); }
     await assertNamedFileIdentity(filename, identity, 'Initialized migration target');
     database.close();
     database = undefined;
@@ -1020,9 +1030,7 @@ export async function buildReceivedSqlite(filename: string, input: NativeEnvelop
         if (target.database.prepare('PRAGMA foreign_key_check').get()) throw new Error('Target foreign key violations');
         target.database.exec('COMMIT');
         return transferResult(tables, envelope);
-      } finally {
-        if (target.database.isTransaction) target.database.exec('ROLLBACK');
-      }
+      } catch (failure) { return rollbackSqliteWrite(target.database, failure); }
     });
   }, [() => lease.release()], 'SQLite receipt and lease release failed');
 }
