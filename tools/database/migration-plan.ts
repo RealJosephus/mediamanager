@@ -331,6 +331,14 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
 
 type Plan = Awaited<ReturnType<typeof planMigration>>;
 
+// Do not take a live server offline for a review that is already stale.
+// The cold pass is still authoritative for changes while requests drain.
+export async function revalidateMigration(args: MigrationOptions, original: Input, saved: Plan, env: NodeJS.ProcessEnv) {
+  const plan = await planMigration(args, original, env);
+  if (generation(saved) !== generation(plan)) reject('changed');
+  return plan;
+}
+
 // No writes or PostgreSQL shutdown here. Repeat the full inventory when the
 // service is cold, before sealing the writer or touching the destination.
 export async function verifyMigrationDestination(plan: Plan, env = process.env) {
@@ -522,8 +530,7 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
   adminVerifier?: string, startup = false, beforeWrite?: () => Promise<void>) {
   if (input.confirm !== true || input.maintenance !== true || saved.metadataMode === 'reuse' && input.exclusive !== true)
     reject('confirm');
-  const plan = await planMigration(args, original, env);
-  if (generation(saved) !== generation(plan)) reject('changed');
+  const plan = await revalidateMigration(args, original, saved, env);
   reviewEmptyFolders(plan, input);
   await beforeWrite?.();
   const { direction, command } = plan;

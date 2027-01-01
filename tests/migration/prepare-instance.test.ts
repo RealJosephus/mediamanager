@@ -423,18 +423,25 @@ test('migration review is bound to the operator and refuses replay, disconnectio
   const retry = await request({ ...review, stopped: true });
   const file = path.join(root, 'config/system.xml');
   await writeFile(file, (await readFile(file, 'utf8')).replace('MediaManager', 'Changed'));
-  const execute = { ...submit, id: retry.id, confirm: true };
+  const stale = await migration.request('operator', { ...submit, id: retry.id, confirm: true });
+  assert.deepEqual(stale.body, { problem: 'changed' });
+  assert.equal(stale.restart, undefined);
+  assert.equal((await request(status)).state, 'idle');
+  assert.equal(await exists(plan.output), false);
+  const current = await request({ ...review, stopped: true });
+  const execute = { ...submit, id: current.id, confirm: true };
   const next = await migration.request('operator', execute);
   assert.ok(next.restart);
   assert.equal((await request(execute)).problem, 'active');
   next.restart.commit();
   next.restart.cancel();
+  await writeFile(image, 'changed during shutdown');
   await migration.beforeStart();
   const state = await request(status);
   assert.equal(state.state, 'failed');
   assert.equal(state.problem, 'changed');
   assert.equal(await exists(plan.output), false);
-  await request({ action: 'acknowledge', id: retry.id });
+  await request({ action: 'acknowledge', id: current.id });
   const options = { '--workspace': workspace, '--jellyfin': root };
   const fields = { ...review, stopped: true };
   const recoveryPlan = await planMigration(options, fields, environment);
@@ -567,9 +574,19 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
     { password, repeat: password }, { verifier: local.verifier }, { users: {} }])
     assert.deepEqual((await control.request(setup, { ...automatic, ...extra })).body, { problem: 'request' });
   assert.deepEqual((await control.request('setup:another', automatic)).body, { problem: 'changed' });
-  const approved = await control.request(setup, automatic);
+  const poster = path.join(source, 'metadata/library/private-poster.jpg');
+  await rename(poster, path.join(fixture.directory, 'previous.jpg'));
+  await writeFile(poster, 'new artwork');
+  const changedArtwork = await control.request(setup, automatic);
+  assert.deepEqual(changedArtwork.body, { problem: 'changed' });
+  assert.equal(changedArtwork.restart, undefined);
+  assert.equal(await exists(start.plan.output), false);
+  const revised = (await control.request(setup, review)).body as { id: string };
+  assert.notEqual(revised.id, start.id);
+  const approved = await control.request(setup, { ...automatic, id: revised.id });
   assert.ok(approved.restart);
   approved.restart.cancel();
+  assert.deepEqual((await control.request(setup, { ...automatic, id: revised.id })).body, { problem: 'changed' });
   assert.deepEqual((await control.request(setup, automatic)).body, { problem: 'changed' });
   for (const name of ['Reader', 'Inactive', 'Viewer']) {
     const ordinary = (await control.request('session', review, { ...local, name })).body as { plan: { currentOwner?: string } };
