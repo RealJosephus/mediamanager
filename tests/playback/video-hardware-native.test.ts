@@ -31,6 +31,31 @@ const capabilities = {
 const hdr10 = { Codec: 'hevc', Profile: 'Main 10', BitDepth: 10, PixelFormat: 'yuv420p10le',
   ColorPrimaries: 'bt2020', ColorSpace: 'bt2020nc', ColorTransfer: 'smpte2084' };
 
+test('hardware quantization follows the codec and encoder version independently of rate control', () => {
+  const command = (encoder: string, version: string | null, bitrate = 0, hls = false) =>
+    videoArguments({ encoder, codec: encoder.split('_')[0], bitrate }, { version, hls, segmentLength: 3 }).slice(2);
+  const header = ['-header_insertion_mode', 'gop'];
+  for (const hls of [false, true]) {
+    const args = (encoder: string) => command(encoder, '8.1.3', 0, hls);
+    assert.deepEqual(args('h264_amf'), ['-quality', 'speed', '-vbaq', '1']);
+    assert.deepEqual(args('hevc_amf'), ['-quality', 'speed', '-vbaq', '1', ...header, '-gops_per_idr', '1']);
+    assert.deepEqual(args('av1_amf'), ['-quality', 'speed', '-aq_mode', 'caq', ...header]);
+    assert.deepEqual(args('h264_nvenc'), ['-preset', 'p1']);
+    for (const codec of ['hevc', 'av1'])
+      assert.deepEqual(args(codec + '_nvenc'), ['-preset', 'p1', '-spatial-aq', '1', '-aq-strength', '15']);
+    for (const codec of ['h264', 'hevc']) {
+      assert.deepEqual(args(codec + '_qsv'), ['-preset', 'veryfast', '-mbbrc', '1']);
+      assert.equal(command(codec + '_qsv', '8.1.3', 2000000, hls).filter(arg => arg === '-mbbrc').length, 1);
+    }
+    assert.deepEqual(args('av1_qsv'), ['-preset', 'veryfast']);
+  }
+  for (const version of [null, '7.0.2'])
+    assert.deepEqual(command('av1_amf', version), ['-quality', 'speed', ...header]);
+  assert.deepEqual(command('av1_amf', '7.1'), ['-quality', 'speed', '-aq_mode', 'caq', ...header]);
+  assert.deepEqual(command('h264_amf', '8.1.3', 3236780, true), ['-quality', 'speed', '-vbaq', '1',
+    '-rc', 'cbr', '-qmin', '0', '-qmax', '32', '-b:v', '3236780', '-maxrate', '3236780', '-bufsize', '6473560']);
+});
+
 test('Intel low-power flags apply only to the configured output codec and supported hardware encoder', () => {
   for (const codec of ['h264', 'hevc']) {
     for (const [type, vaapiDriver, intel] of [['qsv', null, true], ['vaapi', 'iHD', true], ['vaapi', 'i965', true],

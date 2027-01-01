@@ -756,12 +756,19 @@ export function videoArguments(plan: VideoPlan, { hls = false, event = false, se
     const crf = Number(plan.crf);
     args.push('-preset', presetIndex < 0 ? 'veryfast' : preset, '-crf', String(crf >= 0 && crf <= 51 ? plan.crf : plan.crfDefault));
   } else if (plan.encoder === 'libsvtav1') args.push('-preset', String(presetIndex < 0 ? 10 : presetIndex + 5));
-  else if (plan.encoder.endsWith('_nvenc')) args.push('-preset', 'p' + (presetIndex < 0 ? 1 : Math.max(1, 7 - presetIndex)));
-  else if (plan.encoder.endsWith('_qsv')) args.push('-preset', presetIndex >= 0 && presetIndex < 7 ? preset : 'veryfast');
-  else if (plan.encoder.endsWith('_vaapi') && plan.vaapiDriver === 'iHD' && presetIndex >= 0) args.push('-compression_level', String(Math.min(7, 1 + presetIndex)));
+  else if (plan.encoder.endsWith('_nvenc')) {
+    args.push('-preset', 'p' + (presetIndex < 0 ? 1 : Math.max(1, 7 - presetIndex)));
+    // Keep H.264 usable on first-generation Maxwell.
+    if (plan.codec === 'hevc' || plan.codec === 'av1') args.push('-spatial-aq', '1', '-aq-strength', '15');
+  } else if (plan.encoder.endsWith('_qsv')) {
+    args.push('-preset', presetIndex >= 0 && presetIndex < 7 ? preset : 'veryfast');
+    if (plan.codec === 'h264' || plan.codec === 'hevc') args.push('-mbbrc', '1');
+  } else if (plan.encoder.endsWith('_vaapi') && plan.vaapiDriver === 'iHD' && presetIndex >= 0) args.push('-compression_level', String(Math.min(7, 1 + presetIndex)));
   else if (plan.encoder.endsWith('_videotoolbox')) args.push('-prio_speed', presetIndex >= 0 && presetIndex <= 3 ? '0' : '1');
   else if (plan.encoder.endsWith('_amf')) {
     args.push('-quality', presetIndex < 0 || presetIndex > 3 ? 'speed' : presetIndex === 3 ? 'balanced' : 'quality');
+    if (plan.codec === 'h264' || plan.codec === 'hevc') args.push('-vbaq', '1');
+    else if (plan.codec === 'av1' && encoderVersionAtLeast(version, 7, 1)) args.push('-aq_mode', 'caq');
     if (plan.codec === 'hevc' || plan.codec === 'av1') args.push('-header_insertion_mode', 'gop');
     if (plan.codec === 'hevc') args.push('-gops_per_idr', '1');
   }
@@ -772,7 +779,6 @@ export function videoArguments(plan: VideoPlan, { hls = false, event = false, se
     else if (plan.encoder === 'libsvtav1') args.push('-b:v', rate, '-bufsize', buffer);
     else if (plan.encoder.endsWith('_videotoolbox')) args.push('-b:v', rate, '-qmin', '-1', '-qmax', '-1');
     else if (plan.encoder.endsWith('_qsv')) {
-      if (plan.codec === 'h264' || plan.codec === 'hevc') args.push('-mbbrc', '1');
       const factor = plan.codec === 'h264' && plan.requestedLevel != null && plan.requestedLevel !== ''
         && Number(plan.requestedLevel) < 51 ? 1 : 2;
       args.push('-b:v', rate, '-maxrate', String(bitrate + 1), '-rc_init_occupancy', String(bitrate * factor), '-bufsize', String(bitrate * 2 * factor));
