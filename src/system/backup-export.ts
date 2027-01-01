@@ -8,6 +8,7 @@ import type { SystemBackups } from './backups.js';
 
 type Catalog = Awaited<ReturnType<SystemBackups['list']>>;
 type Directory = { path: string; device: string; inode: string };
+type ExportMode = 'copy' | 'verify';
 const conflict = () => Object.assign(new Error('The reviewed backup or export destination changed.'), { status: 409 });
 const sameFile = (a: BigIntStats, b: BigIntStats) => a.dev === b.dev && a.ino === b.ino;
 const sameDirectory = (a: Directory, b: Directory) =>
@@ -102,13 +103,13 @@ export async function createBackupExport(backups: Pick<SystemBackups, 'directory
       ...target && { Target: target.path, SameVolume: devices.originals.includes(target.device) || target.device === devices.local } };
     return { archives, target, details, revision: { archives, target, devices, details } };
   }
-  async function copy(name: string, check: (revision: Awaited<ReturnType<typeof review>>['revision']) => void, signal: AbortSignal) {
+  async function archive(mode: ExportMode, name: string, check: (revision: Awaited<ReturnType<typeof review>>['revision']) => void, signal: AbortSignal) {
     const { archives, target, revision } = await review();
     check(revision);
     if (!target) throw conflict();
     const record = archives.find(entry => path.basename(entry.manifest.Path) === name);
     if (!record || !/^[^:/\\\0\r\n]+\.zip$/iu.test(name)) throw conflict();
-    try { return await copyArchive(target, record, name, signal, destination); }
+    try { return await copyArchive(target, record, name, signal, destination, mode); }
     catch (error) {
       const code = failureProperty(error, 'code');
       if (code === 'ENOSPC' || code === 'EDQUOT') throw Object.assign(new Error('Insufficient backup storage.'), { status: 507 });
@@ -119,11 +120,11 @@ export async function createBackupExport(backups: Pick<SystemBackups, 'directory
       throw error;
     }
   }
-  return { review, copy };
+  return { review, archive };
 }
 
 async function copyArchive(target: Directory, record: Catalog[number], name: string, signal: AbortSignal,
-  destination: () => Promise<Directory>) {
+  destination: () => Promise<Directory>, mode: ExportMode) {
   const filename = record.manifest.Path;
   const output = path.join(target.path, name);
   const temporary = path.join(target.path, '.' + randomUUID() + '.partial');
@@ -139,6 +140,9 @@ async function copyArchive(target: Directory, record: Catalog[number], name: str
     const existing = await fs.lstat(output, { bigint: true }).catch(error => {
       if (failureProperty(error, 'code') !== 'ENOENT') throw error;
     });
+    // Recover a lost response by reading both files. Only an explicit copy
+    // can open a temporary file or publish a missing destination.
+    if (!existing && mode !== 'copy') throw Object.assign(new Error('No published backup copy.'), { status: 404 });
     if (existing && (!existing.isFile() || existing.size !== info.size || sameFile(existing, info))) throw conflict();
     await requireTarget();
     // A repeat checks the previous receipt against both files. Never truncate

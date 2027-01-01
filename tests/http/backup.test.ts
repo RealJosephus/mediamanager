@@ -409,25 +409,44 @@ test('a reviewed backup copies to an operator mount once and survives conflictin
   assert.equal(current.body.ArchiveTag, listing.headers.get('etag'));
   const copy = (etag?: string, archive = name) => request('/Backup/Export', { method: 'POST',
     headers: etag ? { 'If-Match': etag } : {}, body: { ArchiveFileName: archive } });
+  const verify = (etag?: string, archive = name) => request('/Backup/Export?' + new URLSearchParams({ ArchiveFileName: archive }),
+    { headers: etag ? { 'If-Match': etag } : {} });
   assert.equal((await copy()).status, 428);
   assert.equal((await copy('*')).status, 412);
   assert.equal((await copy(first.headers.get('etag')!)).status, 412);
   assert.equal((await copy(tag, '../' + name)).status, 400);
   assert.equal((await copy(tag, 'unknown.zip')).status, 409);
+  assert.equal((await verify()).status, 428);
+  assert.equal((await verify('*')).status, 412);
+  assert.equal((await verify(first.headers.get('etag')!)).status, 412);
+  assert.equal((await verify(tag, '../' + name)).status, 400);
+  assert.equal((await verify(tag, 'unknown.zip')).status, 409);
+  assert.equal((await request('/Backup/Export?ArchiveFileName=a.zip&archivefilename=b.zip', { headers: { 'If-Match': tag } })).status, 400);
+  assert.equal((await verify(tag)).status, 404);
   assert.deepEqual(await readdir(target), []);
   const original = await readFile(local);
   const receipt = { ArchiveFileName: name, Bytes: String(original.length),
     Sha256: createHash('sha256').update(original).digest('hex'), AlreadyPresent: false };
   assert.deepEqual((await copy(tag)).body, receipt);
   assert.deepEqual(await readFile(output), original);
+  const before = await stat(output, { bigint: true });
+  const recovered = await verify(tag);
+  assert.equal(recovered.status, 200);
+  assert.equal(recovered.headers.get('etag'), tag);
+  assert.equal(recovered.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(recovered.body, { ...receipt, AlreadyPresent: true });
+  const after = await stat(output, { bigint: true });
+  assert.deepEqual([after.ino, after.mtimeNs, after.ctimeNs], [before.ino, before.mtimeNs, before.ctimeNs]);
   assert.deepEqual((await copy(tag)).body, { ...receipt, AlreadyPresent: true });
   const replaced = Buffer.alloc(original.length, 7);
   await writeFile(output, replaced);
+  assert.equal((await verify(tag)).status, 409);
   assert.equal((await copy(tag)).status, 409);
   assert.deepEqual(await readFile(output), replaced);
   assert.deepEqual(await readdir(target), [name]);
   await rename(target, path.join(root, 'detached'));
   await mkdir(target);
+  assert.equal((await verify(tag)).status, 412);
   assert.equal((await copy(tag)).status, 412);
   const changed = await review();
   assert.equal(changed.body.Available, false);
@@ -447,6 +466,9 @@ test('elevated Backup routes create, list and read genuine archives with selecta
   for (const [method, route] of routes) {
     assert.ok(runtime.implementedRoutes.includes(method + ' ' + route));
     for (const [token, status] of [[null, 401], [reader, 403]] satisfies [unknown, unknown][]) assert.equal((await request(route, { method, token })).status, status);
+  }
+  for (const [token, status] of [[null, 401], [reader, 403]] satisfies [unknown, unknown][]) {
+    assert.equal((await request('/Backup/Export?ArchiveFileName=private.zip', { token })).status, status);
   }
   const status = await request('/Storage/Status');
   assert.equal(status.status, 200);

@@ -1,4 +1,4 @@
-import { BindingError, HttpResult, httpError, member, noContent, queryValue, requireMember } from './binding.js';
+import { BindingError, HttpResult, httpError, member, noContent, queryValue, requireMember, singleQueryValue } from './binding.js';
 import { BinaryResult } from './binary-result.js';
 import { checkResourceRevision, configurationCheck, configurationSnapshot, entityTag, resourceSnapshot } from './configuration-revision.js';
 import type { createBackupExport } from '../system/backup-export.js';
@@ -6,7 +6,7 @@ import { BackupRejection } from '../system/backup-rejection.js';
 import { lifecycleResponse } from './system-lifecycle-routes.js';
 import type { LifecycleControl } from '../system/lifecycle.js';
 import type { SystemBackups } from '../system/backups.js';
-import type { RouteRegistrar } from './route-contracts.js';
+import type { RouteContext, RouteRegistrar } from './route-contracts.js';
 
 interface BackupRouteServices {
   backupExport?: Awaited<ReturnType<typeof createBackupExport>>;
@@ -34,18 +34,27 @@ export function registerBackupRoutes(add: RouteRegistrar, services: BackupRouteS
     }
     return result;
   }, { policy, corsExposeHeaders: ['ETag', 'X-MediaManager-Backup-Storage'] });
-  add('GET', '/Backup/Export', async ({ request }) => {
+  async function exportArchive({ request, signal }: Pick<RouteContext, 'request' | 'signal'>, mode: 'copy' | 'verify', name: unknown) {
     if (!services.backupExport) throw httpError(503);
+    if (typeof name !== 'string' || !/^[^:/\\\0\r\n]+\.zip$/iu.test(name)) throw new BindingError('ArchiveFileName', 'A ZIP name is required.');
+    const expected = request.headers['if-match'];
+    if (expected === undefined) throw new HttpResult(428);
+    if (!/^"[0-9a-f]{64}"$/u.test(expected)) throw new HttpResult(412);
+    const receipt = await services.backupExport.archive(mode, name, current => checkResourceRevision(request, 'backup-export', current, true), signal);
+    if (mode === 'copy') return receipt;
+    return new HttpResult(200, receipt, { headers: { ETag: expected, 'Cache-Control': 'private, no-store' } });
+  }
+  add('GET', '/Backup/Export', async context => {
+    if (!services.backupExport) throw httpError(503);
+    const { request, query } = context;
+    const name = singleQueryValue(query, 'ArchiveFileName');
+    if (name !== undefined) return exportArchive(context, 'verify', name);
     const { archives, details, revision } = await services.backupExport.review();
     return resourceSnapshot(request, 'backup-export', { ...details, ArchiveTag: entityTag(request, 'backup', archives) }, revision);
   }, { policy, corsExposeHeaders: ['ETag'] });
-  add('POST', '/Backup/Export', async ({ request, body, signal }) => {
+  add('POST', '/Backup/Export', async context => {
     if (!services.backupExport) throw httpError(503);
-    const name = requireMember(body, 'ArchiveFileName');
-    if (typeof name !== 'string' || !/^[^:/\\\0\r\n]+\.zip$/iu.test(name)) throw new BindingError('ArchiveFileName', 'A ZIP name is required.');
-    const expected = request.headers['if-match'];
-    if (expected !== undefined && !/^"[0-9a-f]{64}"$/u.test(expected)) throw new HttpResult(412);
-    return services.backupExport.copy(name, current => checkResourceRevision(request, 'backup-export', current, true), signal);
+    return exportArchive(context, 'copy', requireMember(context.body, 'ArchiveFileName'));
   }, { policy, body: true });
   add('GET', '/Backup/Manifest', async ({ query }) => {
     const name = requireMember({ path: queryValue(query, 'path') }, 'path');
