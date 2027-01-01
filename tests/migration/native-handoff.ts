@@ -14,6 +14,7 @@ import { cloneDirectory, exists, fileHash, inventory } from '../../src/migration
 import { cloneStoppedInstance } from '../../src/migration/instance-copy.js';
 import { discoverInstanceState } from '../../src/migration/instance-state.js';
 import { rebaseSystemConfiguration } from '../../src/migration/instance-system-configuration.js';
+import { nativeGuid } from '../../src/users/native.js';
 import { resolveNativeTools } from '../../tools/compat/native-process-inputs.ts';
 import { migrateInstance } from '../../tools/database/migrate-instance.ts';
 import { planStorage } from '../../tools/database/plan-storage.ts';
@@ -21,6 +22,7 @@ import { nativeInstanceInputs } from '../../tools/validation/native-instance-inp
 import { validationExecutable } from '../../tools/validation/paths.ts';
 import { dropPostgresTestDatabase, postgresTestConnectionString } from '../database/postgres-fixture.ts';
 import { startOwnedMediaProxy } from '../helpers/library-exchange-media-proxy.ts';
+import { orderedExchangeSnapshot } from '../helpers/ordered-exchange-snapshot.ts';
 import { handoffSpace } from './helpers/handoff-space.ts';
 import { startNative, type ReferenceLaunch } from './helpers/running-jellyfin.ts';
 
@@ -43,11 +45,12 @@ export async function nativeHandoff(t: TestContext, deployment: HandoffDeploymen
   await cloneStoppedInstance({ instanceState: await discoverInstanceState({ instanceRoot: initialization.root }), destination: original });
   const db = (instance: string) => path.join(instance, 'data/data/jellyfin.db');
   const setup = new DatabaseSync(db(original), { readOnly: true });
-  let token: string;
+  let token: string, userId: string;
   try {
-    const account = setup.prepare('SELECT AccessToken FROM Devices WHERE AccessToken IS NOT NULL AND UserId IS NOT NULL LIMIT 1').get();
+    const account = setup.prepare('SELECT AccessToken, UserId FROM Devices WHERE AccessToken IS NOT NULL AND UserId IS NOT NULL LIMIT 1').get();
     assert.ok(account && typeof account.AccessToken === 'string' && account.AccessToken.length > 0);
     token = account.AccessToken;
+    userId = nativeGuid(account.UserId);
   } finally { setup.close(); }
   if (deployment.separateArtwork) {
     // Configure the disposable, unpopulated clone before the first native
@@ -160,27 +163,36 @@ export async function nativeHandoff(t: TestContext, deployment: HandoffDeploymen
   t.after(async () => {
     for (const schema of schemas) await dropPostgresTestDatabase(await PostgresDatabase.open({ connectionString: postgresTestConnectionString!, schema }));
   });
-  async function visit(source: string, again: boolean) {
+  const stages = {
+    import: { directory: 'Manager', seconds: 120, favorite: false, red: true },
+    reinstall: { directory: 'Reinstalled', seconds: 180, favorite: false, red: true },
+    'ssh-reinstall': { directory: 'Received', seconds: 210, favorite: true, red: false },
+  };
+  async function visit(source: string, phase: keyof typeof stages) {
+    const expected = stages[phase];
+    const active = phase === 'ssh-reinstall' ? path.join(source, 'data/metadata') : artwork;
     const schema = 'handoff_' + randomUUID().replaceAll('-', '');
-    const instance = await measured(again ? 'reinstall' : 'import', async () => {
+    const instance = await measured(phase, async () => {
       const result = await migrateInstance(['--jellyfin', source, '--mode', 'compact', ...handoff,
-        '--output', path.join(work, again ? 'Reinstalled' : 'Manager'), ...pg(schema)], env);
+        '--expect-server-id', serverId, '--output', path.join(work, expected.directory), ...pg(schema)], env);
       if (result.reviewOnly) throw new Error('No PostgreSQL installation');
       schemas.add(schema);
+      assert.equal(result.verified, true);
+      assert.equal(result.keepMetadataDirectory, active);
       return result.instancePath;
     });
-    assert.equal((await inspectInstanceConfiguration(instance)).metadataPath, artwork);
+    assert.equal((await inspectInstanceConfiguration(instance)).metadataPath, active);
     assert.equal(await exists(db(instance)), false);
     assert.equal(await exists(path.join(instance, 'data/metadata')), false);
     const storage = await planStorage(['--instance', instance, ...pg(schema), '--output', instance + '.storage.json'], env);
     assert.ok(storage.output);
     const environment = { ...env, MEDIAMANAGER_POSTGRES_SCHEMA: schema, MEDIAMANAGER_STORAGE: storage.output,
       MEDIAMANAGER_INSTANCE: instance };
-    const manager = deployment.manager ? await deployment.manager(volumes, environment, port)
+    const manager = deployment.manager ? await deployment.manager({ movies, artwork: active }, environment, port)
       : await startProductionInstance({ environment });
     try {
-      await check(id, again ? 180 : 120, false, true);
-      if (!again) {
+      await check(id, expected.seconds, expected.favorite, expected.red);
+      if (phase === 'import') {
         await write(id, 150, true, 'blue');
         await check(id, 150, true, false);
       }
@@ -198,7 +210,7 @@ export async function nativeHandoff(t: TestContext, deployment: HandoffDeploymen
   };
   await measured('rejected-import', () => missingSubtitle(['--jellyfin', original, '--mode', 'compact',
     ...pg('unpublished_' + randomUUID().replaceAll('-', '').slice(0, 20))], env));
-  const first = await visit(original, false);
+  const first = await visit(original, 'import');
   const installed = { ...env, MEDIAMANAGER_INSTANCE: first.instance, MEDIAMANAGER_STORAGE: first.storage };
   await measured('rejected-return', () => missingSubtitle(['--return', first.instance, ...pg(first.schema)], installed));
   const returned = await measured('return', () => migrateInstance(['--return', first.instance, ...handoff, ...pg(first.schema),
@@ -215,9 +227,23 @@ export async function nativeHandoff(t: TestContext, deployment: HandoffDeploymen
   await restarted.assertStopped();
   await deployment.afterReferenceStop?.();
   const digest = await fileHash(db(returned.instancePath));
-  const latest = await visit(returned.instancePath, true);
+  const latest = await visit(returned.instancePath, 'reinstall');
   const delivery = deployment.delivery;
   if (delivery) {
+    // Reopen the offline schemas independently of the HTTP services. The
+    // sender and receiver share IDs, but must retain distinct watch states.
+    const coldCatalog = async (schema: string, seconds: number, favorite: boolean) => {
+      const database = await PostgresDatabase.open({ connectionString: postgresTestConnectionString!, schema,
+        deferRuntimeSchemaInitialization: true });
+      try {
+        const rows = await database.rows('UserData', { where: { ItemId: nativeGuid(id), UserId: userId },
+          columns: ['PlaybackPositionTicks', 'IsFavorite', 'Played'] });
+        assert.ok(rows.some(row => row.PlaybackPositionTicks === BigInt(seconds) * 10000000n &&
+          row.IsFavorite === favorite && row.Played === false));
+        return await orderedExchangeSnapshot(database, { signal: t.signal });
+      } finally { await database.close(); }
+    };
+    const before = await coldCatalog(latest.schema, 180, false);
     const local = await inventory(artwork, { attributes: true });
     const target = await measured('ssh', () => delivery({ ...volumes, ...latest, serverId, work }));
     const metadata = path.join(target, 'data/metadata');
@@ -237,7 +263,15 @@ export async function nativeHandoff(t: TestContext, deployment: HandoffDeploymen
       await remote.assertStopped();
       await deployment.afterReferenceStop?.();
     }
+    const received = await fileHash(db(target));
+    const reimported = await visit(target, 'ssh-reinstall');
+    assert.notEqual(reimported.schema, latest.schema);
+    assert.notEqual(reimported.schema, first.schema);
+    await coldCatalog(reimported.schema, 210, true);
+    assert.equal(await fileHash(db(target)), received);
+    assert.deepEqual(await coldCatalog(latest.schema, 180, false), before);
     assert.deepEqual(await inventory(artwork, { attributes: true }), local);
+    t.diagnostic('Reimported the SSH recipient after native writes. The sender retained its catalog, order and artwork.');
   }
   assert.equal(await fileHash(db(returned.instancePath)), digest);
   assert.equal(await fileHash(db(original)), originalDigest);

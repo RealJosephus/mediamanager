@@ -84,7 +84,7 @@ for (const [jellyfin, manager] of [['native', 'native'], ['docker', 'native'], [
         const bundle = path.dirname(MEDIAMANAGER_INSTANCE);
         assert.equal(path.basename(MEDIAMANAGER_INSTANCE), 'instance');
         assert.equal(MEDIAMANAGER_STORAGE, MEDIAMANAGER_INSTANCE + '.storage.json');
-        assert.ok(['Manager', 'Reinstalled'].includes(path.basename(bundle)));
+        assert.ok(['Manager', 'Reinstalled', 'Received'].includes(path.basename(bundle)));
         const { name, child } = start('/server', [
           ...server(),
           ...write(bundle), ...write(artwork), ...read(movies),
@@ -124,7 +124,7 @@ for (const [jellyfin, manager] of [['native', 'native'], ['docker', 'native'], [
         throw new Error('The managed container did not become ready');
       };
       await nativeHandoff(t, deployment);
-      assert.equal(containers.length, (jellyfin === 'docker' ? 4 : 0) + (manager === 'docker' ? 2 : 0));
+      assert.equal(containers.length, (jellyfin === 'docker' ? 4 : 0) + (manager === 'docker' ? 3 : 0));
       for (const name of containers) assert.equal(present(name), '');
       t.diagnostic('Removed ' + containers.length + ' containers using ' + runtime);
     });

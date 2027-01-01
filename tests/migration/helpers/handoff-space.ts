@@ -172,6 +172,13 @@ export function handoffSpace(t: TestContext, root: string, artwork: string, conn
             assert.ok(bytes(space.after, 'receiverCatalog') > 0);
             assert.equal(bytes(space.after, 'receiverArtwork'), bytes(space.before, 'sharedArtwork'));
           }
+          if (phase === 'ssh-reinstall') {
+            for (const key of ['receiverCatalog', 'receiverArtwork', 'returnCatalog']) {
+              assert.ok(bytes(space.before, key) > 0);
+              assert.equal(bytes(space.after, key), bytes(space.before, key));
+            }
+            assert.equal(after.schemas.length, before.schemas.length + 1);
+          }
           for (const volume of Object.values(space.peaks as Volumes)) {
             assert.equal(volume.logical.extraCatalog ?? 0, 0, 'Unexpected copy of the main database during ' + phase);
             assert.equal(volume.logical.extraArtwork ?? 0, 0, 'Unexpected copy of the shared artwork during ' + phase);
