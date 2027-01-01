@@ -173,6 +173,28 @@ function bindUniversalAudioQuery(query: QueryValues) {
   return options;
 }
 
+function bindSubtitleSelection({ params, query }: PlaybackQueryContext) {
+  // Both native actions bind the route before applying the obsolete,
+  // nullable query overrides. In particular, an empty override does not
+  // clear the offset in the URL or hide an invalid route parameter.
+  const item = guidValue(params.itemId, 'routeItemId');
+  const index = integerValue(params.index, 'routeIndex');
+  const start = longValue(params.startPositionTicks, 'routeStartPositionTicks', 0n);
+  const optional = (key: string) => {
+    const value = queryValue(query, key);
+    return value !== undefined && clrTrim(value) ? value : undefined;
+  };
+  return {
+    itemId: guidValue(optional('itemId'), 'itemId', item),
+    mediaSourceId: optional('mediaSourceId') ?? params.mediaSourceId,
+    index: integerValue(optional('index'), 'index', index),
+    startPositionTicks: longValue(params.startPositionTicks === undefined
+      ? queryValue(query, 'startPositionTicks') : optional('startPositionTicks'), 'startPositionTicks', start),
+    // An explicitly empty format is also used to request the raw sidecar.
+    format: queryValue(query, 'format') ?? params.format,
+  };
+}
+
 type PlaybackRouteService = Pick<PlaybackService, 'info' | 'universalAudio' | 'openLiveStream' | 'liveStreamMediaInfo' | 'closeLiveStream' | 'liveStreamFile' | 'attachment'
   | 'file' | 'matroskaWindow' | 'download' | 'remuxStream' | 'stopHls' | 'hlsStream' | 'externalAudio' | 'subtitleHlsPlaylist' | 'subtitle'>;
 
@@ -349,9 +371,10 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
   }, { abortOnDisconnect: true });
   for (const route of ['/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/Stream.{format}', '/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/{startPositionTicks}/Stream.{format}',
     '/Items/{itemId}/{mediaSourceId}/Subtitles/{index}/Stream.{format}', '/Items/{itemId}/{mediaSourceId}/Subtitles/{index}/{startPositionTicks}/Stream.{format}'] as const) {
-    add('GET', route, async context => playback.subtitle(guidValue(query(context, 'itemId') ?? context.params.itemId, 'itemId'),
-      query(context, 'mediaSourceId') ?? context.params.mediaSourceId, integerValue(query(context, 'index') ?? context.params.index, 'index'),
-      query(context, 'format') ?? context.params.format, { user: context.auth.User, signal: context.signal,
+    add('GET', route, async context => {
+      const selection = bindSubtitleSelection(context);
+      return playback.subtitle(selection.itemId, selection.mediaSourceId, selection.index, selection.format, {
+        user: context.auth.User, signal: context.signal,
         readLyrics: context.embyClient && lyrics ? (id, streamIndex) =>
           lyrics.read(id, { user: context.auth.User, streamIndex, signal: context.signal }) : undefined,
         readLyricFile: context.embyClient && lyrics ? async (id, index, format) => {
@@ -361,11 +384,11 @@ export function registerPlaybackRoutes(add: RouteRegistrar, { playback, users, l
           const file = await lyrics.readSidecar(id, index, format, { user: context.auth.User, signal: context.signal });
           return file && { ...file, attach };
         } : undefined,
-        startPositionTicks: longValue(query(context, 'startPositionTicks') ?? context.params.startPositionTicks, 'startPositionTicks', 0n),
+        startPositionTicks: selection.startPositionTicks,
         endPositionTicks: longValue(query(context, 'endPositionTicks'), 'endPositionTicks', 0n),
         copyTimestamps: booleanValue(query(context, 'copyTimestamps'), 'copyTimestamps', false),
         addVttTimeMap: booleanValue(query(context, 'addVttTimeMap'), 'addVttTimeMap', false),
-        vttTimestampMapMpegts: longValue(query(context, 'vttTimestampMapMpegts'), 'vttTimestampMapMpegts') }),
-    { abortOnDisconnect: true, corsExposeHeaders: fileResponseHeaders });
+        vttTimestampMapMpegts: longValue(query(context, 'vttTimestampMapMpegts'), 'vttTimestampMapMpegts') });
+    }, { abortOnDisconnect: true, corsExposeHeaders: fileResponseHeaders });
   }
 }

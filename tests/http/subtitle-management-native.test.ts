@@ -193,6 +193,36 @@ test('Native and Node upload and remove external subtitles through real storage 
       assert.ok(publicStreams.every((row: { Codec: string; Language: string }) => row.Codec === 'subrip' && row.Language === 'eng'));
       const stream = (streams as ReadonlyArray<{ Path: string; }>).find((row: { Path: string; }) => typeof row.Path === 'string' && row.Path.endsWith('.sdh.srt'));
       assert.ok(stream);
+      const selected = fixtureNumber(stream, 'StreamIndex');
+      const subtitle = '/Videos/' + item + '/' + item + '/Subtitles/';
+      const vtt = async (label: string, suffix: string) => {
+        const result = await request(label, 'GET', subtitle + suffix);
+        assert.equal(result.status, 200, result.body);
+        assert.match(result.body, /First line/u);
+        assert.doesNotMatch(result.body, /Second line/u);
+        observations.push({ name: label + ' bytes', bytes: sha(Buffer.from(result.body)) });
+        return result.body;
+      };
+      const url = selected + '/5000000/Stream.vtt';
+      const shifted = await vtt('subtitle route offset', url);
+      assert.match(shifted, /00:00:00\.000 --> 00:00:01\.000/u);
+      assert.equal(await vtt('empty legacy subtitle parameters', url +
+        '?itemId=&mediaSourceId=&index=&startPositionTicks='), shifted);
+      assert.equal(await vtt('nullable subtitle track on the default route', selected +
+        '/Stream.vtt?IndEX=%20&ItemId=&startPositionTicks=5000000'), shifted);
+      const unshifted = await vtt('explicit zero overrides the route offset', url + '?startPositionTicks=0');
+      assert.match(unshifted, /00:00:00\.000 --> 00:00:01\.500/u);
+      assert.equal(await vtt('explicit legacy subtitle selection', '9999/Stream.srt?format=vtt&index=' + selected), unshifted);
+      for (const [parameter, target] of [
+        ['routeItemId', '/Videos/invalid/' + item + '/Subtitles/' + url + '?itemId=' + item],
+        ['routeIndex', subtitle + 'invalid/Stream.vtt?index=' + selected],
+        ['routeStartPositionTicks', subtitle + selected + '/9223372036854775808/Stream.vtt?startPositionTicks=0'],
+        ['startPositionTicks', subtitle + url + '?startPositionTicks=9223372036854775808'],
+      ] as const) {
+        const invalid = await request('invalid subtitle ' + parameter, 'GET', target);
+        assert.equal(invalid.status, 400, invalid.body);
+        assert.deepEqual(Object.keys(JSON.parse(invalid.body).errors), [parameter]);
+      }
       assert.equal(sha(await readFile(destinations[0])), sha(primary));
       assert.equal(sha(await readFile(destinations[1])), sha(secondary));
       observations.push({ name: 'committed subtitle streams', flags: (streams as Array<{ IsExternal: unknown; IsForced?: unknown; IsHearingImpaired?: unknown }>).map(flags), bytes: await Promise.all(destinations.map(async filename => sha(await readFile(filename)))) });
