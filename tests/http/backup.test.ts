@@ -387,7 +387,7 @@ test('a reviewed backup copies to an operator mount once and survives conflictin
   const target = path.join(root, '外部');
   await mkdir(target);
   const { runtime, request, programDataPath } = await createMetadataHttpFixture(t, {
-    environment: { MEDIAMANAGER_BACKUP_EXPORT: target }
+    environment: { ...process.env, MEDIAMANAGER_BACKUP_EXPORT: target }
   });
   const review = () => request('/Backup/Export');
   const first = await review();
@@ -515,6 +515,7 @@ test('only a committed restore correlates a lost response and legacy clients nee
   assert.equal((await restore('../bad')).status, 400);
   await assert.rejects(stat(backups.pending), { code: 'ENOENT' });
   const before = await status();
+  assert.deepEqual(before, { ServerId: 'metadata-http' });
   const operations = new Set<string>();
   for (const id of [client, client, undefined]) {
     const previous = await status();
@@ -525,7 +526,10 @@ test('only a committed restore correlates a lost response and legacy clients nee
     operations.add(operationId);
     assert.deepEqual(await status(), previous);
     await assert.rejects(backups.restorePending(), BackupRestored);
-    assert.deepEqual(await status(), { ...before, LastCommitted: operationId, LastRequestId: id ?? null });
+    const committed = { ...before, LastCommitted: operationId };
+    assert.deepEqual(await backups.restoreStatus(), { ...committed, LastRequestId: id ?? null });
+    // The native DTO serializer omits null properties for legacy requests.
+    assert.deepEqual(await status(), id === undefined ? committed : { ...committed, LastRequestId: id });
   }
 });
 
