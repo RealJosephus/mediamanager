@@ -11,6 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocket } from 'ws';
 import { createWebSocketServer, type WebSocketOptions } from '../../src/http/websocket.js';
 import { NetworkHost } from '../../src/network/host.js';
+import { applyCors } from '../../src/http/cors.js';
 import { parseLosslessJson, stringifyNativeJson } from '../../src/core/json.js';
 
 type Auth = Parameters<WebSocketOptions['sessions']['logActivity']>[0];
@@ -128,6 +129,55 @@ for (const reload of [false, true]) test('a reserved restart listener authentica
   await once(viewer.socket, 'close');
 });
 
+test('preflights crossing a restore use the new CORS policy once, before the HTTP gate opens', { timeout: 10000 }, async t => {
+  const first = restartHost(), restored = restartHost();
+  t.after(async () => { await restored.close(); await first.close(); });
+  const [reservation] = await first.reserve();
+  const origin = 'http://127.0.0.1:' + reservation.port;
+  const allowed = 'https://player.example', removed = 'https://former.example';
+  const headers = { origin: allowed, 'Access-Control-Request-Method': 'GET',
+    'Access-Control-Request-Headers': 'authorization, content-type' };
+  const attempts: string[] = [];
+  for (const options of [{ method: 'OPTIONS', headers: { origin: allowed } },
+    { method: 'OPTIONS', headers, body: 'not a preflight' }, { method: 'POST', headers, body: 'not a read' }]) {
+    const early = await fetch(origin + '/System/Endpoint', { ...options, signal: t.signal });
+    assert.equal(early.status, 503);
+    assert.equal(early.headers.get('access-control-allow-origin'), null);
+    await early.text();
+  }
+  const endpoint = '/System/Endpoint', bitrate = '/Playback/BitrateTest?Size=500000';
+  const firstRequest = once(reservation.server, 'request');
+  const endpointCheck = fetch(origin + endpoint, { method: 'OPTIONS', headers, signal: t.signal });
+  assert.equal((await firstRequest)[1].writableEnded, false);
+  const [active] = await restored.reserve(first);
+  assert.equal(active.server, reservation.server);
+  const secondRequest = once(active.server, 'request');
+  const bitrateCheck = fetch(origin + bitrate, { method: 'OPTIONS', headers: { ...headers, origin: removed }, signal: t.signal });
+  assert.equal((await secondRequest)[1].writableEnded, false);
+  const controller = new AbortController();
+  const disconnected = once(active.server, 'request');
+  const cancelled = assert.rejects(fetch(origin + '/cancel', { method: 'OPTIONS', headers, signal: controller.signal }),
+    { name: 'AbortError' });
+  const closed = once((await disconnected)[1], 'close');
+  controller.abort();
+  await Promise.all([cancelled, closed]);
+  await restored.start({ handler(request, response) {
+    attempts.push(request.url!);
+    if (!applyCors(request, response, { CorsHosts: [allowed] })) response.writeHead(503).end();
+  } });
+  const [accepted, denied] = await Promise.all([endpointCheck, bitrateCheck]);
+  assert.equal(restored.coreStartupHasCompleted, false);
+  assert.deepEqual(attempts, [endpoint, bitrate]);
+  assert.equal(accepted.status, 204);
+  assert.equal(accepted.headers.get('access-control-allow-origin'), allowed);
+  assert.equal(accepted.headers.get('access-control-allow-methods'), 'GET');
+  assert.equal(accepted.headers.get('access-control-allow-headers'), 'authorization,content-type');
+  assert.equal(denied.status, 204);
+  assert.equal(denied.headers.get('access-control-allow-origin'), null);
+  assert.equal(denied.headers.get('access-control-allow-headers'), null);
+  restored.completeStartup();
+});
+
 test('a different restored base path drops queued upgrades and only binds the new transport', { timeout: 10000 }, async t => {
   const first = restartHost(), restored = restartHost('/restored');
   t.after(async () => { await restored.close(); await first.close(); });
@@ -135,8 +185,12 @@ test('a different restored base path drops queued upgrades and only binds the ne
   const waiting = once(old.server, 'upgrade');
   const denied = assert.rejects(connect('http://127.0.0.1:' + old.port), /socket hang up|ECONNRESET|closed/iu);
   await waiting;
+  const preflight = once(old.server, 'request');
+  const dropped = assert.rejects(fetch('http://127.0.0.1:' + old.port + '/System/Endpoint', { method: 'OPTIONS',
+    headers: { origin: 'https://player.example', 'Access-Control-Request-Method': 'GET' }, signal: t.signal }), /fetch failed/iu);
+  assert.equal((await preflight)[1].writableEnded, false);
   const [next] = await restored.reserve(first);
-  await denied;
+  await Promise.all([denied, dropped]);
   assert.notEqual(old.server, next.server);
   assert.equal(old.server.listening, false);
   assert.equal(next.server.listening, true);

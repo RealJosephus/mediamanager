@@ -1,6 +1,6 @@
 import { createServer as createHttpServer, validateHeaderValue } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
-import type { IncomingMessage, RequestListener, Server as HttpServer } from 'node:http';
+import type { IncomingMessage, RequestListener, Server as HttpServer, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { Server as HttpsServer } from 'node:https';
 import type { Socket } from 'node:net';
@@ -35,6 +35,7 @@ interface Listener extends ListenerSpecification {
   server: ListenerServer;
   bound: boolean;
   closed: Promise<void>;
+  starting: RequestListener;
   releaseUpgrades(): void;
 }
 
@@ -61,10 +62,10 @@ interface NetworkApplication {
 }
 
 const closed = () => Object.assign(new Error('The network host is closing.'), { code: 'closed', status: 503 });
-const starting: RequestListener = (_request, response) => {
+function unavailable(response: ServerResponse) {
   response.writeHead(503, { Connection: 'close', 'Cache-Control': 'no-store', 'Retry-After': '1' });
   response.end();
-};
+}
 const nonempty = (value: string | null | undefined): value is string => value != null && clrTrim(value) !== '';
 const absent = new Set(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EINVAL', 'ENAMETOOLONG', 'ELOOP', 'EIO', 'ENODEV', 'ENXIO', 'ERR_INVALID_ARG_VALUE']);
 const combined = (errors: readonly unknown[], message: string) => errors.length === 1
@@ -79,6 +80,7 @@ function reservation() {
     listeners: [] as Listener[],
     sockets: new Set<Socket>(),
     upgrades: new Set<Duplex>(),
+    preflights: new Map<ServerResponse, (handler: RequestListener) => void>(),
     errors: [] as unknown[],
   };
 }
@@ -208,7 +210,7 @@ export class NetworkHost {
     this.signal.throwIfAborted();
     const attached: ListenerServer[] = [];
     try {
-      for (const { server } of this.#listeners) {
+      for (const { server, starting } of this.#listeners) {
         application.webSockets?.attach(server);
         attached.push(server);
         server.off('request', starting);
@@ -218,6 +220,7 @@ export class NetworkHost {
       this.#observing = true;
       this.#configurationStore?.on('updated', this.#updated);
       this.namedConfiguration?.on('updated', this.#updated);
+      for (const accept of this.#ports.preflights.values()) accept(application.handler);
       for (const listener of this.#listeners) listener.releaseUpgrades();
       return this.listeners;
     } catch (error) {
@@ -295,6 +298,31 @@ export class NetworkHost {
 
   async #listen(specification: ListenerSpecification) {
     const ports = this.#ports, onError = this.onError;
+    // A restore can replace CorsHosts. A browser cannot read even a startup
+    // response if its preflight is answered by the bare port reservation.
+    // Only keep bodyless preflights, and let the new application decide.
+    const starting: RequestListener = (request, response) => {
+      const { headers } = request;
+      if (request.method !== 'OPTIONS' || !headers.origin || !headers['access-control-request-method'] ||
+          headers['transfer-encoding'] !== undefined || (headers['content-length'] ?? '0') !== '0' ||
+          ports.controller.signal.aborted || ports.preflights.size >= 32) return unavailable(response);
+      const remove = () => {
+        clearTimeout(timeout);
+        ports.preflights.delete(response);
+        response.off('close', remove);
+      };
+      const timeout = setTimeout(() => {
+        remove();
+        if (!response.destroyed) unavailable(response);
+      }, 15000).unref();
+      response.once('close', remove);
+      ports.preflights.set(response, handler => {
+        remove();
+        if (response.destroyed || request.socket.destroyed) return;
+        if (ports.controller.signal.aborted) { response.destroy(); return; }
+        handler(request, response);
+      });
+    };
     const server = specification.scheme === 'https'
       ? createHttpsServer(this.#certificate ?? {}, starting) : createHttpServer(starting);
     // A reconnect can arrive after a production restart reserves its port
@@ -324,7 +352,7 @@ export class NetworkHost {
       pending.add(release);
     };
     server.on('upgrade', defer);
-    const entry: Listener = { ...specification, server, bound: false, closed: new Promise<void>(resolve => server.once('close', resolve)),
+    const entry: Listener = { ...specification, server, starting, bound: false, closed: new Promise<void>(resolve => server.once('close', resolve)),
       releaseUpgrades() {
         server.off('upgrade', defer);
         for (const release of pending) release();
@@ -388,6 +416,7 @@ export class NetworkHost {
     this.#controller.abort(closed());
     this.#ports.controller.abort(closed());
     for (const socket of this.#ports.upgrades) socket.destroy();
+    for (const response of this.#ports.preflights.keys()) response.destroy();
   }
 
   detachConfiguration() {
