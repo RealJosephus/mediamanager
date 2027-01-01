@@ -180,6 +180,62 @@ test('Emby image records preserve ticks, opaque fields and ordering across path 
   });
 });
 
+test('chapter artwork survives a catalog round trip with distinct edits on each side and a precise native clock', async t => {
+  const fixture = await exchangeFixture(t);
+  const folder = path.join('films', 'ridge', 'chapters');
+  const originalFolder = path.join(fixture.directory, 'emby', 'metadata', folder);
+  const mapped = (name: string) => path.join('%MetadataPath%', folder, name);
+  const first = await readFile(new URL('../images/fixtures/blending/grid.png', import.meta.url));
+  const second = await readFile(new URL('../images/fixtures/blending/alpha.png', import.meta.url));
+  assert.notDeepEqual(first, second);
+  await mkdir(originalFolder, { recursive: true });
+  await writeFile(path.join(originalFolder, 'first.png'), first);
+  await writeFile(path.join(originalFolder, 'second.png'), second);
+  fixture.emby.prepare('INSERT INTO MediaItems(Id,guid,type,Name) VALUES(1,?,5,?)').run(toBlob(exchangeId(1)), 'Ridge walk');
+  fixture.emby.exec('ALTER TABLE Chapters3 ADD COLUMN PrivateImageId INTEGER');
+  const chapter = fixture.emby.prepare('INSERT INTO Chapters3 VALUES(1,?,0,?,?,?,?,?)');
+  chapter.run(0, 0, 'First snow', path.join(originalFolder, 'first.png'), 1704067200, 9007199254740993n);
+  chapter.run(1, 1201234567, 'Ascent', '%MetadataPath%/films/ridge/chapters/second.png', 1704067201, 9007199254740995n);
+  const original = await stoppedEmby(fixture);
+  const step = (direction: 'import' | 'export', source: string, name: string, template?: string) =>
+    exchange(testDouble<NonNullable<Parameters<typeof exchange>[0]>>({ direction, source, output: path.join(fixture.directory, name), template }));
+  const imported = await step('import', original, 'chapters-in');
+  const read = (db: DatabaseSync) => db.prepare('SELECT * FROM Chapters ORDER BY ChapterIndex').all()
+    .map(row => [row.ChapterIndex, row.StartPositionTicks, row.Name, row.ImagePath, row.ImageDateModified]);
+  const precise = '2024-01-01 00:00:02.1234567';
+  withCatalog(imported.output, 'jellyfin', db => {
+    assert.deepEqual(read(db), [
+      [0, 0, 'First snow', mapped('first.png'), '2024-01-01 00:00:00'],
+      [1, 1201234567, 'Ascent', mapped('second.png'), '2024-01-01 00:00:01'],
+    ]);
+    db.prepare('UPDATE Chapters SET Name=?, ImagePath=?, ImageDateModified=? WHERE ChapterIndex=1')
+      .run('Summit', mapped('new.jpg'), precise);
+  });
+  const replacement = await readFile(new URL('../images/fixtures/blending/grid.jpg', import.meta.url));
+  await writeFile(path.join(imported.output, 'data/metadata', folder, 'new.jpg'), replacement);
+  const exported = await step('export', imported.output, 'chapters-out', original);
+  withCatalog(exported.output, 'emby', db => {
+    const rows = db.prepare('SELECT * FROM Chapters3 ORDER BY ChapterIndex');
+    rows.setReadBigInts(true);
+    assert.deepEqual(rows.all().map(row => [row.Name, row.StartPositionTicks, row.ImagePath, row.ImageDateModified, row.PrivateImageId]), [
+      ['First snow', 0n, mapped('first.png'), 1704067200n, 9007199254740993n],
+      ['Summit', 1201234567n, mapped('new.jpg'), 1704067202n, 9007199254740995n],
+    ]);
+    db.prepare('UPDATE Chapters3 SET Name=? WHERE ChapterIndex=0').run('Valley');
+  });
+  assert.deepEqual(await readFile(path.join(exported.output, 'metadata', folder, 'new.jpg')), replacement);
+  const returned = await step('import', exported.output, 'chapters-again', imported.output);
+  assert.deepEqual(withCatalog(returned.output, 'jellyfin', read), [
+    [0, 0, 'Valley', mapped('first.png'), '2024-01-01 00:00:00'],
+    [1, 1201234567, 'Summit', mapped('new.jpg'), precise],
+  ]);
+  for (const [name, content] of [['first.png', first], ['new.jpg', replacement]] as const) {
+    assert.deepEqual(await readFile(path.join(returned.output, 'data/metadata', folder, name)), content);
+  }
+  assert.deepEqual(await readFile(path.join(originalFolder, 'second.png')), second);
+  assert.equal(withCatalog(original, 'emby', db => db.prepare('SELECT Name FROM Chapters3 WHERE ChapterIndex=1').get()?.Name), 'Ascent');
+});
+
 test('manual sort titles survive edits and clears independently of normalized sort keys', async t => {
   const fixture = await exchangeFixture(t);
   fixture.emby.exec('ALTER TABLE MediaItems ADD COLUMN ForcedSortName TEXT');
