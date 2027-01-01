@@ -469,8 +469,15 @@ test('existing playback assets, date ticks, counts and search hints match the de
     runtime = await createTestRuntime({ ...await readInstanceConfiguration(referenceRoot), database,
       onError: error => { (((report as typeof report & { runtimeErrors: unknown }).runtimeErrors ??= []) as Array<unknown>).push({ message: failureProperty(error, 'message'), code: failureProperty(error, 'code') }); } });
     const nodeOrigin = `http://127.0.0.1:${runtime.networkHost.listeners.find(entry => entry.scheme === 'http')!.port}`;
+    const projection = t.mock.method(runtime.library, 'getPlaybackItemSources');
+    const separate = t.mock.method(runtime.library, 'getMediaSources');
     for (const entry of report.cases) {
+      const before = projection.mock.callCount(), previous = separate.mock.callCount();
       entry.node = await readResponse(nodeOrigin, entry.sample, token(entry.sample), t.signal);
+      if (entry.sample.route.startsWith(audioRoute + '?')) {
+        assert.equal(projection.mock.callCount() - before, entry.sample.status === 401 ? 0 : 1, entry.sample.name);
+        assert.equal(separate.mock.callCount(), previous, entry.sample.name);
+      }
       try {
         assert.equal(entry.native.status, entry.sample.status);
         assert.equal(entry.node.status, entry.sample.status);
@@ -502,7 +509,9 @@ test('existing playback assets, date ticks, counts and search hints match the de
     assert.deepEqual(await categories(), active.filter(row => row.RecommendationType.startsWith('Has')));
     await runtime.plugins.setEnabled('local-similarity', true);
     assert.deepEqual(await categories(), active);
+    const beforeMerge = projection.mock.callCount();
     await changeVideoVersions(nodeOrigin, current.accessToken, () => readVersionState(database), t.signal, versions.node);
+    assert.equal(projection.mock.callCount() - beforeMerge, 2, 'Merged and split editions each require a fresh visibility check');
     assert.deepEqual(versions.node, versions.native);
     const observed = (name: string) => comparable(report.cases.find(entry => entry.sample.name === name)!.native).body;
     assert.equal((observed('global counts')! as { AudioBookCount: number }).AudioBookCount, 1);

@@ -365,16 +365,23 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     return isHlsManifest(source.Container) ? !readsBytes && Boolean(liveHttpHlsUrl(source)) : readsBytes || this.#canResolveSource(source);
   }
 
-  async #streamItem(itemId: ItemId, user: PlaybackUser, liveId: string | undefined, signal: AbortSignal | undefined, deniedMessage: string) {
+  // The SQL projection is scoped to one request. A new HEAD, GET, or
+  // segment must observe current visibility and version links independently.
+  async #lookupItem(itemId: ItemId, user: PlaybackUser, signal: AbortSignal | undefined, project: boolean) {
     signal?.throwIfAborted();
+    const result = project && this.library.getPlaybackItemSources
+      ? await this.library.getPlaybackItemSources(itemId, { user, signal })
+      : { item: await this.library.getItemRecord(itemId, { user, signal }), sources: undefined };
+    signal?.throwIfAborted();
+    return result;
+  }
+
+  async #streamItem(itemId: ItemId, user: PlaybackUser, liveId: string | undefined, signal: AbortSignal | undefined, deniedMessage: string) {
     const denied = user && (!user.Policy.EnableMediaPlayback || !user.Policy.EnablePlaybackRemuxing
       && !user.Policy.EnableAudioPlaybackTranscoding && !user.Policy.EnableVideoPlaybackTranscoding);
     // Always check item visibility before returning a policy error. Never
     // reuse a previous playlist or segment's visibility or version choice.
-    const result = !liveId && !denied && this.library.getPlaybackItemSources
-      ? await this.library.getPlaybackItemSources(itemId, { user, signal })
-      : { item: await this.library.getItemRecord(itemId, { user, signal }), sources: undefined };
-    signal?.throwIfAborted();
+    const result = await this.#lookupItem(itemId, user, signal, !liveId && !denied);
     if (denied) throw httpError(403, deniedMessage);
     if ((liveId || result.item.Type === 'LiveTvChannel') && user && !user.Policy.IsAdministrator && user.Policy.EnableLiveTvAccess === false) {
       throw httpError(403, 'Live TV access is not allowed.');
@@ -404,11 +411,12 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
   }
 
   async universalAudio(itemId: ItemId, { user, auth, embyClient, remoteEndPoint, signal, ...options }: UniversalAudioOptions) {
-    let item: PlaybackItem;
-    try { item = await this.library.getItemRecord(itemId, { user, signal }); }
+    let lookup;
+    try { lookup = await this.#lookupItem(itemId, user, signal, true); }
     catch (error) { if (failureProperty(error, 'status') === 404) return notFound(); throw error; }
+    const { item, sources: initial } = lookup;
     const profile = universalAudioProfile(options.Containers ?? [], options);
-    let sources = await this.sources(item, user, { signal });
+    let sources = await this.sources(item, user, { signal, initial });
     const requestedId = options.MediaSourceId?.trim() ? options.MediaSourceId : null;
     if (requestedId) sources = sources.filter(source => sourceKey(source) === sourceIdKey(requestedId));
     if (!sources.length) throw httpError(500, 'No audio source was selected.');
@@ -489,8 +497,8 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
   // MediaInfoController and LibraryController explicitly return NotFound
   // for both absent and inaccessible items. Keep this boundary around the
   // lookup only. Failures while opening the media have their own semantics.
-  async #controllerItem(itemId: ItemId, user: PlaybackUser, signal?: AbortSignal) {
-    try { return await this.library.getItemRecord(itemId, { user, signal }); }
+  async #controllerItem(itemId: ItemId, user: PlaybackUser, signal: AbortSignal | undefined, project: boolean) {
+    try { return await this.#lookupItem(itemId, user, signal, project); }
     catch (error) {
       if (failureProperty(error, 'status') === 404) throw notFound();
       throw error;
@@ -498,7 +506,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
   }
 
   async info(itemId: ItemId, { user, auth, posted = false, embyClient = false, remoteEndPoint, request, signal, onDisconnect, ...options }: PlaybackInfoOptions) {
-    const item = await this.#controllerItem(itemId, user, signal);
+    const { item, sources: initial } = await this.#controllerItem(itemId, user, signal, !options.LiveStreamId?.trim());
     const selectedId = options.MediaSourceId?.trim() ? sourceIdKey(options.MediaSourceId) : undefined;
     let sources: PlaybackSourcePayload[];
     if (options.LiveStreamId?.trim()) {
@@ -509,7 +517,7 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
       applySubtitleIndexDefaults(source.MediaStreams);
       sources = [source];
     } else {
-      sources = await this.sources(item, user, { signal });
+      sources = await this.sources(item, user, { signal, initial });
       if (selectedId) sources = sources.filter(source => sourceKey(source) === selectedId);
     }
     if (!sources.length) return { MediaSources: [], ErrorCode: 'NoCompatibleStream' };
@@ -678,7 +686,8 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     const window = delivery?.window;
     const playback = playing || !!window;
     if (window && (!authenticated || !user)) throw httpError(401, 'Authentication is required for Matroska filtering.');
-    let item = playback ? await this.library.getItemRecord(itemId, { user, signal }) : await this.#controllerItem(itemId, user, signal);
+    let item = playback ? await this.library.getItemRecord(itemId, { user, signal })
+      : (await this.#controllerItem(itemId, user, signal, false)).item;
     if (playback && user && !user.Policy.EnableMediaPlayback) throw httpError(403, 'Media playback is not allowed.');
     const filtering = () => window ? { matroskaProxy: this.#getMatroskaProxy?.(), relay: this.#relay } : undefined;
     const selected = mediaSourceId ? sourceIdKey(mediaSourceId) : idKey(item.Id);
