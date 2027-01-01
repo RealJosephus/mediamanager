@@ -58,6 +58,10 @@ interface NetworkApplication {
 }
 
 const closed = () => Object.assign(new Error('The network host is closing.'), { code: 'closed', status: 503 });
+const starting: RequestListener = (_request, response) => {
+  response.writeHead(503, { Connection: 'close', 'Cache-Control': 'no-store', 'Retry-After': '1' });
+  response.end();
+};
 const nonempty = (value: string | null | undefined): value is string => value != null && clrTrim(value) !== '';
 const absent = new Set(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EINVAL', 'ENAMETOOLONG', 'ELOOP', 'EIO', 'ENODEV', 'ENXIO', 'ERR_INVALID_ARG_VALUE']);
 const combined = (errors: readonly unknown[], message: string) => errors.length === 1
@@ -69,13 +73,14 @@ export class NetworkHost {
   declare readonly network: NetworkHostOptions['network'];
   declare readonly getNetworkConfiguration: NetworkHostOptions['getNetworkConfiguration'];
   declare readonly getSystemConfiguration: NetworkHostOptions['getSystemConfiguration'];
-  declare readonly configurationStore: NetworkHostOptions['configurationStore'];
+  #configurationStore: NetworkHostOptions['configurationStore'];
   declare readonly namedConfiguration: NetworkHostOptions['namedConfiguration'];
   declare readonly fileSystem: CertificateFileSystem;
   declare readonly onError: NonNullable<NetworkHostOptions['onError']>;
   declare readonly fallbackUrl: string;
   #controller = new AbortController();
   #initializing?: Promise<void>;
+  #binding?: Promise<BoundListener[]>;
   #starting?: Promise<BoundListener[]>;
   #closing?: Promise<void>;
   #closed = false;
@@ -98,7 +103,8 @@ export class NetworkHost {
     if (!network || typeof getNetworkConfiguration !== 'function' || typeof getSystemConfiguration !== 'function') {
       throw new TypeError('A network host requires the network and current configuration owners.');
     }
-    Object.assign(this, { network, getNetworkConfiguration, getSystemConfiguration, configurationStore, namedConfiguration, fileSystem, onError, fallbackUrl });
+    this.#configurationStore = configurationStore;
+    Object.assign(this, { network, getNetworkConfiguration, getSystemConfiguration, namedConfiguration, fileSystem, onError, fallbackUrl });
     this.#updated = () => this.#configurationUpdated();
   }
 
@@ -168,13 +174,43 @@ export class NetworkHost {
     return destination;
   }
 
-  start(application: NetworkApplication) {
+  // Hold the real sockets across initialization. A probe that closes and
+  // rebinds would still let another process claim the port during startup.
+  reserve() {
     if (this.#closed) return Promise.reject(closed());
-    if (typeof application?.handler !== 'function') return Promise.reject(new TypeError('An application request handler is required.'));
-    return this.#starting ??= this.#start(application);
+    return this.#binding ??= this.#bind();
   }
 
-  async #start(application: NetworkApplication) {
+  start(application: NetworkApplication, configurationStore = this.#configurationStore) {
+    if (this.#closed) return Promise.reject(closed());
+    if (typeof application?.handler !== 'function') return Promise.reject(new TypeError('An application request handler is required.'));
+    return this.#starting ??= this.#start(application, configurationStore);
+  }
+
+  async #start(application: NetworkApplication, configurationStore: NetworkHostOptions['configurationStore']) {
+    await this.reserve();
+    this.signal.throwIfAborted();
+    const attached: ListenerServer[] = [];
+    try {
+      for (const { server } of this.#listeners) {
+        application.webSockets?.attach(server);
+        attached.push(server);
+        server.off('request', starting);
+        server.on('request', application.handler);
+      }
+      this.#configurationStore = configurationStore;
+      this.#observing = true;
+      this.#configurationStore?.on('updated', this.#updated);
+      this.namedConfiguration?.on('updated', this.#updated);
+      return this.listeners;
+    } catch (error) {
+      this.detachConfiguration();
+      for (const server of attached) application.webSockets?.detach(server);
+      return this.#rollback(error);
+    }
+  }
+
+  async #bind() {
     try {
       await this.initialize();
       this.signal.throwIfAborted();
@@ -198,7 +234,7 @@ export class NetworkHost {
       const unavailable: unknown[] = [];
       for (const specification of specifications) {
         this.signal.throwIfAborted();
-        try { await this.#listen(specification, application); }
+        try { await this.#listen(specification); }
         catch (error) {
           if (!specification.optional || failureProperty(error, 'code') === 'EADDRINUSE' || this.signal.aborted) throw error;
           unavailable.push(error);
@@ -206,26 +242,26 @@ export class NetworkHost {
       }
       if (!this.#listeners.some(entry => entry.server.listening)) throw combined(unavailable, 'No localhost listener could start.');
       this.signal.throwIfAborted();
-      this.configurationStore?.on('updated', this.#updated);
-      this.namedConfiguration?.on('updated', this.#updated);
-      this.#observing = true;
       return this.listeners;
     } catch (error) {
-      this.#closed = true;
-      this.#controller.abort(error);
-      try { await this.#closeListeners(); }
-      catch (cleanup) { throw new AggregateError([error, cleanup], 'Network startup and listener rollback failed.', { cause: error }); }
-      throw error;
+      return this.#rollback(error);
     }
   }
 
-  async #listen(specification: ListenerSpecification, application: NetworkApplication) {
+  async #rollback(error: unknown): Promise<never> {
+    this.#closed = true;
+    this.#controller.abort(error);
+    try { await this.#closeListeners(); }
+    catch (cleanup) { throw new AggregateError([error, cleanup], 'Network startup and listener rollback failed.', { cause: error }); }
+    throw error;
+  }
+
+  async #listen(specification: ListenerSpecification) {
     const server = specification.scheme === 'https'
-      ? createHttpsServer(this.#certificate ?? {}, application.handler) : createHttpServer(application.handler);
+      ? createHttpsServer(this.#certificate ?? {}, starting) : createHttpServer(starting);
     const entry: Listener = { ...specification, server, bound: false, closed: new Promise<void>(resolve => server.once('close', resolve)) };
     this.#listeners.push(entry);
     server.on('connection', socket => { this.#sockets.add(socket); socket.once('close', () => this.#sockets.delete(socket)); });
-    application.webSockets?.attach(server);
     try {
       await new Promise<void>((resolve, reject) => {
         const failed = (error: unknown) => { server.off('listening', listening); this.signal.removeEventListener('abort', aborted); reject(error); };
@@ -243,7 +279,6 @@ export class NetworkHost {
         catch (failure) { this.#backgroundErrors.push(failure); }
       });
     } catch (error) {
-      application.webSockets?.detach(server);
       if (specification.optional) {
         const index = this.#listeners.indexOf(entry);
         if (index >= 0) this.#listeners.splice(index, 1);
@@ -260,7 +295,7 @@ export class NetworkHost {
     if (this.#httpPort !== 0 && this.#httpsPort !== 0
       && (network.InternalHttpPort !== this.#httpPort || network.InternalHttpsPort !== this.#httpsPort) && system.IsPortAuthorized) {
       system.IsPortAuthorized = false;
-      await this.configurationStore?.saveConfiguration();
+      await this.#configurationStore?.saveConfiguration();
       // ApplicationHost persists the port change first, but publishes the
       // restart notification only after the certificate check succeeds.
       restart = true;
@@ -283,7 +318,7 @@ export class NetworkHost {
 
   detachConfiguration() {
     if (!this.#observing) return;
-    this.configurationStore?.off('updated', this.#updated);
+    this.#configurationStore?.off('updated', this.#updated);
     this.namedConfiguration?.off('updated', this.#updated);
     this.#observing = false;
   }
@@ -292,7 +327,7 @@ export class NetworkHost {
     if (this.#closing) return this.#closing;
     this.beginClose();
     return this.#closing = (async () => {
-      await Promise.allSettled([this.#initializing, this.#starting]);
+      await Promise.allSettled([this.#initializing, this.#binding, this.#starting]);
       this.detachConfiguration();
       await this.#closeListeners();
       if (this.#backgroundErrors.length) throw combined(this.#backgroundErrors, 'The network listener failed.');

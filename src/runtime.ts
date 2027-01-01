@@ -174,6 +174,7 @@ export interface RuntimeOptions {
   directoryItemResolvers?: NonNullable<ConstructorParameters<typeof DirectoryItemResolverPipeline>[0]>['resolvers'];
   pluginOptions?: ConstructorParameters<typeof PluginHost>[0];
   storageConfiguration?: string | null;
+  reserveListeners?: boolean;
   environment?: ProductionEnvironment;
   portableMountContract?: unknown;
   importedMarkerReader?: boolean;
@@ -279,6 +280,13 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
     getApplicationHost: () => networkHost, publishedUrl: publicAddress ?? autoDiscoveryOptions?.publishedUrl, logger });
   rollback.push(() => network.close());
   await network.initialize();
+  const listenerHost = networkHost = new NetworkHost({ network, getNetworkConfiguration,
+    getSystemConfiguration: () => currentConfiguration(), namedConfiguration, onError });
+  rollback.push(() => listenerHost.close());
+  await listenerHost.initialize();
+  // An occupied port must fail before plugin defaults or port authorization
+  // rewrite files sealed by the migration review. Reuse these sockets at start.
+  if (options.reserveListeners) await listenerHost.reserve();
   const getSmartApiUrl = (request: IncomingMessage) => network.getSmartApiUrl(request);
   let componentNfoConfiguration: XbmcMetadataConfiguration = defaultConfiguration('xbmcmetadata');
   const nfoBinding = createConfigurationBinding({
@@ -355,10 +363,6 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
     rollback.push(() => configurationStore.close());
     await deferUnavailable(() => configurationStore.initialize());
   }
-  const listenerHost = networkHost = new NetworkHost({ network, getNetworkConfiguration, getSystemConfiguration: currentConfiguration,
-    configurationStore, namedConfiguration, onError });
-  rollback.push(() => listenerHost.close());
-  await listenerHost.initialize();
   const localization = await createCoreLocalization({ serverCulture: configuration.UICulture || 'en-US' });
   const activities = new ActivityLogManager({ store, localization, onError });
   rollback.push(() => activities.close());
@@ -1272,8 +1276,8 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
     return starting ??= (async () => {
       let failure: unknown;
       try {
-        // FindParts authorizes the captured ports before Kestrel starts. AppHost
-        // configuration consumers are registered by NetworkHost after bind.
+        // Authorize captured ports before admitting application requests and
+        // registering AppHost configuration consumers.
         if (!currentConfiguration().IsPortAuthorized) {
           if (!configurationStore) {
             currentConfiguration().IsPortAuthorized = true;
@@ -1289,7 +1293,7 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
             }
           }
         }
-        await listenerHost.start(application);
+        await listenerHost.start(application, configurationStore);
         await startAutoDiscovery();
         if (!await mediaEncoder.initialize()) throw new Error('Failed to find valid ffmpeg.');
         listenerHost.signal.throwIfAborted();

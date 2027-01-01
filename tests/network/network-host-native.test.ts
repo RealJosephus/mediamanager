@@ -390,7 +390,15 @@ test('a valid port change schedules a restart without rebinding the current HTTP
 test('internal callback URLs keep using the real listener after HTTPS is enabled at runtime', settings, nativeCallback(async (t) => {
   const [httpPort, httpsPort] = await ports();
   const state = await fixture(t, 'hot-https-callback', httpPort, httpsPort, { enableHttps: false, requireHttps: false });
+  const [reservation] = await state.host.reserve();
+  assert.ok(reservation);
+  const pending = await fetch(state.host.getListeningApiUrl('127.0.0.1') + '/System/Ping', { signal: t.signal });
+  assert.equal(pending.status, 503);
+  assert.equal(pending.headers.get('retry-after'), '1');
+  assert.equal(pending.headers.get('cache-control'), 'no-store');
+  assert.equal(await pending.text(), '');
   const [http] = await state.host.start(state.application);
+  assert.equal(http.server, reservation.server);
   state.host.completeStartup();
   const next = { ...state.named.getCurrentConfiguration('network'), EnableHttps: true };
   assert.equal((await wire(state, http, '/a/System/Configuration/network', { body: next })).status, 204);

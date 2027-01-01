@@ -340,6 +340,8 @@ test('migration review is bound to the operator and refuses replay, disconnectio
   const image = path.join(art, 'poster.jpg');
   await writeFile(image, 'selected poster');
   const approved = await request({ ...review, stopped: true, reuse: true });
+  assert.ok(approved.plan);
+  assert.equal('retainedPostgresBytes' in approved.plan, false);
   assert.equal('artworkId' in approved.plan, false);
   assert.ok('estimatedCopyBytes' in approved.plan && approved.plan.estimatedCopyBytes === '0');
   assert.ok('metadataOutput' in approved.plan && approved.plan.metadataOutput === path.join(root, 'data/metadata'));
@@ -1561,8 +1563,13 @@ test('a new production instance completes startup and keeps its identity and acc
   const attempt = await last.beforeStart();
   assert.ok(attempt);
   assert.equal(attempt.environment.MEDIAMANAGER_POSTGRES_SCHEMA, result.receipt.schema);
+  const sealedGeneration = () => Promise.all([attempt.environment.MEDIAMANAGER_STORAGE!,
+    ...['system.xml', 'network.xml'].map(name => path.join(attempt.environment.MEDIAMANAGER_INSTANCE!, 'config', name))]
+    .map(file => fileHash(file)));
+  const beforeLaunch = await sealedGeneration();
   await assert.rejects(startProductionInstance({ environment: attempt.environment }), { code: 'EADDRINUSE', port: occupied.port });
   await attempt.cancel();
+  assert.deepEqual(await sealedGeneration(), beforeLaunch);
   const stopped = (await last.request(owner, setupStatus)).body as Pending;
   assert.equal(stopped.state, 'failed');
   assert.equal(stopped.problem, 'startup');
@@ -1577,7 +1584,7 @@ test('a new production instance completes startup and keeps its identity and acc
   assert.deepEqual((await last.request(owner, switchRequest)).body, { problem: 'changed' });
   await writeFile(final.activation.previous, backup);
   const beforeRetry = await last.request(owner, switchRequest);
-  assert.ok(beforeRetry.restart);
+  assert.ok(beforeRetry.restart, JSON.stringify(beforeRetry.body));
   beforeRetry.restart.commit();
   const stagedAgain = await last.beforeStart();
   assert.ok(stagedAgain);

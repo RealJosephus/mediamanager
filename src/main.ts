@@ -124,6 +124,7 @@ export async function startProductionInstance({ environment = process.env, args 
     const runtimeOptions = {
       ...settings,
       ...networkStartup,
+      reserveListeners: true,
       storageConfiguration: environment.MEDIAMANAGER_STORAGE, environment, portableMountContract,
       mediaEncoderOptions,
       importedMarkerReader: embyImport?.embyChapterMarkers === true,

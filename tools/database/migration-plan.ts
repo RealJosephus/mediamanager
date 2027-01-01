@@ -10,7 +10,7 @@ import { equalsIgnoreCase } from '../../src/users/native.js';
 import { localFolders, mediaFoldersUnchanged } from '../../src/migration/library-storage-plan.js';
 import { exchangeMetadataRoot, metadataDirectory } from '../../src/migration/emby/assets.js';
 import { inspectExchangeInput, inspectMetadata } from '../../src/migration/metadata-inventory.js';
-import { metadataVolumeIdentity } from '../../src/migration/metadata-volume.js';
+import { metadataVolumeIdentity, metadataVolumeMarker } from '../../src/migration/metadata-volume.js';
 import { directory, exists, fileHash, inside, readEmbyExportManifest, readEmbyImportManifest } from '../../src/migration/emby/files.js';
 import { artworkIdentity, assertStoppedEmby, nativeFingerprint } from '../../src/migration/emby/handoff.js';
 import { readExplicitPostgresSchema, readExplicitPostgresUrl } from './cli-common.ts';
@@ -232,9 +232,12 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       !review.paths.metadata).catch(() => reject('artwork'));
     files.push(revision);
     const artworkId = metadata === 'reuse' ? await metadataVolumeIdentity(metadataOutput!) : undefined;
-    const retained = !artworkId ? undefined : inbound
-      ? await retainedJellyfinPostgresBytes(connection, review.serverId, review.paths.data, artworkId)
-      : await retainedPostgresBytes(connection, schema);
+    // Only a previous handoff can have a matching retained database. Keep
+    // review of a fresh Jellyfin installation independent of PostgreSQL.
+    const retained = !artworkId ? undefined : !inbound ? await retainedPostgresBytes(connection, schema)
+      : await exists(path.join(review.paths.config, metadataVolumeMarker))
+        ? await retainedJellyfinPostgresBytes(connection, review.serverId, review.paths.data, artworkId)
+        : undefined;
     return { ...review, ...base, ...manifest, source: inbound ? review.paths.data : source, template: undefined, files,
       artworkId, metadataOutput, ...size, ...retained && { retainedPostgresBytes: retained },
       metadata: review.paths.metadata, command: [...command, '--expect-server-id', review.serverId, '--stopped', 'confirmed'] };
