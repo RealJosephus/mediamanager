@@ -8,8 +8,9 @@ import { testDouble } from '../helpers/test-double.ts';
 import { failureProperty } from '../../src/core/operation-failure.js';
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { renameSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -25,6 +26,7 @@ import { readZipDirectory } from '../../src/storage/zip-directory.js';
 import { captureBackupSnapshot } from '../../src/system/backup-database.js';
 import { backupDestination, backupRoots, captureBackupFiles, restoreBackupFile, snapshotBackupFiles } from '../../src/system/backup-files.js';
 import { BackupRestored, SystemBackups } from '../../src/system/backups.js';
+import { createBackupExport } from '../../src/system/backup-export.js';
 import { BackupRollback } from '../../src/system/backup-rollback.js';
 import { backupFormat, withBackupArchive, writeBackupArchive } from '../../src/system/backup-archive.js';
 import { ScheduledTaskFileStore } from '../../src/tasks/scheduled-task-store.js';
@@ -350,10 +352,69 @@ test('restoring playlist XML keeps the archived change time read by the next met
   assert.equal(await readFile(filename, 'utf8'), '<Item><LocalTitle>Older title</LocalTitle></Item>');
 });
 
+test('a reviewed backup copies to an operator mount once and survives conflicting writes and mount changes', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'mm-export-'));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const target = path.join(root, '外部');
+  await mkdir(target);
+  const { runtime, request, programDataPath } = await createMetadataHttpFixture(t, {
+    environment: { MEDIAMANAGER_BACKUP_EXPORT: target }
+  });
+  const review = () => request('/Backup/Export');
+  const first = await review();
+  assert.equal(first.status, 200);
+  assert.equal(first.body.Available, true);
+  assert.equal(first.body.Target, await realpath(target));
+  assert.equal(first.body.LocalSameVolume, true);
+  assert.equal(first.body.SameVolume, true);
+  assert.equal(first.body.Directory, runtime.backups!.directory);
+  const created = await request('/Backup/Create', { method: 'POST', body: { Database: true } });
+  assert.equal(created.status, 200);
+  const local: string = created.body.Path;
+  const name = path.basename(local), output = path.join(target, name);
+  const listing = await request('/Backup');
+  assert.equal(listing.headers.get('X-MediaManager-Backup-Storage'), '1');
+  assert.deepEqual(listing.body, [created.body]);
+  const current = await review();
+  const tag = current.headers.get('etag')!;
+  assert.equal(current.body.ArchiveTag, listing.headers.get('etag'));
+  const copy = (etag?: string, archive = name) => request('/Backup/Export', { method: 'POST',
+    headers: etag ? { 'If-Match': etag } : {}, body: { ArchiveFileName: archive } });
+  assert.equal((await copy()).status, 428);
+  assert.equal((await copy('*')).status, 412);
+  assert.equal((await copy(first.headers.get('etag')!)).status, 412);
+  assert.equal((await copy(tag, '../' + name)).status, 400);
+  assert.equal((await copy(tag, 'unknown.zip')).status, 409);
+  assert.deepEqual(await readdir(target), []);
+  const original = await readFile(local);
+  const receipt = { ArchiveFileName: name, Bytes: String(original.length),
+    Sha256: createHash('sha256').update(original).digest('hex'), AlreadyPresent: false };
+  assert.deepEqual((await copy(tag)).body, receipt);
+  assert.deepEqual(await readFile(output), original);
+  assert.deepEqual((await copy(tag)).body, { ...receipt, AlreadyPresent: true });
+  const replaced = Buffer.alloc(original.length, 7);
+  await writeFile(output, replaced);
+  assert.equal((await copy(tag)).status, 409);
+  assert.deepEqual(await readFile(output), replaced);
+  assert.deepEqual(await readdir(target), [name]);
+  await rename(target, path.join(root, 'detached'));
+  await mkdir(target);
+  assert.equal((await copy(tag)).status, 412);
+  const changed = await review();
+  assert.equal(changed.body.Available, false);
+  assert.equal((await copy(changed.headers.get('etag')!)).status, 409);
+  assert.deepEqual(await readdir(target), []);
+  assert.deepEqual(await readFile(local), original);
+  const inside = await createBackupExport(runtime.backups!, programDataPath, async () => []);
+  const media = await createBackupExport(runtime.backups!, target, async () => [root]);
+  for (const service of [inside, media]) assert.equal((await service.review()).details.Available, false);
+});
+
 test('elevated Backup routes create, list and read genuine archives with selectable payloads', async t => {
   const { runtime, request, reader, errors } = await createMetadataHttpFixture(t);
   const routes = [['GET', '/Backup'], ['GET', '/Backup/Manifest'], ['POST', '/Backup/Create'], ['POST', '/Backup/Restore'],
-    ['GET', '/Backup/Restore/Status'], ['GET', '/Storage/Status']] satisfies [unknown, unknown][];
+    ['GET', '/Backup/Restore/Status'], ['GET', '/Backup/Export'], ['POST', '/Backup/Export'],
+    ['GET', '/Storage/Status']] satisfies [unknown, unknown][];
   for (const [method, route] of routes) {
     assert.ok(runtime.implementedRoutes.includes(method + ' ' + route));
     for (const [token, status] of [[null, 401], [reader, 403]] satisfies [unknown, unknown][]) assert.equal((await request(route, { method, token })).status, status);
@@ -361,6 +422,10 @@ test('elevated Backup routes create, list and read genuine archives with selecta
   const status = await request('/Storage/Status');
   assert.equal(status.status, 200);
   assert.equal(Object.hasOwn(status.body, 'portableMountContract'), false);
+  const unconfigured = await request('/Backup/Export');
+  assert.equal(unconfigured.body.Available, false);
+  assert.equal(unconfigured.body.Configured, false);
+  assert.equal(Object.hasOwn(unconfigured.body, 'Target'), false);
   assert.deepEqual((await request('/Backup')).body, []);
   assert.equal((await request('/Backup/Manifest')).status, 400);
   assert.equal((await request('/Backup/Manifest?path=missing.zip')).status, 404);

@@ -33,6 +33,7 @@ import { LibraryTaskScheduler } from './library/library-task-scheduler.js';
 import { createConfiguredStorage, defaultStorageConfigurationPath, withArchivedStorage } from './storage-bootstrap.js';
 import { DomainStore } from './database/domain-store.js';
 import { BackupRestored, SystemBackups } from './system/backups.js';
+import { createBackupExport } from './system/backup-export.js';
 import { ActivityLogManager } from './activity/manager.js';
 import { UserService, AuthenticationService, ApiKeyService, DeviceService, QuickConnectService, PasswordResetService } from './users/index.js';
 import { createAudioBookItemResolver, createAudioItemResolver, createBoxSetItemResolver, createPhotoAlbumResolver, createPhotoItemResolver, createPlaylistItemResolver, createTvItemResolver, createVideoFileResolver, DirectoryItemResolverPipeline, FolderValidationService, LibraryDirectoryMonitor, LibraryMonitorHost, ItemCreationService, ItemDeletionService, LibraryMetadataScanService, LibraryScanHost, LibraryScanLifecycle, LibraryScanService, LibraryService, LinkedChildReferenceService, MusicGenresPostScanTask, PlaylistService, ResolvedItemLifecycleHost, SimilarItemsManager, TopLevelFolderValidationService } from './library/index.js';
@@ -1028,9 +1029,15 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
   for (const key of ['DownloadLyrics', 'DownloadSubtitles'] as const) {
     await tasks.register({ create: options => new DownloadMediaTaskWorker({ ...options, key, services: downloadServices, onError }) });
   }
+  const backupExport = backups && await createBackupExport(backups, environment?.MEDIAMANAGER_BACKUP_EXPORT, async () => [
+    environment?.MEDIAMANAGER_INSTANCE, environment?.MEDIAMANAGER_WEB_DIR, plugins.directory,
+    ...storage.configuration().instances.flatMap(({ type, config }) =>
+      type === 'local' && typeof config.root === 'string' ? [config.root] : []),
+    ...(await libraryConfiguration?.getVirtualFolders() ?? []).flatMap(folder => folder.Locations)
+  ]);
   const serverServices = Object.assign(downloadServices, {
     libraryTaskScheduler, quickConnect, passwordResets, displayPreferences, startup, apiKeys, splashscreenPostScanTask, configurationStore,
-    namedConfiguration, mediaEncoder, encodingPaths, fallbackFonts, applicationPaths, networkHost: listenerHost, systemLifecycle, backups
+    namedConfiguration, mediaEncoder, encodingPaths, fallbackFonts, applicationPaths, networkHost: listenerHost, systemLifecycle, backups, backupExport
   });
   const services: typeof serverServices & { autoDiscovery?: AutoDiscoveryService } = serverServices;
   await plugins.connect({ ...services, get configuration() { return currentConfiguration(); }, vfs, identityMap, metadataVfs,

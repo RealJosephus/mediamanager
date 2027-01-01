@@ -49,14 +49,16 @@ export interface BackupArchive {
   stream(entry: ZipArchiveEntry): Readable;
 }
 
+// Bind a review to the open file, including replacement under the same name.
+// The staged inventory verifies every payload's content separately.
+export function archiveRevision(info: import('node:fs').BigIntStats) {
+  return createHash('sha256').update([info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join('/')).digest('hex');
+}
+
 export async function withBackupArchive<Result>(filename: string, operation: (archive: BackupArchive) => Result): Promise<Awaited<Result>> {
   if (!(await fs.lstat(filename)).isFile()) throw new Error('A regular backup archive is required.');
   const file = await fs.open(filename, 'r');
   try {
-    // Identify the open file, including replacement under the same name. The
-    // staged inventory still verifies every payload's content separately.
-    const revisionOf = (info: import('node:fs').BigIntStats) => createHash('sha256')
-      .update([info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join('/')).digest('hex');
     const info = await file.stat({ bigint: true });
     const size = Number(info.size);
     if (!info.isFile() || !Number.isSafeInteger(size)) throw new Error('Invalid backup archive file.');
@@ -89,8 +91,8 @@ export async function withBackupArchive<Result>(filename: string, operation: (ar
       const source = Readable.from(compressed());
       return entry.method === 8 ? source.compose(createInflateRaw()) : source;
     }
-    return await operation({ directory, json, stream, revision: revisionOf(info),
-      currentRevision: async () => revisionOf(await file.stat({ bigint: true })) });
+    return await operation({ directory, json, stream, revision: archiveRevision(info),
+      currentRevision: async () => archiveRevision(await file.stat({ bigint: true })) });
   } finally { await file.close(); }
 }
 
