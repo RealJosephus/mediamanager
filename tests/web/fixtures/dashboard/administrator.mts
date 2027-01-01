@@ -195,7 +195,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     }
     return restart;
   }
-  async function openLogin(id: string) {
+  async function openLogin(id: string, origin = fixture.origin) {
     const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
     observe?.(page, id);
     // Installing packages also uses service worker notifications on an empty library.
@@ -290,13 +290,17 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     });
     await page.goto(client.origin + '/index.html');
     await page.locator('#selectServerPage .btnAddServer').click();
-    await page.locator('#txtServerHost').fill(fixture.origin);
+    await page.locator('#txtServerHost').fill(origin);
     await page.locator('.addServerForm button[type="submit"]').click();
     return page;
   }
-  async function signIn(username: string, password: string, id: string, isAdministrator = false,
+  function signIn(username: string, password: string, id: string, isAdministrator = false,
     observe?: (page: Page) => void) {
-    const page = await openLogin(id);
+    return signInAt(fixture.origin, username, password, id, isAdministrator, observe);
+  }
+  async function signInAt(origin: string, username: string, password: string, id: string, isAdministrator = false,
+    observe?: (page: Page) => void) {
+    const page = await openLogin(id, origin);
     observe?.(page);
     // The initial template shows Manual before the public-user request
     // settles. An empty result hides that button and opens the form itself.
@@ -308,8 +312,8 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     await name.fill(username);
     await page.locator('#txtManualPassword').fill(password);
     const [auth, views] = await Promise.all([
-      page.waitForResponse(r => new URL(r.url()).origin === fixture.origin && /\/Users\/AuthenticateByName$/iu.test(new URL(r.url()).pathname)),
-      isAdministrator ? undefined : page.waitForResponse(r => new URL(r.url()).origin === fixture.origin
+      page.waitForResponse(r => new URL(r.url()).origin === origin && /\/Users\/AuthenticateByName$/iu.test(new URL(r.url()).pathname)),
+      isAdministrator ? undefined : page.waitForResponse(r => new URL(r.url()).origin === origin
         && /\/(?:UserViews|Users\/[^/]+\/Views)$/iu.test(new URL(r.url()).pathname) && r.request().method() === 'GET'),
       page.locator('.manualLoginForm button[type="submit"]').click(),
     ]);
@@ -324,8 +328,8 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     const userRequest = (pathname: string, { method = 'GET', body, ifMatch }: {
       method?: string; body?: object; ifMatch?: string;
     } = {}) => {
-      const target = new URL(pathname, fixture.origin);
-      assert.equal(target.origin, fixture.origin);
+      const target = new URL(pathname, origin);
+      assert.equal(target.origin, origin);
       return fetch(target, { method, signal: t.signal, redirect: 'error',
         headers: { 'X-Emby-Token': login.AccessToken, 'Content-Type': 'application/json', ...(ifMatch && { 'If-Match': ifMatch }) },
         ...(body !== undefined && { body: JSON.stringify(body) }) });
@@ -368,7 +372,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     request: failureProperty(entry, 'request'), at: failureProperty(entry, 'at'),
     frames: String(failureProperty(entry, 'stack')).split('\n').filter(line => /^\s+at /u.test(line)),
   }));
-  return { fixture, client, page, userRequest, sessionId, responses, openLogin, signIn, waitForQueryExpiry, observeRestart, observeSignOut, verifyParentalMusic,
+  return { fixture, client, page, userRequest, sessionId, responses, openLogin, signIn, signInAt, waitForQueryExpiry, observeRestart, observeSignOut, verifyParentalMusic,
     runtimeFailures,
     check(details: Record<string, unknown>,
     expectedMissingResource?: string) {
