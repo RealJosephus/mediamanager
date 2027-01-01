@@ -217,6 +217,67 @@ test('manual sort titles survive edits and clears independently of normalized so
     issue.status === 'conflict' && issue.field === 'ForcedSortName'));
 });
 
+test('an empty Jellyfin sort override uses the generated key on a catalog without a manual title column', async t => {
+  const fixture = await exchangeFixture(t);
+  fixture.emby.prepare('INSERT INTO MediaItems(Id,guid,type,Name,SortName) VALUES(1,?,32,?,?)')
+    .run(toBlob(exchangeId(1)), 'Folder view', 'old key');
+  const original = await stoppedEmby(fixture);
+  const imported = await exchange(testDouble<NonNullable<Parameters<typeof exchange>[0]>>({
+    direction: 'import', source: original, output: path.join(fixture.directory, 'initial'),
+  }));
+  withCatalog(imported.output, 'jellyfin', db =>
+    db.exec("UPDATE BaseItems SET SortName='folder view', ForcedSortName='' WHERE Name='Folder view'"));
+  const returned = await exchange(testDouble<NonNullable<Parameters<typeof exchange>[0]>>({
+    direction: 'export', source: imported.output, template: original, output: path.join(fixture.directory, 'auto'),
+  }));
+  assert.equal(returned.issues, 0);
+  withCatalog(returned.output, 'emby', db => {
+    assert.equal(db.prepare('SELECT SortName FROM MediaItems WHERE Id=1').get()?.SortName, 'folder view');
+  });
+  const again = await exchange(testDouble<NonNullable<Parameters<typeof exchange>[0]>>({
+    direction: 'import', source: returned.output, output: path.join(fixture.directory, 'again'),
+  }));
+  assert.equal(again.changes, 0);
+  withCatalog(again.output, 'jellyfin', db => {
+    assert.equal(db.prepare("SELECT ForcedSortName FROM BaseItems WHERE Name='Folder view'").get()?.ForcedSortName, '');
+  });
+});
+
+test('a target-only sort title stays pending and a competing key cannot overwrite half of it', async t => {
+  const fixture = await exchangeFixture(t);
+  fixture.emby.exec('ALTER TABLE MediaItems ADD COLUMN ForcedSortName TEXT');
+  fixture.emby.prepare("INSERT INTO MediaItems(Id,guid,type,Name,SortName) VALUES(1,?,5,'Ridge','ridge')").run(toBlob(exchangeId(1)));
+  const step = (direction: 'import' | 'export', source: string, name: string, template?: string) =>
+    exchange(testDouble<NonNullable<Parameters<typeof exchange>[0]>>({ direction, source, output: path.join(fixture.directory, name), template }));
+  const original = await stoppedEmby(fixture);
+  const imported = await step('import', original, 'initial');
+  withCatalog(original, 'emby', db => db.exec("UPDATE MediaItems SET ForcedSortName='RIDGE' WHERE Id=1"));
+  const pending = await step('export', imported.output, 'pending', original);
+  assert.equal(pending.changes, 0);
+  const synced = await step('import', pending.output, 'synced');
+  withCatalog(synced.output, 'jellyfin', db => {
+    assert.equal(db.prepare("SELECT ForcedSortName FROM BaseItems WHERE Name='Ridge'").get()?.ForcedSortName, 'RIDGE');
+    db.exec("UPDATE BaseItems SET SortName='summit', ForcedSortName='Summit', Overview='Snow' WHERE Name='Ridge'");
+  });
+  withCatalog(pending.output, 'emby', db => db.exec("UPDATE MediaItems SET ForcedSortName='Rídge' WHERE Id=1"));
+  const conflict = await step('export', synced.output, 'conflict', pending.output);
+  assert.equal(conflict.conflicts, 1);
+  withCatalog(conflict.output, 'emby', db => {
+    assert.deepEqual({ ...db.prepare('SELECT SortName,ForcedSortName,Overview FROM MediaItems WHERE Id=1').get() },
+      { SortName: 'ridge', ForcedSortName: 'Rídge', Overview: 'Snow' });
+  });
+  const unresolved = await step('import', conflict.output, 'unresolved');
+  assert.equal(unresolved.conflicts, 1);
+  withCatalog(unresolved.output, 'jellyfin', db => {
+    assert.deepEqual({ ...db.prepare("SELECT SortName,ForcedSortName FROM BaseItems WHERE Name='Ridge'").get() },
+      { SortName: 'summit', ForcedSortName: 'Summit' });
+    db.exec("UPDATE BaseItems SET SortName='ridge', ForcedSortName='Rídge' WHERE Name='Ridge'");
+  });
+  const settled = await step('export', unresolved.output, 'settled');
+  assert.equal(settled.conflicts, 0);
+  assert.equal(settled.changes, 0);
+});
+
 test('a catalog without a manual sort column keeps its key and reports the unapplied title', async t => {
   const fixture = await exchangeFixture(t);
   fixture.emby.prepare('INSERT INTO MediaItems(Id,guid,type,Name,SortName) VALUES(1,?,5,?,?)')

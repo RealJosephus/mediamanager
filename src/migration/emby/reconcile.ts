@@ -1,7 +1,7 @@
 import { same } from './format.js';
 import { isMarkerField, matchesMarker } from './chapter-markers.js';
 import { mergeProviderIds } from './provider-ids.js';
-import type { ExchangeChange, ExchangeEndpoint, ExchangeReport, ExchangeRows, ExchangeStream,
+import type { ExchangeChange, ExchangeEndpoint, ExchangeReport, ExchangeRow, ExchangeRows, ExchangeStream,
   RetainFieldBaseline, RetainRowBaseline } from './exchange-contracts.js';
 
 const streamTypes = {
@@ -59,6 +59,10 @@ function projectStreams(rows: readonly ExchangeStream[], target: readonly Exchan
   }
   return [...result.values()].sort((a, b) => a.StreamIndex - b.StreamIndex);
 }
+
+const sortTitle = (row: ExchangeRow) => row.ForcedSortName || null;
+const sameSort = (a: ExchangeRow, b: ExchangeRow) =>
+  sortTitle(a) === sortTitle(b) && a.SortName === b.SortName;
 
 // Compare each endpoint with its own last projection. The target can legitimately
 // have lower precision or a different set of expressible fields.
@@ -134,12 +138,23 @@ export function* changedRows(source: ExchangeRows, target: ExchangeRows, baseSou
       continue;
     }
     const changed: string[] = [];
-    // A missing sparse title is an explicit clear only after this endpoint
-    // previously supplied a manual title. Never clear a target-only value.
-    if (kind === 'item' && before?.ForcedSortName != null && value.ForcedSortName == null && current.ForcedSortName != null) {
-      value = { ...value, ForcedSortName: null };
+    let holdSort = false;
+    if (kind === 'item' && before && previous &&
+        (sortTitle(value) || sortTitle(before) || sortTitle(current) || sortTitle(previous))) {
+      // The title and key form one edit. A spelling-only edit on one end
+      // must not acquire the other end's key, even when it was auto-generated.
+      if (!sameSort(value, current) && !sameSort(current, previous)) {
+        holdSort = true;
+        retainFieldBaseline?.(key, 'ForcedSortName');
+        retainFieldBaseline?.(key, 'SortName');
+        if (!sameSort(value, before)) report('conflict', kind, id,
+          sortTitle(value) === sortTitle(current) ? 'SortName' : 'ForcedSortName', 'both endpoints edited the sort title or key');
+      } else if (sortTitle(before) && !sortTitle(value) && sortTitle(current)) {
+        value = { ...value, ForcedSortName: null };
+      }
     }
     for (const name of Object.keys(value)) {
+      if (holdSort && (name === 'SortName' || name === 'ForcedSortName')) continue;
       if (!writable(name)) continue;
       if (name === 'Providers') {
         const merged = mergeProviderIds(value.Providers, current.Providers, before?.Providers, previous?.Providers, {
