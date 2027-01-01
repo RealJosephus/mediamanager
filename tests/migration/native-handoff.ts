@@ -10,9 +10,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { inspectInstanceConfiguration } from '../../src/configuration.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { startProductionInstance } from '../../src/main.js';
-import { exists, fileHash, inventory } from '../../src/migration/emby/files.js';
+import { cloneDirectory, exists, fileHash, inventory } from '../../src/migration/emby/files.js';
 import { cloneStoppedInstance } from '../../src/migration/instance-copy.js';
 import { discoverInstanceState } from '../../src/migration/instance-state.js';
+import { rebaseSystemConfiguration } from '../../src/migration/instance-system-configuration.js';
 import { resolveNativeTools } from '../../tools/compat/native-process-inputs.ts';
 import { migrateInstance } from '../../tools/database/migrate-instance.ts';
 import { planStorage } from '../../tools/database/plan-storage.ts';
@@ -25,6 +26,7 @@ import { startNative, type ReferenceLaunch } from './helpers/running-jellyfin.ts
 
 type Volumes = { movies: string; artwork: string };
 export type HandoffDeployment = {
+  separateArtwork?: boolean;
   reference?: (volumes: Volumes) => ReferenceLaunch;
   afterReferenceStop?: () => Promise<void>;
   manager?: (volumes: Volumes, environment: NodeJS.ProcessEnv, port: number) => Promise<{ close(): Promise<void> }>;
@@ -47,6 +49,23 @@ export async function nativeHandoff(t: TestContext, deployment: HandoffDeploymen
     assert.ok(account && typeof account.AccessToken === 'string' && account.AccessToken.length > 0);
     token = account.AccessToken;
   } finally { setup.close(); }
+  if (deployment.separateArtwork) {
+    // Configure the disposable, unpopulated clone before the first native
+    // launch. The reference owns all artwork written from this point on.
+    const external = await realpath(await mkdtemp('/dev/shm/mm-native-artwork-'));
+    t.after(() => rm(external, { recursive: true, force: true }));
+    assert.notEqual((await stat(external)).dev, (await stat(work)).dev);
+    const metadata = path.join(external, 'metadata');
+    const seed = path.join(original, 'data/metadata');
+    if (await exists(seed)) {
+      await cloneDirectory(seed, metadata);
+      await rm(seed, { recursive: true });
+    } else await mkdir(metadata);
+    const config = path.join(original, 'config/system.xml');
+    await writeFile(config, rebaseSystemConfiguration(await readFile(config), { MetadataPath: metadata },
+      { allowNewMetadataPath: true }));
+    assert.equal((await inspectInstanceConfiguration(original)).metadataPath, metadata);
+  }
   const { networkConfiguration, metadataPath: artwork, serverId } = await inspectInstanceConfiguration(original);
   const port = Number(networkConfiguration!.InternalHttpPort);
   const movies = path.join(work, 'Movies'), folder = path.join(movies, 'Winter (2026)');

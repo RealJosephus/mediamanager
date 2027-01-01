@@ -35,6 +35,9 @@ function category(file: string, artwork: string) {
 // including the link used to publish a verified SQLite file. Do not follow
 // symlinks out of the disposable test directory.
 function measure(root: string, artwork: string, devices: Map<bigint, string>, live: boolean) {
+  const relative = path.relative(root, artwork);
+  const external = relative.startsWith('..' + path.sep) || path.isAbsolute(relative);
+  const photos = external ? '/separate-artwork' : '/' + relative.split(path.sep).join('/');
   const volumes: Volumes = {};
   const seen = new Set<string>();
   function visit(file: string, name: string) {
@@ -55,7 +58,7 @@ function measure(root: string, artwork: string, devices: Map<bigint, string>, li
         const fs = statfsSync(path.dirname(file), { bigint: true });
         volumes[device] = { logical: {}, allocated: {}, availableBytes: Number(fs.bavail * fs.bsize) };
       }
-      const kind = category(name, artwork), volume = volumes[device];
+      const kind = category(name, photos), volume = volumes[device];
       volume.logical[kind] = (volume.logical[kind] ?? 0) + Number(info.size);
       // libuv does not expose allocated file blocks on Windows.
       if (process.platform !== 'win32') volume.allocated[kind] = (volume.allocated[kind] ?? 0) + Number(info.blocks) * 512;
@@ -65,6 +68,7 @@ function measure(root: string, artwork: string, devices: Map<bigint, string>, li
     }
   }
   visit(root, '');
+  if (external) visit(artwork, photos);
   for (const volume of Object.values(volumes)) {
     for (const usage of [volume.logical, volume.allocated]) {
       if (Object.keys(usage).length) usage.total = Object.values(usage).reduce((sum, bytes) => sum + bytes, 0);
@@ -104,8 +108,7 @@ if (!isMainThread && workerData?.type === 'native-handoff-space') {
 }
 
 export function handoffSpace(t: TestContext, root: string, artwork: string, connectionString: string, schemas: Set<string>) {
-  const relative = '/' + path.relative(root, artwork).split(path.sep).join('/');
-  assert.ok(!relative.startsWith('/../'));
+  const separate = lstatSync(root).dev !== lstatSync(artwork).dev;
   return async function measured<T>(phase: string, operation: () => Promise<T>): Promise<T> {
     const client = new pg.Client({ connectionString });
     await client.connect();
@@ -115,19 +118,26 @@ export function handoffSpace(t: TestContext, root: string, artwork: string, conn
       const boundary = async (initial: string | null) => {
         const { rows: [db] } = await client.query('SELECT pg_database_size(current_database())::float8 AS bytes, ' +
           'pg_current_wal_insert_lsn() AS lsn, pg_wal_lsn_diff(pg_current_wal_insert_lsn(),$1::pg_lsn)::float8 AS wal', [initial]);
-        const { rows } = await client.query('SELECT n.nspname, sum(pg_table_size(c.oid))::float8 AS tables, ' +
-          "sum(pg_indexes_size(c.oid))::float8 AS indexes FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace " +
-          "WHERE c.relkind IN ('r','m') AND n.nspname = ANY($1::text[]) GROUP BY n.nspname", [[...schemas]]);
+        const { rows } = await client.query('SELECT n.nspname, ' +
+          "sum(pg_table_size(c.oid)) FILTER (WHERE c.relkind <> 'S')::float8 AS tables, " +
+          "sum(pg_indexes_size(c.oid)) FILTER (WHERE c.relkind <> 'S')::float8 AS indexes, " +
+          "sum(pg_total_relation_size(c.oid)) FILTER (WHERE c.relkind = 'S')::float8 AS sequences " +
+          "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace " +
+          "WHERE c.relkind IN ('r','m','S') AND n.nspname = ANY($1::text[]) GROUP BY n.nspname",
+          [[...schemas].flatMap(name => [name, name + '__mm'])]);
         const storage = [...schemas].map(name => {
           const entry = rows.find(row => row.nspname === name);
+          const control = rows.find(row => row.nspname === name + '__mm');
           assert.ok(entry?.tables > 0 && entry?.indexes > 0);
-          return { tableBytes: entry.tables, indexBytes: entry.indexes };
+          assert.ok(control?.tables > 0);
+          return { tableBytes: entry.tables, indexBytes: entry.indexes, sequenceBytes: entry.sequences ?? 0,
+            controlBytes: control.tables + control.indexes + (control.sequences ?? 0) };
         });
         return { lsn: db.lsn, databaseBytes: db.bytes, clusterWalBytes: db.wal, schemas: storage };
       };
       const before = await boundary(null);
       const worker = new Worker(new URL(import.meta.url), {
-        workerData: { type: 'native-handoff-space', root, artwork: relative }, execArgv: [],
+        workerData: { type: 'native-handoff-space', root, artwork }, execArgv: [],
       });
       let failure: unknown;
       worker.on('error', error => { failure = error; });
@@ -145,6 +155,14 @@ export function handoffSpace(t: TestContext, root: string, artwork: string, conn
           t.diagnostic('HANDOFF_SPACE ' + JSON.stringify({ phase, ...space, postgres: { before, after } }));
           const bytes = (volumes: Volumes, key: string) => Object.values(volumes)
             .reduce((sum, volume) => sum + (volume.logical[key] ?? 0), 0);
+          for (const boundary of [space.before, space.after] as Volumes[]) {
+            const disks = Object.values(boundary);
+            const catalog = disks.find(disk => disk.logical.originalCatalog > 0);
+            const photos = disks.find(disk => disk.logical.sharedArtwork > 0);
+            assert.ok(catalog && photos);
+            assert.equal(photos !== catalog, separate);
+            if (separate) assert.equal(photos.logical.total, photos.logical.sharedArtwork);
+          }
           for (const key of ['originalCatalog', 'sharedArtwork', 'media']) {
             assert.ok(bytes(space.before, key) > 0, 'Missing ' + key + ' before ' + phase);
             assert.equal(bytes(space.after, key), bytes(space.before, key), key + ' size changed during ' + phase);

@@ -62,6 +62,8 @@ for (const [jellyfin, manager] of [['native', 'native'], ['docker', 'native'], [
         return { child, name };
       }
       const deployment: HandoffDeployment = {
+        // Keep both same-device and split-device handoffs in the matrix.
+        separateArtwork: jellyfin === manager,
         delivery: source => deliverInstallation(t, runtime, manager === 'docker', jellyfin === 'docker', source),
         afterReferenceStop: jellyfin === 'docker' ? () => removed(containers.at(-1)!) : undefined,
       };
