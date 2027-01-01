@@ -114,7 +114,7 @@ export function isAuthorizationPolicy(value: unknown): value is AuthorizationPol
 
 export class AuthenticationService<Database extends DeviceDatabase, User extends AuthenticatedUser, Dto> extends EventEmitter<{
   AuthenticationResult: [result: AuthenticationResult<Dto>];
-  TokenRevoked: [token: string];
+  TokenRevoked: [token: string, reason?: 'logout'];
 }> {
   declare readonly store: PostgresStore<Database>;
   declare readonly users: AuthenticationUsers<Database, User, Dto>;
@@ -420,7 +420,7 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
       const removed = await database.delete('Devices', { Id: device.Id, AccessToken: token });
       return removed === 1n ? device : undefined;
     }, { isolation: 'read-committed' });
-    if (device) await this.#finishRevocations([device]);
+    if (device) await this.#finishRevocations([device], 'logout');
     else await this.sessions?.endByToken?.(token);
   }
 
@@ -442,18 +442,18 @@ export class AuthenticationService<Database extends DeviceDatabase, User extends
   notifyTokenRevoked(token: string) {
     this.#notifyTokenRevoked(token);
   }
-  #notifyTokenRevoked(token: string) {
+  #notifyTokenRevoked(token: string, reason?: 'logout') {
     this.#passwordLogins.delete(token);
     const failures: unknown[] = [];
     for (const listener of this.rawListeners('TokenRevoked')) {
-      try { listener.call(this, token); } catch (error) { failures.push(error); }
+      try { listener.call(this, token, reason); } catch (error) { failures.push(error); }
     }
     if (failures.length) throw operationFailure(failures, 'Token revocation notification failed.');
   }
-  async #finishRevocations(devices: readonly Pick<DeviceRow, 'UserId' | 'DeviceId' | 'AccessToken'>[]) {
+  async #finishRevocations(devices: readonly Pick<DeviceRow, 'UserId' | 'DeviceId' | 'AccessToken'>[], reason?: 'logout') {
     const failures: unknown[] = [];
     for (const device of devices) {
-      try { this.#notifyTokenRevoked(device.AccessToken); } catch (error) { failures.push(error); }
+      try { this.#notifyTokenRevoked(device.AccessToken, reason); } catch (error) { failures.push(error); }
     }
     for (const device of devices) {
       // Scope device session termination to the revoked user so other users on a shared device stay active.

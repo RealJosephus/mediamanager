@@ -1800,7 +1800,10 @@ test('WebSocket authorization, cross-user control, subscription visibility and h
     ]);
     assert.deepEqual(closed.map(([code]) => code), [1008, 1008, 1008]);
     await chinese.barrier();
-    await Promise.all([once(chinese.ws, 'close', { signal: AbortSignal.timeout(10000) }), runtime.authentication.logout(other.AccessToken)]);
+    const [[code, reason]] = await Promise.all([once(chinese.ws, 'close', { signal: AbortSignal.timeout(10000) }),
+      runtime.authentication.logout(other.AccessToken)]);
+    assert.equal(code, 1000);
+    assert.equal(reason.toString(), 'System Shutdown');
     assert.equal(chinese.ws.readyState, WebSocket.CLOSED);
     assert.throws(() => runtime.sessions.getSession(other.SessionInfo.Id), { status: 404 });
   } finally { for (const socket of sockets) socket.terminate(); await runtime.close(); }

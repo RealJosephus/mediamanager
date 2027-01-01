@@ -182,10 +182,14 @@ export function createWebSocketServer(options: WebSocketOptions) {
   };
   const userUpdated = (user: UserSnapshot) => userChanged(user.Id, user);
   const userDeleted = (user: UserSnapshot) => userChanged(user.Id, null);
-  const tokenRevoked = (token: string) => {
+  const tokenRevoked = (token: string, reason?: 'logout') => {
     userRevision++;
     for (const { socket, auth } of connections) {
-      if (!auth.IsApiKey && auth.Token === token) socket.close(1008, 'User access changed');
+      if (auth.IsApiKey || auth.Token !== token) continue;
+      // SessionManager.Logout disposes the controller using normal closure.
+      // Forced revocation and account policy changes remain policy failures.
+      if (reason === 'logout') socket.close(1000, 'System Shutdown');
+      else socket.close(1008, 'User access changed');
     }
   };
   authentication.on?.('TokenRevoked', tokenRevoked);

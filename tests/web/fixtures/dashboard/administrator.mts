@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import type { IncomingMessage } from 'node:http';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -109,6 +110,9 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
   const hlsErrors = new Map<number, ConsoleMessage>();
   const rejectedPaths: string[] = [];
   const logoutRequests = new Set<Request>();
+  const deniedReconnects = new Set<number>();
+  let observeReconnect: ((page: Page, text: string, index: number) => void) | undefined;
+  let verifyReconnects: (() => void) | undefined;
   let leaving: Page | undefined, revocations = 0;
   function observeSignOut(browser: Page, token: string) {
     const { authentication } = fixture.application;
@@ -118,6 +122,42 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     leaving = browser;
     logoutRequests.clear();
     revocations = 0;
+    // The pinned SDK reconnects after close when subscriptions outlive
+    // logout. A failed handshake has no Playwright HTTP Response. Correlate
+    // the viewer's new socket, the server upgrade and the browser diagnostic
+    // with the exact retired token, without putting its URL in the report.
+    const retiredPath = '/socket?ApiKey=' + encodeURIComponent(token);
+    const viewerUrl = fixture.origin.replace(/^http/u, 'ws') + retiredPath;
+    const refusal = 'Error during WebSocket handshake: Unexpected response code: 403';
+    const attempts: { closed: boolean; frames: number; refused: boolean }[] = [];
+    let upgrades = 0;
+    const observeUpgrade = (request: IncomingMessage) => {
+      if (revocations === 1 && request.url === retiredPath && request.headers.origin === client.origin) upgrades++;
+    };
+    const listeners = fixture.application.networkHost.listeners;
+    for (const { server } of listeners) server.on('upgrade', observeUpgrade);
+    t.after(() => { for (const { server } of listeners) server.off('upgrade', observeUpgrade); });
+    browser.on('websocket', socket => {
+      if (socket.url() !== viewerUrl || !logoutRequests.size || revocations !== 1) return;
+      const attempt = { closed: false, frames: 0, refused: false };
+      attempts.push(attempt);
+      socket.on('framereceived', () => { attempt.frames++; });
+      socket.on('framesent', () => { attempt.frames++; });
+      socket.on('socketerror', message => { attempt.refused = message === refusal; });
+      socket.on('close', () => { attempt.closed = true; });
+    });
+    observeReconnect = (page, text, index) => {
+      if (page === browser && revocations === 1 && logoutRequests.size &&
+          text === "WebSocket connection to '" + viewerUrl + "' failed: " + refusal) deniedReconnects.add(index);
+    };
+    verifyReconnects = () => {
+      t.diagnostic(JSON.stringify({ retiredViewer: { revocations, upgrades, attempts, diagnostics: deniedReconnects.size } }));
+      assert.equal(revocations, 1);
+      assert.equal(logoutRequests.size, 2);
+      assert.equal(upgrades, attempts.length);
+      assert.equal(deniedReconnects.size, attempts.length);
+      for (const attempt of attempts) assert.deepEqual(attempt, { closed: true, frames: 0, refused: true });
+    };
     return async () => {
       leaving = undefined;
       assert.equal(logoutRequests.size, 2);
@@ -180,6 +220,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     page.on('console', message => {
       if (message.type() !== 'error') return;
       const text = message.text();
+      observeReconnect?.(page, text, consoleErrors.length);
       if (page === leaving && logoutRequests.size && text === 'Failed to load resource: the server responded with a status of 401 (Unauthorized)'
         && message.location().url.startsWith(fixture.origin + '/')) {
         signOutErrors.set(consoleErrors.length, new URL(message.location().url).pathname);
@@ -318,7 +359,9 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     t.diagnostic(JSON.stringify({ source: web.receipt.sourceHead, browser: browser.version(),
       page: new URL(page.url()).hash, responses, runtimeErrors, ...details }));
     const remaining = [...rejectedPaths], interrupted = [...restart.offlineReads];
+    verifyReconnects?.();
     const unexpected = consoleErrors.filter((entry, index) => {
+      if (deniedReconnects.has(index)) return false;
       if (verifiedMusic.has(index) || !probes.unverified(entry)) return false;
       const hls = hlsErrors.get(index);
       if (hls && recoveredWorkerError(hls)) return false;
