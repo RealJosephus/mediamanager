@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { constants } from 'node:fs';
 import type { BigIntStats, PathLike } from 'node:fs';
-import { link, lstat, open, realpath, stat, unlink } from 'node:fs/promises';
+import { access, link, lstat, open, realpath, stat, unlink } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { failureProperty, operationFailure, withCleanup } from '../core/operation-failure.js';
@@ -982,18 +983,36 @@ export async function recoverReceivedSqlite(filename: string, stagingId: string)
   }, [() => lease.release()], 'SQLite receipt recovery and lease release failed');
 }
 
+/** Keep the reviewed receiver bound to the same directory across SSH connections. */
+export async function sqliteDestinationIdentity(filename: string) {
+  const parent = path.dirname(filename);
+  const info = await lstat(parent, { bigint: true });
+  if (!info.isDirectory() || !info.ino || path.relative(await realpath(parent), parent) !== '')
+    throw new Error('The receiver needs a stable local destination directory.');
+  await access(parent, constants.W_OK | constants.X_OK);
+  return createHash('sha256').update(JSON.stringify([filename, String(info.dev), String(info.ino)])).digest('hex');
+}
+
+export type SqliteReceiptOptions = { stagingId?: string; destination?: string };
+
 /** Create a fresh database. Refuse an existing destination or recovery file. */
 export async function buildReceivedSqlite(filename: string, input: NativeEnvelope,
-  receive: (target: Pick<SqliteDatabase, 'insertBatch'>) => Promise<TableDigest[]>, stagingId: string = randomUUID()) {
+  receive: (target: Pick<SqliteDatabase, 'insertBatch'>) => Promise<TableDigest[]>,
+  { stagingId = randomUUID(), destination }: SqliteReceiptOptions = {}) {
   const envelope = assertPinnedJellyfinEnvelope(input);
   if (!path.isAbsolute(filename)) throw new TypeError('An absolute SQLite destination is required.');
   filename = path.resolve(filename);
+  const verifyDestination = async () => {
+    if (destination !== undefined && await sqliteDestinationIdentity(filename) !== destination)
+      throw new Error('The reviewed SQLite destination directory changed.');
+  };
+  await verifyDestination();
   const staging = path.join(path.dirname(filename), receivedSqliteFiles(stagingId)[0]);
   const lease = await acquireOperationLease(await prospectivePhysicalPath(filename), { label: 'SQLite export' });
   return withCleanup(async () => {
     await assertNewSqliteDestination(filename);
     await assertNewSqliteDestination(staging);
-    return publishSqlite(filename, staging, envelope, {}, lease, async target => {
+    return publishSqlite(filename, staging, envelope, { verifyDestination }, lease, async target => {
       target.database.exec('BEGIN IMMEDIATE; PRAGMA defer_foreign_keys = ON');
       try {
         const tables = await receive(target);
@@ -1016,13 +1035,15 @@ export async function assertNewSqliteDestination(filename: string) {
 }
 
 async function publishSqlite<T extends DatabaseTransferResult>(filename: string, staging: string, envelope: TransferEnvelope,
-  options: BatchOptions, lease: OperationLease, fill: (target: Awaited<ReturnType<typeof createSqliteTarget>>) => Promise<T>): Promise<T> {
+  options: BatchOptions & { verifyDestination?: () => Promise<void> }, lease: OperationLease,
+  fill: (target: Awaited<ReturnType<typeof createSqliteTarget>>) => Promise<T>): Promise<T> {
   let target: Awaited<ReturnType<typeof createSqliteTarget>> | undefined;
   let published = false;
   let stagingCleanupAttempted = false;
   let stagingIdentity: FileIdentity | undefined;
   try {
     lease.assertHeld();
+    await options.verifyDestination?.();
     target = await createSqliteTarget(staging, envelope);
     stagingIdentity = target.migrationFileIdentity;
     const result = await fill(target);
@@ -1041,6 +1062,7 @@ async function publishSqlite<T extends DatabaseTransferResult>(filename: string,
     lease.assertHeld();
     await assertNamedFileGeneration(staging, stagedRead.generation, 'Completed migration staging file');
     lease.assertHeld();
+    await options.verifyDestination?.();
     await assertNewSqliteDestination(filename);
     try { await link(staging, filename); }
     catch (error) {
@@ -1057,6 +1079,7 @@ async function publishSqlite<T extends DatabaseTransferResult>(filename: string,
     options.signal?.throwIfAborted();
     lease.assertHeld();
     await assertNamedFileGeneration(filename, publishedRead.generation, 'Published migration target');
+    await options.verifyDestination?.();
     return result;
   } catch (error) {
     const cleanupErrors: unknown[] = [];

@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { statfs } from 'node:fs/promises';
-import { assertNewSqliteDestination } from '../../src/migration/database-transfer.js';
+import { assertNewSqliteDestination, sqliteDestinationIdentity } from '../../src/migration/database-transfer.js';
 import { isServerIdentity } from '../../src/core/server-identity.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { sendJellyfinDatabase, receiveJellyfinDatabase } from '../../src/migration/jellyfin-stream.js';
@@ -88,13 +88,15 @@ if (isCliEntry(import.meta)) {
       if (!path.isAbsolute(options['--output']) || output.startsWith('\\\\')) throw new Error('Choose an absolute local output file.');
       if (!isServerIdentity(id)) throw new Error('Check the expected server identity.');
       const parent = await directory(path.dirname(output));
+      const destination = await sqliteDestinationIdentity(output);
       if (action === 'receiver') {
         await assertNewSqliteDestination(output);
         const disk = await statfs(parent, { bigint: true });
-        writeJsonLine(process.stdout, { receiver: 'MediaManager', serverId: id, output, availableBytes: String(disk.bsize * disk.bavail) });
+        writeJsonLine(process.stdout, { receiver: 'MediaManager', serverId: id, output, destination,
+          availableBytes: String(disk.bsize * disk.bavail) });
         const input = process.stdin[Symbol.asyncIterator]();
         const first = await input.next();
-        if (first.done) return { review: true };
+        if (first.done) return { review: true, destination };
         async function* bytes() {
           yield first.value;
           for (;;) {
@@ -103,11 +105,11 @@ if (isCliEntry(import.meta)) {
             yield chunk.value;
           }
         }
-        const receipt = await receiveJellyfinDatabase(bytes(), output, id);
-        return { serverId: id, output, verified: receipt.verified, streamSha256: receipt.streamSha256,
+        const receipt = await receiveJellyfinDatabase(bytes(), output, id, { destination });
+        return { serverId: id, output, destination, verified: receipt.verified, streamSha256: receipt.streamSha256,
           pendingLogins: receipt.pendingLogins, tables: receipt.tables.length };
       }
-      const receipt = await receiveJellyfinDatabase(process.stdin, output, id);
+      const receipt = await receiveJellyfinDatabase(process.stdin, output, id, { destination });
       return { serverId: id, output, ...receipt };
     } });
   } else {

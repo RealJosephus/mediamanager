@@ -71,6 +71,7 @@ async function destination({ output, serverId, libraries }: Settings) {
   const parent = await directory(path.dirname(output));
   await access(parent, constants.W_OK | constants.X_OK);
   const stat = await lstat(parent, { bigint: true });
+  if (!stat.ino) invalid();
   const rows: unknown = JSON.parse(await readFile(libraries, 'utf8'));
   if (!Array.isArray(rows) || rows.length > 1024) invalid();
   const folders: (Awaited<ReturnType<typeof reviewMediaDirectory>> & { identityRoot: string })[] = [];
@@ -226,7 +227,7 @@ export async function receiveInstance(settings: Settings, source: AsyncIterable<
       await receiveFile(input, entry, part, file);
     }
     if (!catalogHash) {
-      const db = await receiveJellyfinDatabase(input.read(offer.databaseBytes), part, serverId, sql);
+      const db = await receiveJellyfinDatabase(input.read(offer.databaseBytes), part, serverId, { stagingId: sql });
       if (db.streamSha256 !== offer.streamSha256 || db.tables.length !== nativeModel.tables.length) invalid();
       catalogHash = await fileHash(part);
       pendingLogins = db.pendingLogins;

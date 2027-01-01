@@ -101,6 +101,8 @@ If you bring that Emby installation back again, keep its private `.mediamanager-
 
 ## An SSH receiver managed from Client
 
+Use the same release at both ends. The receiver binds the reviewed output to its parent directory's device and file identity. Replacing the directory or mounting a different volume at the same path invalidates approval. Check the mount and review the destination again. A database-only transfer never sends the private catalog to a receiver that omits its destination identity.
+
 1. Install the MediaManager tools and their runtime dependencies at the destination. A running MediaManager server and database login are unnecessary there. Use a dedicated account, a private output directory and a new filename on a local filesystem capable of hard links. Allow space for SQLite and its transaction journal.
 2. On the sending service account, independently verify the SSH host key. Configure a dedicated OpenSSH alias and key. Restrict the remote key to the receiver command and disable forwarding. Replace `SERVER_ID` with the exact source identity. The receiver checks this value before accepting the transfer. Keep command output free of shell banners.
 

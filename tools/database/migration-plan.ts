@@ -145,9 +145,9 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       ? await connectInstanceReceiver(alias, serverId, source, env.MEDIAMANAGER_MIGRATION_SSH_CONFIG)
       : undefined;
     const receiver = remote ?? await connectReceiver(alias, serverId, env.MEDIAMANAGER_MIGRATION_SSH_CONFIG);
-    const files = [await identity(path.join(source, 'data/data/device.txt'))];
+    const files = [await identity(path.join(source, 'data/data/device.txt')), receiver.destination];
     if (remote) {
-      files.push(remote.destination, remote.partial ?? '', await identity(path.join(source, 'config/system.xml')),
+      files.push(remote.partial ?? '', await identity(path.join(source, 'config/system.xml')),
         await identity(path.join(source, 'config/network.xml')));
     }
     return { direction, source, schema, serverId, output: receiver.output, availableBytes: receiver.availableBytes,
@@ -344,10 +344,12 @@ export async function revalidateMigration(args: MigrationOptions, original: Inpu
 // No writes or PostgreSQL shutdown here. Repeat the full inventory when the
 // service is cold, before sealing the writer or touching the destination.
 export async function verifyMigrationDestination(plan: Plan, env = process.env) {
-  if ('receiver' in plan && plan.wholeInstance) {
-    const target = await connectInstanceReceiver(plan.receiver, plan.serverId, plan.source, env.MEDIAMANAGER_MIGRATION_SSH_CONFIG);
-    if (target.output !== plan.output || target.destination !== plan.files[1] ||
-      (target.partial ?? '') !== plan.files[2]) reject('changed');
+  if ('receiver' in plan && plan.receiver) {
+    const config = env.MEDIAMANAGER_MIGRATION_SSH_CONFIG;
+    const target = plan.wholeInstance ? await connectInstanceReceiver(plan.receiver, plan.serverId, plan.source, config)
+      : await connectReceiver(plan.receiver, plan.serverId, config);
+    if (target.output !== plan.output || target.destination !== plan.files[1]) reject('receiver-destination');
+    if ('partial' in target && (target.partial ?? '') !== plan.files[2]) reject('changed');
     return;
   }
   if (plan.workspaceId === undefined) return; // A remote receiver owns its output.
@@ -560,7 +562,7 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
           verified: true, wholeInstance: true };
       }
       const sent = await connectReceiver(plan.receiver, plan.serverId, env.MEDIAMANAGER_MIGRATION_SSH_CONFIG,
-        { output: plan.output, database });
+        { output: plan.output, destination: plan.files[1], database });
       return { serverId: plan.serverId, receiver: plan.receiver, output: sent.output, streamSha256: sent.streamSha256,
         pendingLogins: sent.pendingLogins, verified: true, databaseOnly: true, ...mounts };
     } finally { await database.close(); }

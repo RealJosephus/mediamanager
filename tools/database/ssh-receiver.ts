@@ -8,8 +8,8 @@ import { pathApi } from '../../src/migration/mounted-asset.js';
 import { digestPattern, Input, instanceFormat, InstanceTransferError, type InstanceGreeting } from './instance-channel.ts';
 import { reviewInstanceSource, sendInstance } from './instance-sender.ts';
 
-export type Receiver = { alias: string; output: string; availableBytes: string; serverId: string };
-type Delivery = { output: string; database: PostgresDatabase };
+export type Receiver = { alias: string; output: string; destination: string; availableBytes: string; serverId: string };
+type Delivery = { output: string; destination: string; database: PostgresDatabase };
 export class ReceiverError extends Error {
   constructor() { super('Check the configured SSH receiver, destination, server identity and connection.'); }
 }
@@ -51,7 +51,7 @@ function announcement(hello: Record<string, unknown>, serverId: string): Instanc
 // Use a separate protocol and SSH alias for private files and plugin code.
 // The receiver chooses all target paths. Review never sends a manifest.
 export async function connectInstanceReceiver(alias: string, serverId: string, source: string, config?: string,
-  delivery?: Delivery & { destination: string }) {
+  delivery?: Delivery) {
   const child = openReceiver(alias, config);
   const closed = Promise.withResolvers<boolean>();
   let failed = false, ended = false;
@@ -76,7 +76,9 @@ export async function connectInstanceReceiver(alias: string, serverId: string, s
     const input = new Input(child.stdout);
     const greeting = announcement(await input.record(), serverId);
     const { output, destination, availableBytes, partial } = greeting;
-    if (failed || ended || delivery && (delivery.output !== output || delivery.destination !== destination)) throw new ReceiverError();
+    if (failed || ended) throw new ReceiverError();
+    if (delivery && (delivery.output !== output || delivery.destination !== destination))
+      throw new InstanceTransferError('receiver-destination');
     if (availableBytes === '0') throw new InstanceTransferError('receiver-space');
     let sent: Awaited<ReturnType<typeof sendInstance>> | undefined;
     if (delivery) {
@@ -149,12 +151,15 @@ export async function exchangeWithReceiver(child: ChildProcessWithoutNullStreams
     clearTimeout(deadline);
     if (failed || ended || !input.endsWith('\n') || input.indexOf('\n') !== input.length - 1) throw new ReceiverError();
     const hello = parse(input);
-    const { output, availableBytes } = hello;
+    const { output, destination, availableBytes } = hello;
     if (hello.receiver !== 'MediaManager' || hello.serverId !== serverId || typeof output !== 'string' ||
       !output || output.length > 2048 || /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(output) ||
       !(path.posix.isAbsolute(output) || path.win32.isAbsolute(output)) ||
-      typeof availableBytes !== 'string' || !/^[1-9]\d{0,30}$/.test(availableBytes) ||
-      delivery && delivery.output !== output) throw new ReceiverError();
+      typeof destination !== 'string' || !digestPattern.test(destination) ||
+      typeof availableBytes !== 'string' || !/^(?:0|[1-9]\d{0,30})$/u.test(availableBytes)) throw new ReceiverError();
+    if (delivery && (delivery.output !== output || delivery.destination !== destination))
+      throw new InstanceTransferError('receiver-destination');
+    if (availableBytes === '0') throw new InstanceTransferError('receiver-space');
     input = '';
     let streamSha256: string | undefined;
     if (delivery) {
@@ -167,13 +172,14 @@ export async function exchangeWithReceiver(child: ChildProcessWithoutNullStreams
     await closed.promise;
     if (failed) throw new ReceiverError();
     const result = parse(input);
+    if (result.destination !== destination) throw new ReceiverError();
     if (delivery ? result.verified !== true || result.serverId !== serverId ||
       result.output !== output || result.streamSha256 !== streamSha256 || result.tables !== nativeModel.tables.length
       : result.review !== true) throw new ReceiverError();
     const pendingLogins = result.pendingLogins;
     if (delivery && (typeof pendingLogins !== 'number' || !Number.isSafeInteger(pendingLogins) || pendingLogins < 0))
       throw new ReceiverError();
-    return { alias, serverId, output, availableBytes, streamSha256, pendingLogins };
+    return { alias, serverId, output, destination, availableBytes, streamSha256, pendingLogins };
   } finally {
     clearTimeout(deadline);
     if (!ended) fail();

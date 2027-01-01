@@ -1242,7 +1242,9 @@ test('a new production instance completes startup and keeps its identity and acc
   assert.equal(await fileHash(output), accepted);
   // Run the same bidirectional receiver over isolated OS pipes. No network
   // credentials are needed to verify the announcement and delivery checks.
-  const remote = path.join(work, 'Remote copy.db');
+  const receiverRoot = path.join(work, 'Receiving volume');
+  await mkdir(receiverRoot);
+  const remote = path.join(receiverRoot, 'Remote copy.db');
   const start = () => spawn(process.execPath, [cli, 'receiver', '--output', remote, ...expected]);
   const alias = 'library-receiver';
   assert.equal(receiverName(alias), alias);
@@ -1250,14 +1252,34 @@ test('a new production instance completes startup and keeps its identity and acc
     assert.equal(receiverName(invalid), undefined);
   const review = await exchangeWithReceiver(start(), alias, prepared.serverId);
   assert.equal(review.output, remote);
-  assert.equal(await exists(remote), false);
+  assert.match(review.destination, /^[a-f0-9]{64}$/);
+  assert.deepEqual(await readdir(receiverRoot), []);
+  const greeting = (availableBytes: string, destination?: string) => {
+    const hello = JSON.stringify({ receiver: 'MediaManager', serverId: prepared.serverId, output: remote, availableBytes, destination });
+    return spawn(process.execPath, ['-e', 'console.log(process.argv[1]); process.stdin.resume()', hello]);
+  };
+  await assert.rejects(exchangeWithReceiver(greeting('128'), alias, prepared.serverId), /SSH receiver/);
+  await assert.rejects(exchangeWithReceiver(greeting('0', review.destination), alias, prepared.serverId), { problem: 'receiver-space' });
   const pgSource = await PostgresDatabase.open({ connectionString: postgresTestConnectionString, schema: first,
     deferRuntimeSchemaInitialization: true });
   try {
     await assert.rejects(exchangeWithReceiver(start(), alias, randomUUID()), /SSH receiver/);
-    await assert.rejects(exchangeWithReceiver(start(), alias, prepared.serverId, { database: pgSource, output }), /SSH receiver/);
-    assert.equal(await exists(remote), false);
-    const sent = await exchangeWithReceiver(start(), alias, prepared.serverId, { database: pgSource, output: remote });
+    const delivery = { database: pgSource, output: remote, destination: review.destination };
+    await assert.rejects(exchangeWithReceiver(start(), alias, prepared.serverId, { ...delivery, output }),
+      { problem: 'receiver-destination' });
+    // Replace the directory, keeping the SSH user, path and server ID.
+    // Reject both a new handshake and an already-open receiver before staging.
+    await rename(receiverRoot, receiverRoot + '-old');
+    await mkdir(receiverRoot);
+    await assert.rejects(exchangeWithReceiver(start(), alias, prepared.serverId, delivery), { problem: 'receiver-destination' });
+    await assert.rejects(receiveJellyfinDatabase(fragment(pipe), remote, prepared.serverId, { destination: review.destination }),
+      /destination directory changed/);
+    assert.deepEqual(await readdir(receiverRoot), []);
+    assert.deepEqual(await readdir(receiverRoot + '-old'), []);
+    await rename(receiverRoot, receiverRoot + '-replacement');
+    await rename(receiverRoot + '-old', receiverRoot);
+    const sent = await exchangeWithReceiver(start(), alias, prepared.serverId, delivery);
+    assert.equal(sent.destination, review.destination);
     assert.equal(sent.streamSha256, received.streamSha256);
     assert.ok(await exists(remote));
     const final = await fileHash(remote);

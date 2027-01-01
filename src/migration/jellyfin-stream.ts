@@ -13,7 +13,7 @@ import { acquirePostgresWriteLock, releasePostgresWriteLock } from '../database/
 import { canonicalNativeSqliteSchema } from '../database/sqlite-schema.js';
 import { encodeValue } from '../database/values.js';
 import { assertPinnedJellyfinEnvelope, buildReceivedSqlite, getNativeEnvelope } from './database-transfer.js';
-import type { InstanceRelocation, TableDigest } from './database-transfer.js';
+import type { InstanceRelocation, SqliteReceiptOptions, TableDigest } from './database-transfer.js';
 import { createSqliteExportPathProjector } from './sqlite-export-paths.js';
 
 // Private pipe between a trusted sender and receiver (e.g. SSH with no
@@ -159,7 +159,8 @@ function decodeRow(table: NativeTable, cells: unknown[]) {
 
 /** Assemble the only database copy on the receiving volume. The receiver
  * selects all SQL, table names and column order from its own native model. */
-export async function receiveJellyfinDatabase(source: AsyncIterable<Uint8Array>, filename: string, expected: string, stagingId?: string) {
+export async function receiveJellyfinDatabase(source: AsyncIterable<Uint8Array>, filename: string, expected: string,
+  options?: SqliteReceiptOptions) {
   if (!isServerIdentity(expected)) throw new Error('The expected server ID is required.');
   const input = lines(source);
   const digest = createHash('sha256');
@@ -213,7 +214,7 @@ export async function receiveJellyfinDatabase(source: AsyncIterable<Uint8Array>,
       streamSha256 = digest.digest('hex');
       if (await next(false) !== streamSha256 || !(await input.next()).done) invalid();
       return tables;
-    }, stagingId);
+    }, options);
     return { ...result, streamSha256, pendingLogins };
   } finally { await input.return(undefined); }
 }

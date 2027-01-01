@@ -17,9 +17,10 @@ export type InstanceGreeting = {
 };
 
 export class InstanceTransferError extends Error {
-  readonly problem: 'receiver-space' | 'receiver-generation';
+  readonly problem: 'receiver-space' | 'receiver-generation' | 'receiver-destination';
   constructor(problem: InstanceTransferError['problem']) {
     super(problem === 'receiver-space' ? 'Insufficient receiver space for the remaining transfer.'
+      : problem === 'receiver-destination' ? 'The SSH receiver destination changed. Check its mount and review it again.'
       : 'The receiver contains a different transfer. Keep the existing files and review a new destination.');
     this.problem = problem;
   }
