@@ -6,7 +6,10 @@ import { failureProperty } from '../core/operation-failure.js';
 // Create it BEFORE publication. A crash or an unreadable receipt must not
 // make the old database, scanners or image writers eligible for startup.
 export const handoffDirectory = '.mediamanager-handoff';
-type Receipt = { session: string; expires: number; status: { id: string; direction: string; state: 'done'; receipt: object } };
+// Local seals stay with the stopped owner, outside the browser-visible status.
+export type PreferenceSeal = { storage: string; digest: string };
+type Receipt = { session: string; expires: number; preferences?: PreferenceSeal;
+  status: { id: string; direction: string; state: 'done'; receipt: object } };
 
 export async function beginHandoff(instance: string) {
   const folder = path.join(instance, handoffDirectory);
@@ -32,6 +35,8 @@ export async function offlineHandoff(instance: string) {
   try {
     if (!(await lstat(file)).isFile()) throw new Error();
     const saved: Receipt = JSON.parse(await readFile(file, 'utf8'));
+    if (saved.preferences !== undefined && ![saved.preferences.storage, saved.preferences.digest]
+      .every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value))) throw new Error();
     if (!/^[a-f0-9]{64}$/.test(saved.session) || !Number.isSafeInteger(saved.expires) ||
       saved.status?.state !== 'done' || !['to-emby', 'to-jellyfin'].includes(saved.status.direction)) throw new Error();
     return saved;

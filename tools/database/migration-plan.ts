@@ -15,6 +15,7 @@ import { directory, exists, fileHash, inside, readEmbyExportManifest, readEmbyIm
 import { artworkIdentity, assertStoppedEmby, nativeFingerprint } from '../../src/migration/emby/handoff.js';
 import { readExplicitPostgresSchema, readExplicitPostgresUrl } from './cli-common.ts';
 import { runEmby } from './emby.ts';
+import { restorePreferences, reviewPreferences } from './handoff-preferences.ts';
 import { handoffDigest, postgresFootprint, previousHandoff, previousJellyfinHandoff, rememberedEmbySource,
   rememberInstallations } from './handoff-schema.ts';
 import { checkUnusedMetadata, jellyfinInstallations } from './jellyfin-layout.ts';
@@ -257,10 +258,12 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
         : undefined;
     const catalog = inbound ? path.join(review.paths.data, 'data') : undefined;
     const footprint = artworkId ? await retained(previous, catalog) : undefined;
+    const preferences = setup && artworkId ? await reviewPreferences(connection, setup, previous, review.serverId,
+      'to-jellyfin', review.paths.data, artworkId) : undefined;
     return { ...review, ...base, ...manifest, source: inbound ? review.paths.data : source, template: undefined, files,
       preservation: await inspectInstallation({ source: review.paths.data, configuration: review.paths.config,
         catalog, metadata: review.paths.metadata, destination: output }, usage),
-      artworkId, metadataOutput, ...size, ...footprint,
+      artworkId, metadataOutput, ...size, ...footprint, preferences,
       metadata: review.paths.metadata, command: [...command, '--expect-server-id', review.serverId, '--stopped', 'confirmed'] };
   }
   const lineage = inbound ? await readEmbyExportManifest(source) : await readEmbyImportManifest(source);
@@ -350,12 +353,15 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       ...templateMetadata ? ['--template-metadata-root', templateMetadata] : []] : []];
   const footprint = reuse ? await retained(inbound ? previous : schema,
     inbound ? path.join(source, 'data') : template && path.join(template, 'data')) : undefined;
+  const artworkId = reuse ? await metadataVolumeIdentity(metadata) : undefined;
+  const preferences = setup && artworkId && restoredServerId ? await reviewPreferences(connection, setup, previous,
+    restoredServerId, 'to-emby', path.join(source, 'data'), artworkId) : undefined;
   return { ...base, ...manifest, source, serverId, restoredServerId, template, files, storage, metadata, metadataMode: reuse ? 'reuse' : 'convert',
     preservation: await inspectInstallation({ source: inbound ? source : path.join(source, 'data'),
       configuration: path.join(source, 'config'), catalog: inbound ? path.join(source, 'data') : undefined, metadata,
       template, templateConfiguration: template && path.join(template, 'config'), templateCatalog: template && path.join(template, 'data'),
       templateMetadata: templateArtwork, destination: output }, usage),
-    artworkId: reuse ? await metadataVolumeIdentity(metadata) : undefined,
+    artworkId, preferences,
     ...retainedEmbyBytes && { retainedEmbyBytes },
     ...footprint,
     ...size, ...digest && { handoffDigest: digest }, metadataOutput: reuse ? metadata : metadataDirectory(output, inbound ? 'jellyfin' : 'emby'),
@@ -429,6 +435,7 @@ export function describePlan({ command: _command, files: _files, workspaceId: _w
   preservation, ...publicPlan }: Plan, setup = false) {
   if ('handoffDigest' in publicPlan) delete publicPlan.handoffDigest;
   if ('retainedInstallations' in publicPlan) delete publicPlan.retainedInstallations;
+  if ('preferences' in publicPlan) delete publicPlan.preferences;
   const storage = publicPlan.storage;
   // Only count additional full copies of the reviewed catalogs and artwork.
   // Reflinks may save space, while conversion, private files and PostgreSQL
@@ -572,11 +579,14 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
   await beforeWrite?.();
   const { direction, command } = plan;
   const history = 'retainedInstallations' in plan && plan.retainedInstallations;
+  const preferences = 'preferences' in plan && plan.preferences;
   const recheck = direction.startsWith('to-') && plan.metadataMode === 'reuse' ? async () => {
     if (!plan.storage || !await mediaFoldersUnchanged(plan.storage.folders)) reject('mounts');
-  } : direction.startsWith('from-') && history
-    ? () => rememberInstallations(readExplicitPostgresUrl({ '--postgres-url-env': pgVariable }, env), plan.schema, history)
-    : undefined;
+  } : direction.startsWith('from-') && (history || preferences) ? async () => {
+    const connection = readExplicitPostgresUrl({ '--postgres-url-env': pgVariable }, env);
+    if (history) await rememberInstallations(connection, plan.schema, history);
+    if (preferences) await restorePreferences(connection, plan.schema, preferences);
+  } : undefined;
   const returnFolders = direction.startsWith('to-') ? plan.storage?.folders
     .filter(folder => folder.returnAction !== 'verify-original-path')
     .map(({ identityRoot, root, status, rcloneMount, returnAction }) => ({ identityRoot, root, status, rcloneMount, returnAction })) : undefined;

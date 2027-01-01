@@ -13,6 +13,7 @@ import type { ProductionEnvironment } from '../../src/production-target.js';
 import { prepareInstance } from './prepare-instance.ts';
 import { readExplicitPostgresUrl } from './cli-common.ts';
 import { validFolder } from './handoff-schema.ts';
+import { grantPreferences } from './handoff-preferences.ts';
 
 function applicationData(env: ProductionEnvironment) {
   if (env.MEDIAMANAGER_DATA_DIR !== undefined) return env.MEDIAMANAGER_DATA_DIR;
@@ -209,6 +210,7 @@ export async function stageHandoffSetup(env: ProductionEnvironment, base: string
     try {
       const contract = await verifyProductionDatabaseContract(db, settings.serverId);
       if (contract.mounts.length || (await db.rows('Users', { columns: ['Id'], limit: 1 })).length) throw changed();
+      if (saved.preferences) await grantPreferences(db, selected.MEDIAMANAGER_POSTGRES_SCHEMA!, saved.preferences);
     } finally { await db.close(); }
     await verify();
     if (!(await lstat(previous)).isFile() || await realpath(previous) !== previous || await readFile(previous, 'utf8') !== old)

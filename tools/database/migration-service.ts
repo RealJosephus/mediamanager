@@ -16,6 +16,7 @@ import { ChangedExchangeInput } from '../../src/migration/metadata-inventory.js'
 import { BlockedHandoff } from '../../src/migration/emby/exchange.js';
 import { EmbyRecoveryRequired } from '../../src/migration/emby/handoff.js';
 import { beginHandoff } from '../../src/migration/offline-handoff.js';
+import { preferenceStorage, sealPreferences } from './handoff-preferences.ts';
 import { rememberEmbySource, rememberHandoff, rememberJellyfinHandoff } from './handoff-schema.ts';
 import { describePlan, executeMigration, installationChoices, planMigration, revalidateMigration, ReviewError, reviewAccounts, reviewEmptyFolders, reviewFolders, storageRecovery, verifyLocalDestination } from './migration-plan.ts';
 import type { Input } from './migration-plan.ts';
@@ -425,10 +426,11 @@ export function createMigrationService(environment: ProductionEnvironment, selec
             if (decided || task !== active) return;
             decided = true;
             queued = async () => {
-              const operation: { fence?: Awaited<ReturnType<typeof beginHandoff>> } = {};
+              const operation: { fence?: Awaited<ReturnType<typeof beginHandoff>>; digest?: string } = {};
               try {
                 const receipt = await executeMigration(args, original, plan, input, env, verifier, setup, handoff ? async () => {
                   operation.fence = await beginHandoff(instance);
+                  operation.digest = await sealPreferences(env.MEDIAMANAGER_POSTGRES!, plan.schema, plan.serverId);
                 } : undefined);
                 if (plan.direction === 'from-emby' && plan.metadataMode === 'reuse') {
                   // An unavailable hint only requires manual folder selection.
@@ -447,7 +449,9 @@ export function createMigrationService(environment: ProductionEnvironment, selec
                     plan.schema, receipt.output).then(() => true, () => false);
                   const status = { id, direction: plan.direction, state: 'done' as const,
                     receipt: { ...receipt, handedOff: true, metadata: plan.metadata, reconnect, managedSetup: !!selector } };
-                  await operation.fence.seal({ session, expires: Date.now() + 2 * life, status });
+                  const preferences = operation.digest && plan.artworkId ? { digest: operation.digest,
+                    storage: await preferenceStorage(plan.direction, path.join(receipt.output, 'data'), plan.artworkId) } : undefined;
+                  await operation.fence.seal({ session, expires: Date.now() + 2 * life, status, preferences });
                   active.result = status;
                   return;
                 }

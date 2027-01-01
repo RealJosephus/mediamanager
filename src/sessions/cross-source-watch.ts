@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { quoteIdentifier as q } from '../database/model.js';
 import type { PostgresDatabase } from '../database/postgres.js';
 import type { PostgresClient } from '../database/postgres-contracts.js';
@@ -122,6 +123,29 @@ function mergeSnapshot(identity: WatchIdentity, event: CrossSourceEvent, previou
     favorite: favorite !== undefined && isNewer(previous?.favorite)
       ? { eventId, updatedAt, value: favorite } : previous?.favorite,
   };
+}
+
+// Only canonical summaries written by this store belong to a local handoff.
+// Validate the identifier and both independently updated portions of the row.
+export function verifyWatchSnapshot(checksum: string, value: string) {
+  const saved = object(JSON.parse(value));
+  const playback = saved.playback === undefined ? undefined : object(saved.playback);
+  const favorite = saved.favorite === undefined ? undefined : object(saved.favorite);
+  const event = (part: Readonly<Record<string, unknown>>, kind: 'favorite' | 'playback') =>
+    parseEvent({ ...saved, kind, eventId: part.eventId, updatedAt: part.updatedAt,
+      played: kind === 'playback' ? part.played : false, positionSeconds: kind === 'playback' ? part.positionSeconds : 0,
+      durationSeconds: kind === 'playback' ? part.durationSeconds : 0, favorite: kind === 'favorite' ? part.value : undefined });
+  let summary: WatchSnapshot | undefined;
+  for (const entry of [playback && event(playback, 'playback'), favorite && event(favorite, 'favorite')]) {
+    if (!entry) continue;
+    const { originServerId, originProfileId, originItemId, domain, editionKey } = entry;
+    const identity = { originServerId, originProfileId, originItemId, domain, editionKey };
+    if (digest(JSON.stringify(identity)) !== checksum) throw new Error('Watch identity mismatch.');
+    summary = mergeSnapshot(identity, entry, summary);
+  }
+  // Provider keys can arrive incrementally and in any order.
+  if (!summary || !isDeepStrictEqual(saved, JSON.parse(JSON.stringify(summary))))
+    throw new Error('Invalid watch summary.');
 }
 
 export async function deleteCrossSourceWatchStates(database: ControlDatabase, userId: string) {
