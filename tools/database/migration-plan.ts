@@ -337,22 +337,17 @@ type Plan = Awaited<ReturnType<typeof planMigration>>;
 // The cold pass is still authoritative for changes while requests drain.
 export async function revalidateMigration(args: MigrationOptions, original: Input, saved: Plan, env: NodeJS.ProcessEnv) {
   const plan = await planMigration(args, original, env);
+  if ('receiver' in saved && saved.receiver &&
+    (!('receiver' in plan) || plan.output !== saved.output || plan.files[1] !== saved.files[1]))
+    reject('receiver-destination');
   if (generation(saved) !== generation(plan)) reject('changed');
   return plan;
 }
 
-// No writes or PostgreSQL shutdown here. Repeat the full inventory when the
-// service is cold, before sealing the writer or touching the destination.
-export async function verifyMigrationDestination(plan: Plan, env = process.env) {
-  if ('receiver' in plan && plan.receiver) {
-    const config = env.MEDIAMANAGER_MIGRATION_SSH_CONFIG;
-    const target = plan.wholeInstance ? await connectInstanceReceiver(plan.receiver, plan.serverId, plan.source, config)
-      : await connectReceiver(plan.receiver, plan.serverId, config);
-    if (target.output !== plan.output || target.destination !== plan.files[1]) reject('receiver-destination');
-    if ('partial' in target && (target.partial ?? '') !== plan.files[2]) reject('changed');
-    return;
-  }
-  if (plan.workspaceId === undefined) return; // A remote receiver owns its output.
+// The SSH handshake in planMigration checks the destination as part of
+// the same review as the sender's identity, configuration and media roots.
+export async function verifyLocalDestination(plan: Plan) {
+  if (plan.workspaceId === undefined) return;
   const required = 'databaseBytes' in plan && plan.databaseMode === 'independent-copy' && plan.databaseBytes
     ? BigInt(plan.databaseBytes) : 0n;
   const { workspaceId } = await inspectWorkspace(path.dirname(plan.output), required);
