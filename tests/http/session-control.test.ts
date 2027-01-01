@@ -1663,7 +1663,10 @@ test('Emby Web session events and fallback polling follow only the selected cont
   await runtime.users.updatePolicy(viewer.Id, { ...policy, EnableRemoteControlOfOtherUsers: true });
   await other.post('Playing/Progress', { ...indexed, NowPlayingQueue: [many[0], many[0]] });
   assert.deepEqual(await remote.queue('Id=' + other.id), []);
-  await other.post('Playing/Progress', { ...indexed, NowPlayingQueue: [many[0], { Id: '3'.repeat(32), PlaylistItemId: 'gone' }] });
+  const withScan = [many[0], { Id: unrelated, PlaylistItemId: 'scanned' }];
+  await other.post('Playing/Progress', { ...indexed, NowPlayingQueue: withScan });
+  assert.deepEqual(await remote.queue('Id=' + other.id), withScan);
+  await other.post('Playing/Progress', { ...indexed, NowPlayingQueue: [many[0], { Id: '4'.repeat(32), PlaylistItemId: 'gone' }] });
   await remote.queue('Id=' + other.id, 500);
   await other.post('Playing/Stopped', playing);
   const waiting = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
