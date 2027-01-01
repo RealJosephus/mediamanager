@@ -17,9 +17,11 @@ export type InstanceGreeting = {
 };
 
 export class InstanceTransferError extends Error {
-  constructor(readonly problem: 'receiver-space' | 'receiver-generation') {
+  readonly problem: 'receiver-space' | 'receiver-generation';
+  constructor(problem: InstanceTransferError['problem']) {
     super(problem === 'receiver-space' ? 'Insufficient receiver space for the remaining transfer.'
       : 'The receiver contains a different transfer. Keep the existing files and review a new destination.');
+    this.problem = problem;
   }
 }
 
