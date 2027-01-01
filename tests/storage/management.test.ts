@@ -47,7 +47,7 @@ test('adding a library source publishes the connection and its readable mount to
   const add = { action: 'create-library-source', revision: previous.revision, id: 'media', type: 'local',
     values: { root: media, writable: false, createRoot: false }, permissions: [], secrets: {},
     identityRoot: '/archive', style: 'posix', caseSensitive: true, returnAccess: 'Keep the folder mounted.' };
-  await assert.rejects(storage.manage(add));
+  await assert.rejects(storage.manage(add), { code: 'not-found' });
   assert.deepEqual(storage.management(), previous);
   await mkdir(media);
   await assert.rejects(storage.manage({ ...add, permissions: ['create'] }));

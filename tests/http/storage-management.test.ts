@@ -1,10 +1,24 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { createMetadataHttpFixture } from '../helpers/metadata-http-fixture.ts';
 
 export const requiredValidationServices = ['postgres'];
+
+test('a missing local folder reports the provider error without creating a connection or returning a host path', async t => {
+  const { request } = await createMetadataHttpFixture(t);
+  const route = '/Storage/Management', root = path.join(await realpath(tmpdir()), randomUUID());
+  const before = (await request(route)).body;
+  const result = await request(route, { method: 'POST', body: { action: 'create-library-source', revision: before.revision,
+    type: 'local', id: 'preview', values: { root, createRoot: false, writable: false }, secrets: {}, permissions: [],
+    identityRoot: '/preview', style: 'posix', caseSensitive: true, returnAccess: 'Keep this folder mounted.' } });
+  assert.equal(result.status, 422);
+  assert.deepEqual(result.body, { status: 422, title: 'Folder validation failed', code: 'storage_path' });
+  assert.deepEqual((await request(route)).body, before);
+});
 
 test('storage connection edits use one revision, protect secrets in every administrative response and guard changes of destination', async t => {
   const { runtime, request } = await createMetadataHttpFixture(t);

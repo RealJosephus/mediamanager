@@ -126,10 +126,14 @@ export class LocalAdapter implements StorageAdapter {
   static async open(configuration: unknown, options: StorageFactoryContext = {}): Promise<LocalAdapter> {
     const adapter = new LocalAdapter(configuration);
     if (options.capabilitiesOnly) return adapter;
-    await adapter.#target('/', { missing: true });
-    const input: Readonly<Record<string, unknown>> = Object(configuration);
-    if (input.createRoot && !options.existingRootsOnly) await fs.mkdir(adapter.root, { recursive: true });
-    await adapter.#target('/'); checkAbort(options.signal); return adapter;
+    try {
+      await adapter.#target('/', { missing: true });
+      const input: Readonly<Record<string, unknown>> = Object(configuration);
+      if (input.createRoot && !options.existingRootsOnly) await fs.mkdir(adapter.root, { recursive: true });
+      await adapter.#target('/');
+    } catch (error) { throw failure(error); }
+    checkAbort(options.signal);
+    return adapter;
   }
   constructor(configuration: unknown) {
     if (!isLocalConfiguration(configuration)) {
