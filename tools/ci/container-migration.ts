@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -65,10 +66,17 @@ for (const [jellyfin, manager] of [['native', 'native'], ['docker', 'native'], [
       if (manager === 'docker') deployment.manager = async ({ movies, artwork }, env, port) => {
         const { MEDIAMANAGER_INSTANCE, MEDIAMANAGER_STORAGE, MEDIAMANAGER_POSTGRES, MEDIAMANAGER_POSTGRES_SCHEMA } = env;
         assert.ok(MEDIAMANAGER_INSTANCE && MEDIAMANAGER_STORAGE && MEDIAMANAGER_POSTGRES && MEDIAMANAGER_POSTGRES_SCHEMA);
+        // The local storage plugin publishes default application mounts by
+        // atomically replacing the configuration beside the imported instance.
+        // Mount only that installation bundle, never the parent workspace.
+        const bundle = path.dirname(MEDIAMANAGER_INSTANCE);
+        assert.equal(path.basename(MEDIAMANAGER_INSTANCE), 'instance');
+        assert.equal(MEDIAMANAGER_STORAGE, MEDIAMANAGER_INSTANCE + '.storage.json');
+        assert.ok(['Manager', 'Reinstalled'].includes(path.basename(bundle)));
         const files = ['package.json', 'node_modules', 'src', 'packages', 'plugins', 'tools'];
         const { name, child } = start('/server', [
           ...files.flatMap(file => read(path.resolve(file), '/server/' + file)), ...read(process.execPath, '/usr/local/bin/node'),
-          ...write(MEDIAMANAGER_INSTANCE), ...write(artwork), ...read(movies), ...read(MEDIAMANAGER_STORAGE),
+          ...write(bundle), ...write(artwork), ...read(movies),
         ], { MEDIAMANAGER_INSTANCE, MEDIAMANAGER_STORAGE, MEDIAMANAGER_POSTGRES, MEDIAMANAGER_POSTGRES_SCHEMA,
           JELLYFIN_FFMPEG: ffmpeg, MEDIAMANAGER_FFMPEG: ffmpeg, MEDIAMANAGER_FFPROBE: process.env.MEDIAMANAGER_FFPROBE },
         ['/usr/local/bin/node', 'src/main.js']);
@@ -85,6 +93,15 @@ for (const [jellyfin, manager] of [['native', 'native'], ['docker', 'native'], [
             { signal: AbortSignal.timeout(1000) }).catch(() => undefined);
           if (response?.ok) {
             await response.body?.cancel();
+            const mounts: { Source: string; Destination: string; RW: boolean }[] =
+              JSON.parse(docker('inspect', '--format', '{{json .Mounts}}', name));
+            for (const root of [bundle, artwork, movies]) {
+              const mount = mounts.find(entry => entry.Destination === root);
+              assert.equal(mount?.Source, root);
+              assert.equal(mount.RW, root !== movies);
+            }
+            const storage = JSON.parse(await readFile(MEDIAMANAGER_STORAGE, 'utf8'));
+            assert.ok(storage.prefixes.some((entry: { purpose?: string }) => entry.purpose === 'application'));
             return { async close() {
               docker('stop', '--time', '30', name);
               assert.deepEqual(await finished, [0, null], 'MediaManager must stop cleanly before conversion');
