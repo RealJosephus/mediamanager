@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { Page, Request } from 'playwright';
+import type { Page, Request, WebSocket } from 'playwright';
+import { WebSocket as Socket } from 'ws';
 import { administrator } from './fixtures/dashboard/administrator.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
@@ -12,6 +13,13 @@ test('Jellyfin Web pairs a separate browser as the selected viewer and revokes t
 }, async t => {
   const calls: string[] = [];
   const pending = new Set<Request>(), logouts: number[] = [];
+  const authenticated = new Set<WebSocket>();
+  const connected = (token: string) => [...authenticated].some(socket => !socket.isClosed() &&
+    new URL(socket.url()).searchParams.get('ApiKey') === token);
+  const waitForSocket = async (token: string, open: boolean) => {
+    const signal = AbortSignal.any([t.signal, AbortSignal.timeout(20000)]);
+    while (connected(token) !== open) await delay(50, undefined, { signal });
+  };
   let lastRead = 0;
   const settled = async () => {
     const start = Date.now();
@@ -25,6 +33,13 @@ test('Jellyfin Web pairs a separate browser as the selected viewer and revokes t
   t.after(() => t.diagnostic(JSON.stringify({ phase, calls, logouts })));
   const { fixture, page, openLogin, check, observeSignOut } = await administrator(t, undefined, false, (browser, id) => {
     if (id !== 'living-room') return;
+    browser.on('websocket', socket => {
+      const url = new URL(socket.url());
+      if (url.origin !== fixture.origin.replace(/^http/u, 'ws') || url.pathname !== '/socket') return;
+      socket.on('framereceived', ({ payload }) => {
+        if (typeof payload === 'string' && /"MessageType"\s*:\s*"ForceKeepAlive"/u.test(payload)) authenticated.add(socket);
+      });
+    });
     browser.on('request', request => {
       const { origin, pathname } = new URL(request.url());
       if (origin !== fixture.origin) return;
@@ -120,14 +135,22 @@ test('Jellyfin Web pairs a separate browser as the selected viewer and revokes t
   await quickConnect(display);
   assert.equal(await display.locator('#quickConnectPreferencesPage #userId').count(), 0);
   const menu = await userMenu(display);
+  // HTTP can go quiet before the Web client's delayed socket connection.
+  // Require a real authenticated viewer connection before revoking it.
+  phase = 'paired viewer socket';
+  await waitForSocket(session.AccessToken, true);
   await settled();
+  assert.ok(connected(session.AccessToken));
+  phase = 'revoke paired session';
   const finishSignOut = observeSignOut(display, session.AccessToken);
   await Promise.all([
     response(display, '/Sessions/Logout', 'POST'), menu.getByRole('menuitem', { name: 'Sign Out', exact: true }).click(),
   ]);
   await display.locator('#selectServerPage:visible, #loginPage:visible').first().waitFor();
+  await waitForSocket(session.AccessToken, false);
   await settled();
   await finishSignOut();
+  assert.equal(connected(session.AccessToken), false);
   // The legacy and SDK calls race. One must succeed. The other may reach
   // authentication after the same token has already been revoked.
   assert.equal(logouts.length, 2);
@@ -138,6 +161,21 @@ test('Jellyfin Web pairs a separate browser as the selected viewer and revokes t
   });
   assert.equal(retired.status, 401);
   await retired.body?.cancel();
+  const reconnect = new Socket(fixture.origin.replace(/^http/u, 'ws') + '/socket?ApiKey=' +
+    encodeURIComponent(session.AccessToken), { handshakeTimeout: 5000 });
+  const handshake = await new Promise<number | undefined>((resolve, reject) => {
+    reconnect.once('unexpected-response', (_, response) => {
+      response.resume();
+      resolve(response.statusCode);
+      reconnect.terminate();
+    });
+    reconnect.once('open', () => {
+      reconnect.terminate();
+      reject(new Error('The revoked viewer opened another socket.'));
+    });
+    reconnect.once('error', reject);
+  });
+  assert.equal(handshake, 403);
   const again = await fetch(fixture.origin + '/Users/AuthenticateWithQuickConnect', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ Secret: device.Secret }), signal: t.signal,
   });
@@ -147,5 +185,6 @@ test('Jellyfin Web pairs a separate browser as the selected viewer and revokes t
   phase = 'administrator still connected';
   await quickConnect(page);
   await page.locator('#quickConnectPreferencesPage #userId').waitFor();
-  check({ pairedViewer: guest.Id, loginClient: session.SessionInfo.Client, rejectedAfterLogout: again.status });
+  check({ pairedViewer: guest.Id, loginClient: session.SessionInfo.Client, rejectedAfterLogout: again.status,
+    viewerSockets: authenticated.size, retiredSocketStatus: handshake });
 });
