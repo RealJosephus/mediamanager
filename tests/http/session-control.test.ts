@@ -445,9 +445,16 @@ test('private general commands follow the original player connection and the cur
   }
   assert.equal(await duringOwnerLookup(() => runtime.users.updatePolicy(actor.Id, denied)), 403);
   await runtime.users.updatePolicy(actor.Id, grant);
-  assert.equal(await duringOwnerLookup(() => runtime.users.updatePolicy(actor.Id, {
-    ...grant, EnableAllDevices: false, EnabledDevices: ['player'],
-  })), 403);
+  assert.equal(await duringOwnerLookup(async () => {
+    const signal = AbortSignal.timeout(10000);
+    const [[code], [ended]] = await Promise.all([
+      once(sender.socket, 'close', { signal }),
+      once(runtime.sessions, 'SessionEnded', { signal }),
+      runtime.users.updatePolicy(actor.Id, { ...grant, EnableAllDevices: false, EnabledDevices: ['player'] }),
+    ]);
+    assert.equal(code, 1008);
+    assert.equal(ended.SessionInfo.Id, remote.SessionInfo.Id);
+  }), 403);
   await screen.barrier();
   assert.equal(screen.messages.length, commands.length);
   await runtime.users.updatePolicy(actor.Id, grant);

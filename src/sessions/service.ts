@@ -303,6 +303,17 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
     const messageId = randomUUID().replaceAll('-', '');
     await this.#deliver([...session.Controllers], messageType, messageId, data, { signal });
   }
+  #checkCommandSender(target: SessionRecord, controller: SessionRecord) {
+    // A policy update can close the sender's last socket during either user lookup.
+    // Report revocation even if that close has already retired the pinned session.
+    if (controller.UserId !== emptyGuid) {
+      const actor = this.#users.get(controller.UserId);
+      if (!actor || actor.Policy?.IsDisabled || !permittedDevice(controller, actor) || !permittedDevice(target, actor)) {
+        throw failure(403, 'Forbidden');
+      }
+    }
+    this.#checkControl(target, controller);
+  }
   prepareGeneralCommand(sessionId: string, auth: SessionAuthentication) {
     // SendString and DisplayMessage can contain private text. Capture both
     // logins and the receiving sockets without effects or validation errors
@@ -318,15 +329,14 @@ export class SessionService<Database extends SessionDatabase = SessionDatabase> 
       if (!target || !receivers || this.#sessions.get(sessionId) !== target) throw failure(404, `Session ${sessionId} not found.`);
       const controller = await this.#activity(auth, remoteEndPoint, session => session, existing);
       if (controller.UserId !== emptyGuid && !await this.#user(controller.UserId)) throw failure(403, 'Forbidden');
-      this.#checkControl(target, controller);
+      this.#checkCommandSender(target, controller);
       if (target.UserId !== emptyGuid && target.UserId !== controller.UserId && !await this.#user(target.UserId)) {
         throw failure(403, 'Forbidden');
       }
       // The final authorization check and socket selection must share one turn.
-      this.#checkControl(target, controller);
-      const actor = this.#users.get(controller.UserId), owner = this.#users.get(target.UserId);
-      if (controller.UserId !== emptyGuid && (!actor || !permittedDevice(controller, actor) || !permittedDevice(target, actor))
-          || target.UserId !== emptyGuid && (!owner || owner.Policy?.IsDisabled)) throw failure(403, 'Forbidden');
+      this.#checkCommandSender(target, controller);
+      const owner = this.#users.get(target.UserId);
+      if (target.UserId !== emptyGuid && (!owner || owner.Policy?.IsDisabled)) throw failure(403, 'Forbidden');
       const selected: SessionController[] = [];
       for (const { source, receiver } of receivers) {
         if (!target.Controllers.includes(source) || source.captureCommandReceiver && !receiver?.isActive()) {
