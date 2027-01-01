@@ -3,6 +3,7 @@ import { lstat, mkdir, readFile, readdir, realpath, rename, writeFile } from 'no
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import pg from 'pg';
 import { directory, exists, fileHash, inventory } from '../../src/migration/emby/files.js';
 import { inspectInstanceConfiguration } from '../../src/configuration.js';
 import { PostgresDatabase } from '../../src/database/postgres.js';
@@ -10,6 +11,7 @@ import { handoffDirectory, offlineHandoff } from '../../src/migration/offline-ha
 import { publishProductionTarget, readProductionTarget, resolveProductionEnvironment, verifyProductionDatabaseContract } from '../../src/production-target.js';
 import type { ProductionEnvironment } from '../../src/production-target.js';
 import { prepareInstance } from './prepare-instance.ts';
+import { readExplicitPostgresUrl } from './cli-common.ts';
 import { validFolder } from './handoff-schema.ts';
 
 function applicationData(env: ProductionEnvironment) {
@@ -105,7 +107,29 @@ async function checkSetupPort(port: string) {
   await checkPort(Number(port));
 }
 
+// A failed seed is deliberately kept for recovery. Reject a bad connection,
+// replica or insufficient role before allocating that first on-disk identity.
+async function checkSetupDatabase(env: ProductionEnvironment) {
+  let allowed: boolean;
+  try {
+    const connectionString = readExplicitPostgresUrl({ '--postgres-url-env': 'MEDIAMANAGER_POSTGRES' }, env);
+    const client = new pg.Client({ connectionString, connectionTimeoutMillis: 10000, statement_timeout: 10000 });
+    try {
+      await client.connect();
+      const { rows } = await client.query<{ allowed: boolean }>(
+        "SELECT pg_catalog.has_database_privilege(pg_catalog.current_database(), 'CREATE') " +
+        "AND pg_catalog.current_setting('transaction_read_only') = 'off' AS allowed");
+      allowed = rows[0]?.allowed === true;
+    } finally { await client.end(); }
+  } catch {
+    // URL parsing and driver errors can contain the connection string.
+    throw new Error('Cannot connect to PostgreSQL for setup. Check MEDIAMANAGER_POSTGRES, the database name, access and credentials, then restart. No instance was created.');
+  }
+  if (!allowed) throw new Error('Setup needs a writable PostgreSQL database and a role with CREATE permission. Check MEDIAMANAGER_POSTGRES and restart. No instance was created.');
+}
+
 async function createSetup(env: ProductionEnvironment, instance: string, port: string) {
+  await checkSetupDatabase(env);
   const schema = 'media_' + randomUUID().replaceAll('-', '');
   const result = await prepareInstance(['--new', instance, '--port', port,
     '--schema', schema, '--postgres-url-env', 'MEDIAMANAGER_POSTGRES'], env);

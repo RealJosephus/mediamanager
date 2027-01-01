@@ -22,8 +22,8 @@ export async function verifyManagedInstall(temporary: string, otherSchema: strin
     MEDIAMANAGER_DATA_DIR: root, MEDIAMANAGER_HTTP_PORT: String(address.port),
     MEDIAMANAGER_POSTGRES: process.env.MEDIAMANAGER_TEST_POSTGRES, JELLYFIN_FFMPEG: process.env.MEDIAMANAGER_FFMPEG,
   });
-  const start = (args = ['src/main.js']) => {
-    const child = spawn(process.execPath, args, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 90000 });
+  const start = (args = ['src/main.js'], environment = env) => {
+    const child = spawn(process.execPath, args, { env: environment, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 90000 });
     let stdout = '', stderr = '';
     child.stdout.setEncoding('utf8').on('data', chunk => { stdout = (stdout + chunk).slice(-4096); });
     child.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-4096); });
@@ -50,9 +50,20 @@ export async function verifyManagedInstall(temporary: string, otherSchema: strin
     };
   };
   try {
+    await start(undefined, { ...env, MEDIAMANAGER_POSTGRES: '' }).finish(1, /Set MEDIAMANAGER_POSTGRES.*create a schema/u);
+    assert.deepEqual(await readdir(root), []);
     await start().finish(1, /Cannot open HTTP port .*MEDIAMANAGER_HTTP_PORT.*No instance was created/u);
     assert.deepEqual(await readdir(root), []);
   } finally { await new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve())); }
+  const failedConnection = new URL(process.env.MEDIAMANAGER_TEST_POSTGRES!);
+  failedConnection.pathname = '/missing_' + randomUUID().replaceAll('-', '');
+  await start(undefined, { ...env, MEDIAMANAGER_POSTGRES: failedConnection.href })
+    .finish(1, /Cannot connect to PostgreSQL.*MEDIAMANAGER_POSTGRES.*No instance was created/u);
+  const readOnly = new URL(process.env.MEDIAMANAGER_TEST_POSTGRES!);
+  readOnly.searchParams.set('options', '-c default_transaction_read_only=on');
+  await start(undefined, { ...env, MEDIAMANAGER_POSTGRES: readOnly.href })
+    .finish(1, /writable PostgreSQL database.*CREATE.*No instance was created/u);
+  assert.deepEqual(await readdir(root), []);
 
   const Username = 'Release owner', Pw = randomUUID(), ServerName = 'Home media';
   async function visit(first: boolean) {
@@ -118,6 +129,7 @@ export async function verifyManagedInstall(temporary: string, otherSchema: strin
   assert.equal(await readFile(selector, 'utf8'), contents);
   assert.deepEqual(await visit(false), identity);
   assert.equal(await readFile(selector, 'utf8'), contents);
-  return { busyPortRejected: true, setupCompleted: true, lostSelectorDetected: true, foreignSchemaRejected: true,
+  return { missingConnectionRejected: true, missingDatabaseRejected: true, readOnlyDatabaseRejected: true,
+    busyPortRejected: true, setupCompleted: true, lostSelectorDetected: true, foreignSchemaRejected: true,
     selectorRepublished: true, sameServerAndAdministrator: true, cleanShutdownCount: 2 };
 }

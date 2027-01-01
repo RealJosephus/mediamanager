@@ -152,6 +152,25 @@ test('first start prepares one server, keeps credentials out of its selector and
   const explicit = await serverSelection({ ...env, MEDIAMANAGER_INSTANCE: path.join(root, 'existing') });
   assert.equal(explicit.MEDIAMANAGER_POSTGRES_SCHEMA, undefined);
   assert.equal(await exists(path.join(root, 'server')), false);
+  const missing = new URL(env.MEDIAMANAGER_POSTGRES);
+  missing.pathname = '/missing_' + randomUUID().replaceAll('-', '');
+  const readOnly = new URL(env.MEDIAMANAGER_POSTGRES);
+  readOnly.searchParams.set('options', '-c default_transaction_read_only=on');
+  for (const [url, message] of [
+    ['postgresql://owner:private-draft@localhost:invalid/name', /Cannot connect to PostgreSQL/],
+    [missing.href, /Cannot connect to PostgreSQL/],
+    [readOnly.href, /writable PostgreSQL database.*CREATE/],
+  ] as const) {
+    await assert.rejects(serverSelection({ ...env, MEDIAMANAGER_POSTGRES: url }), error => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, message);
+      assert.match(error.message, /MEDIAMANAGER_POSTGRES.*restart.*No instance was created/);
+      assert.doesNotMatch(error.message, /private-draft|postgresql:\/\//);
+      assert.equal(error.cause, undefined);
+      return true;
+    });
+    assert.deepEqual(await readdir(root), []);
+  }
   const first = await serverSelection(env);
   await assert.rejects(serverSelection(env, true), /completed offline handoff/);
   await assert.rejects(serverSelection(first, true), /managed installation/);
