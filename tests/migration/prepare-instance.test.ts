@@ -1787,9 +1787,49 @@ test('a new production instance completes startup and keeps its identity and acc
   const pendingReview = preview.body as { id: string; plan: { storage: { folders: { root: string }[] } } };
   const paths = pendingReview.plan.storage.folders.map(({ root }) => root === missing ? mapped : root);
   assert.deepEqual(new Set(paths), new Set([mapped, intentional, reviewedRoot]));
-  const folders = await initial.request(owner, { action: 'folders', direction, id: pendingReview.id, paths });
+  // Large mappings travel in bounded requests. No prefix, superseded
+  // cursor or other setup ticket can start an import or mix two drafts.
+  const folderRequest = { action: 'folders', direction, id: pendingReview.id };
+  const sendPart = async (rows: string[], cursor?: string) => {
+    const response = await initial.request(owner, { ...folderRequest, paths: rows, more: true, ...cursor && { cursor } });
+    assert.equal(response.restart, undefined);
+    const part = response.body as { id: string; cursor: string; accepted: number };
+    assert.deepEqual(Object.keys(part).sort(), ['accepted', 'cursor', 'id']);
+    assert.equal(part.id, pendingReview.id);
+    assert.match(part.cursor, /^[a-f0-9-]{36}$/u);
+    return part;
+  };
+  const assertDraftBlocked = async () => {
+    const attempt = await initial.request(owner, { action: 'execute', direction, id: pendingReview.id,
+      maintenance: true, confirm: true, allowEmpty: true });
+    assert.equal(attempt.restart, undefined);
+    assert.deepEqual(attempt.body, { problem: 'changed' });
+    assert.equal(await initial.beforeStart(), undefined);
+  };
+  const invalid = await sendPart(['invalid\npath']);
+  const invalidTail = { ...folderRequest, paths: paths.slice(1), cursor: invalid.cursor };
+  assert.deepEqual((await initial.request(owner, invalidTail)).body, { problem: 'source' });
+  assert.deepEqual((await initial.request(owner, invalidTail)).body, { problem: 'changed' });
+  await assertDraftBlocked();
+  const abandoned = await sendPart(['relative']);
+  const firstPart = await sendPart(paths.slice(0, 1));
+  assert.equal(firstPart.accepted, 1);
+  assert.notEqual(firstPart.cursor, abandoned.cursor);
+  const tail = { ...folderRequest, paths: paths.slice(1), cursor: firstPart.cursor };
+  assert.deepEqual((await initial.request('setup:other', tail)).body, { problem: 'changed' });
+  assert.deepEqual((await initial.request(owner, { ...tail, cursor: abandoned.cursor })).body, { problem: 'changed' });
+  assert.deepEqual((await initial.request(owner, { ...tail, more: true })).body, { problem: 'request' });
+  assert.deepEqual((await initial.request(owner, { ...tail, paths: [] })).body, { problem: 'request' });
+  const secondPart = await sendPart(paths.slice(1, 2), firstPart.cursor);
+  assert.equal(secondPart.accepted, 2);
+  assert.deepEqual((await initial.request(owner, tail)).body, { problem: 'changed' });
+  await assertDraftBlocked();
+  const finalPart = { ...folderRequest, paths: paths.slice(2), cursor: secondPart.cursor };
+  const folders = await initial.request(owner, finalPart);
   const job = (folders.body as { id: string }).id;
   assert.ok(job, JSON.stringify(folders.body));
+  assert.notEqual(job, pendingReview.id);
+  assert.deepEqual((await initial.request(owner, finalPart)).body, { problem: 'changed' });
   const confirmed = { action: 'execute', id: job, direction, maintenance: true, confirm: true };
   assert.deepEqual((await initial.request(owner, confirmed)).body, { problem: 'confirm' });
   const execute = await initial.request(owner, { ...confirmed, allowEmpty: true });

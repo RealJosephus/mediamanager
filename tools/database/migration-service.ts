@@ -24,15 +24,42 @@ import { executeRecovery, reviewRecovery, reviewRecoveryFolders, recoveryLocatio
 import { setupResume, type MigrationResult } from './setup-resume.ts';
 
 type Plan = Awaited<ReturnType<typeof planMigration>>;
-type Review = { id: string; input: Input; plan: Plan; expires: number; owner: string };
+type Preview = { id: string; expires: number; owner: string; draft?: { paths: string[]; cursor?: string; bytes: number } };
+type Review = Preview & { input: Input; plan: Plan };
 type Task = MigrationResult & { owner: string; resumable?: boolean };
 const life = 15 * 60_000;
 const setupFields = new Map<string, string[]>([
   ['status', ['resume']], ['review', ['name', 'source', 'installation', 'metadataFolder', 'compact', 'reuse', 'stopped']],
-  ['folders', ['id', 'paths']], ['execute', ['id', 'confirm', 'maintenance', 'exclusive', 'allowEmpty']],
+  ['folders', ['id', 'paths', 'more', 'cursor']], ['execute', ['id', 'confirm', 'maintenance', 'exclusive', 'allowEmpty']],
   ['recheck', ['id', 'confirm']], ['cancel', ['id']], ['acknowledge', ['id']],
   ['activate', ['id', 'confirm', 'serverId', 'remote']],
 ]);
+
+// Keep the HTTP body limit for each request. Parts live only on this owner's
+// expiring preview and grant no permission to execute it. A new first part
+// replaces an interrupted edit. Only the complete list reaches the planner.
+function collectFolders(preview: Preview, count: number, input: Input) {
+  const { paths, more, cursor } = input;
+  if (!Array.isArray(paths) || !paths.length || !paths.every(value => typeof value === 'string') ||
+      more !== undefined && more !== true) throw new ReviewError('request');
+  const prefix = cursor === undefined ? undefined : preview.draft;
+  if (cursor !== undefined && (!prefix || cursor !== prefix.cursor)) throw new ReviewError('changed');
+  const length = (prefix?.paths.length ?? 0) + paths.length;
+  if (more ? length >= count : length !== count) throw new ReviewError('request');
+  const bytes = (prefix?.bytes ?? 0) + Buffer.byteLength(JSON.stringify(paths));
+  if (bytes > 4 * 1024 * 1024) throw new ReviewError('request');
+  const batch = prefix?.paths ?? [];
+  for (const value of paths) batch.push(value);
+  if (more) {
+    const token = randomUUID();
+    preview.draft = { paths: batch, cursor: token, bytes };
+    return { body: { id: preview.id, cursor: token, accepted: length } };
+  }
+  // A failed final validation must not leave the previous cursor usable or
+  // restore the pre-edit execute permission. The user can resubmit all paths.
+  if (preview.draft) preview.draft = { paths: [], bytes: 0 };
+  return batch;
+}
 
 // Suggest a destination without creating or reserving it. Review and
 // publication still check the chosen path independently.
@@ -87,7 +114,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
   };
   if (!path.isAbsolute(args['--workspace'])) throw new Error('An absolute migration workspace is required.');
   let busy = false, pending: Review | undefined, task: Task | undefined;
-  let recovery: { id: string; owner: string; plan: RecoveryPlan; expires: number } | undefined;
+  let recovery: (Preview & { plan: RecoveryPlan }) | undefined;
   let queued: (() => Promise<MigrationActivation | void>) | undefined;
   const setups = new Map<string, number>();
   const resume = setupResume(env, selector, args['--workspace']);
@@ -323,7 +350,9 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           }
           if (!recovery || input.id !== recovery.id) return problem('changed');
           if (input.action === 'folders') {
-            const plan = await reviewRecoveryFolders(recovery.plan, input.paths, instance);
+            const paths = collectFolders(recovery, recovery.plan.media.filter(row => row.editable).length, input);
+            if (!Array.isArray(paths)) return paths;
+            const plan = await reviewRecoveryFolders(recovery.plan, paths, instance);
             recovery = { id: randomUUID(), owner, plan, expires: Date.now() + life };
             return { body: { id: recovery.id, backup: recoverySummary(plan) } };
           }
@@ -332,6 +361,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
             setups.delete(owner);
             return { body: { state: 'idle' } };
           }
+          if (recovery.draft) return problem('changed');
           if (input.action !== 'execute' || input.confirm !== true || input.maintenance !== true ||
             Object.keys(input).some(key => !['action', 'direction', 'id', 'confirm', 'maintenance', 'allowEmpty'].includes(key)) ||
             recovery.plan.media.some(row => row.status === 'empty') && input.allowEmpty !== true)
@@ -388,9 +418,13 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           return { body: { state: 'idle' } };
         }
         if (input.action === 'folders') {
-          const next = await reviewFolders(args, original, plan, input.paths, env);
+          if (!plan.direction.startsWith('from-')) return problem('request');
+          const paths = collectFolders(pending, plan.storage?.folders.length ?? 0, input);
+          if (!Array.isArray(paths)) return paths;
+          const next = await reviewFolders(args, original, plan, paths, env);
           return reviewed(owner, next.input, next.plan, localOwner);
         }
+        if (pending.draft) return problem('changed');
         const handoff = plan.direction.startsWith('to-') && plan.metadataMode === 'reuse';
         if (input.action !== 'execute' || input.confirm !== true || handoff && !session ||
           input.maintenance !== true || plan.metadataMode === 'reuse' && input.exclusive !== true ||
