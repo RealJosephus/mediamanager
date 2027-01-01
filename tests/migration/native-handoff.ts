@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -19,6 +19,7 @@ import { planStorage } from '../../tools/database/plan-storage.ts';
 import { nativeInstanceInputs } from '../../tools/validation/native-instance-inputs.ts';
 import { validationExecutable } from '../../tools/validation/paths.ts';
 import { dropPostgresTestDatabase, postgresTestConnectionString } from '../database/postgres-fixture.ts';
+import { startOwnedMediaProxy } from '../helpers/library-exchange-media-proxy.ts';
 import { handoffSpace } from './helpers/handoff-space.ts';
 import { startNative, type ReferenceLaunch } from './helpers/running-jellyfin.ts';
 
@@ -58,8 +59,15 @@ export async function nativeHandoff(t: TestContext, deployment: HandoffDeploymen
     '-threads', '1', '-c:v', 'png', '-f', 'image2pipe', 'pipe:1');
   const nfo = path.join(folder, 'movie.nfo');
   await writeFile(nfo, '\ufeff<movie><title>Winter</title><plot>Crête &amp; Soleil</plot><lockdata>true</lockdata><custom>untouched</custom></movie>\r\n');
-  await writeFile(path.join(folder, 'Winter (2026).en.srt'), '1\r\n00:02:00,000 --> 00:02:12,000\r\nAbove the lake.\r\n');
+  const subtitle = path.join(folder, 'Winter (2026).en.srt');
+  await writeFile(subtitle, '1\r\n00:02:00,000 --> 00:02:12,000\r\nAbove the lake.\r\n');
   const files = await inventory(movies);
+  // The designated Jellyfin build probes local files through LocalMediaProxy,
+  // including external tracks. Serve only the two original fixture files.
+  const media = async (filename: string, contentType: string) => ({ filename, contentType,
+    expected: { bytes: (await stat(filename)).size, sha256: await fileHash(filename) } });
+  const proxy = await startOwnedMediaProxy([await media(movie, 'video/x-matroska'), await media(subtitle, 'application/x-subrip')]);
+  t.after(() => proxy.close());
   const headers = { Authorization: 'MediaBrowser Token="' + token + '"' };
   const base = 'http://127.0.0.1:' + port;
   const call = async (route: string, data?: object) => {
@@ -109,10 +117,14 @@ export async function nativeHandoff(t: TestContext, deployment: HandoffDeploymen
     let item;
     for (let i = 0; i < 100; i++) {
       item = await find();
-      if (item?.MediaStreams?.length && item.Overview) break;
+      if (item?.MediaStreams?.some((stream: { Type: string; IsExternal: boolean }) =>
+        stream.Type === 'Subtitle' && stream.IsExternal) && item.Overview) break;
       await delay(400);
     }
     assert.ok(item?.Id);
+    for (const file of [movie, subtitle]) assert.ok(proxy.report.requests.some(request =>
+      request.filename === file && request.method === 'GET' && request.bodyBytes && [200, 206].includes(request.status!)),
+    'Jellyfin must probe ' + path.basename(file) + ' before handoff');
     id = item.Id;
     await write(id, 120, false, 'red');
     await check(id, 120, false, true);
@@ -157,7 +169,7 @@ export async function nativeHandoff(t: TestContext, deployment: HandoffDeploymen
     return { instance, schema, storage: storage.output };
   }
   const missingSubtitle = async (direction: string[], environment: NodeJS.ProcessEnv) => {
-    const subtitle = path.join(folder, 'Winter (2026).en.srt'), output = path.join(work, 'Rejected');
+    const output = path.join(work, 'Rejected');
     await rename(subtitle, subtitle + '.offline');
     try {
       await assert.rejects(migrateInstance([...direction, ...handoff, '--output', output], environment),
@@ -211,4 +223,6 @@ export async function nativeHandoff(t: TestContext, deployment: HandoffDeploymen
   assert.equal(await fileHash(db(returned.instancePath)), digest);
   assert.equal(await fileHash(db(original)), originalDigest);
   assert.deepEqual(await inventory(movies), files);
+  await proxy.close();
+  assert.deepEqual(proxy.report.errors, []);
 }
