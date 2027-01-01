@@ -176,6 +176,7 @@ export interface RuntimeOptions {
   pluginOptions?: ConstructorParameters<typeof PluginHost>[0];
   storageConfiguration?: string | null;
   reserveListeners?: boolean;
+  restoreListeners?: { previous?: { host: NetworkHost; serverId: string } };
   environment?: ProductionEnvironment;
   portableMountContract?: unknown;
   importedMarkerReader?: boolean;
@@ -283,11 +284,17 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
   await network.initialize();
   const listenerHost = networkHost = new NetworkHost({ network, getNetworkConfiguration,
     getSystemConfiguration: () => currentConfiguration(), namedConfiguration, onError });
-  rollback.push(() => listenerHost.close());
+  const restoreListeners = options.restoreListeners;
+  rollback.push(() => restoreListeners?.previous?.host === listenerHost ? undefined : listenerHost.close());
   await listenerHost.initialize();
   // An occupied port must fail before plugin defaults or port authorization
   // rewrite files sealed by the migration review. Reuse these sockets at start.
-  if (options.reserveListeners) await listenerHost.reserve();
+  if (options.reserveListeners) {
+    const previous = restoreListeners?.previous;
+    if (previous && previous.serverId !== serverId) await previous.host.close();
+    await listenerHost.reserve(previous?.serverId === serverId ? previous.host : undefined);
+    if (restoreListeners) delete restoreListeners.previous;
+  }
   const getSmartApiUrl = (request: IncomingMessage) => network.getSmartApiUrl(request);
   let componentNfoConfiguration: XbmcMetadataConfiguration = defaultConfiguration('xbmcmetadata');
   const nfoBinding = createConfigurationBinding({
@@ -326,7 +333,15 @@ async function buildRuntime(options: RuntimeOptions, outboundProxy: OutboundProx
     withRestoreStorage: (definition, operation) => withArchivedStorage(definition, {
       plugins, configurationFile: storageConfiguration ?? defaultStorageConfigurationPath(plugins.directory), portableMountContract,
     }, operation) }) : undefined;
-  await backups?.restorePending();
+  try { await backups?.restorePending(); }
+  catch (error) {
+    if (error instanceof BackupRestored && options.reserveListeners && restoreListeners) {
+      // The next boot owns these unauthenticated, still gated listeners.
+      // All database, plugin and configuration owners must be torn down.
+      restoreListeners.previous = { host: listenerHost, serverId };
+    }
+    throw error;
+  }
   const storage = await openStorage();
   // Ensure plugins close before configuredStorage on late construction rollback.
   rollback.push(closePlugins);

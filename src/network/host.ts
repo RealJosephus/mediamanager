@@ -4,6 +4,7 @@ import type { IncomingMessage, RequestListener, Server as HttpServer } from 'nod
 import type { Duplex } from 'node:stream';
 import type { Server as HttpsServer } from 'node:https';
 import type { Socket } from 'node:net';
+import { isDeepStrictEqual } from 'node:util';
 import * as fs from 'node:fs/promises';
 import { clrTrim } from '../metadata/whitespace.js';
 import { loadServerCertificate } from './certificate.js';
@@ -69,6 +70,19 @@ const absent = new Set(['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EINVAL', 'ENAME
 const combined = (errors: readonly unknown[], message: string) => errors.length === 1
   ? errors[0] : new AggregateError(errors, message, { cause: errors[0] });
 
+// Until the application attaches, sockets belong only to the reservation.
+// A committed restore rereads configuration and rebuilds all services. The
+// transport can survive that reload without retaining any session or handler.
+function reservation() {
+  return {
+    controller: new AbortController(),
+    listeners: [] as Listener[],
+    sockets: new Set<Socket>(),
+    upgrades: new Set<Duplex>(),
+    errors: [] as unknown[],
+  };
+}
+
 // AppHost captures ports and certificate material once. Current configuration
 // continues to control advertised URLs and restart checks, never live rebinds.
 export class NetworkHost {
@@ -94,10 +108,9 @@ export class NetworkHost {
   #redirectHttps = false;
   #pendingRestart = false;
   #startupComplete = false;
-  #listeners: Listener[] = [];
-  #sockets = new Set<Socket>();
-  #reservedUpgrades = new Set<Duplex>();
-  #backgroundErrors: unknown[] = [];
+  #ports = reservation();
+  #specifications?: ListenerSpecification[];
+  get #listeners() { return this.#ports.listeners; }
   #updated: ConfigurationListener;
   #observing = false;
 
@@ -179,9 +192,9 @@ export class NetworkHost {
 
   // Hold the real sockets across initialization. A probe that closes and
   // rebinds would still let another process claim the port during startup.
-  reserve() {
+  reserve(previous?: NetworkHost) {
     if (this.#closed) return Promise.reject(closed());
-    return this.#binding ??= this.#bind();
+    return this.#binding ??= this.#bind(previous);
   }
 
   start(application: NetworkApplication, configurationStore = this.#configurationStore) {
@@ -214,7 +227,7 @@ export class NetworkHost {
     }
   }
 
-  async #bind() {
+  async #bind(previous?: NetworkHost) {
     try {
       await this.initialize();
       this.signal.throwIfAborted();
@@ -234,6 +247,24 @@ export class NetworkHost {
           if (port === 0) throw Object.assign(new Error('A dynamic localhost listener must select an explicit loopback address.'), { code: 'invalid-listener-address' });
           specifications.push({ scheme: 'http', address: '127.0.0.1', port, optional: true }, { scheme: 'http', address: '::1', port, optional: true });
         } else specifications.push({ scheme: 'http', address: fallback.hostname.replace(/^\[|\]$/gu, ''), port });
+      }
+      this.#specifications = specifications;
+      if (previous) {
+        if (previous === this || previous.#starting || previous.#closed || !previous.#binding)
+          throw new Error('Only a reserved listener can be transferred during restore.');
+        await previous.#binding;
+        this.signal.throwIfAborted();
+        if (previous.#starting || previous.#closed) throw new Error('The previous listener is no longer reserved.');
+        const same = previous.#baseUrl === this.#baseUrl && previous.#redirectHttps === this.#redirectHttps &&
+          isDeepStrictEqual(previous.#certificate, this.#certificate) && isDeepStrictEqual(previous.#specifications, specifications) &&
+          !previous.#ports.errors.length && previous.#listeners.every(listener => listener.server.listening);
+        if (same) {
+          this.#ports = previous.#ports;
+          previous.#ports = reservation();
+        }
+        await previous.close();
+        this.signal.throwIfAborted();
+        if (same) return this.listeners;
       }
       const unavailable: unknown[] = [];
       for (const specification of specifications) {
@@ -255,12 +286,15 @@ export class NetworkHost {
   async #rollback(error: unknown): Promise<never> {
     this.#closed = true;
     this.#controller.abort(error);
+    this.#ports.controller.abort(error);
+    for (const socket of this.#ports.upgrades) socket.destroy();
     try { await this.#closeListeners(); }
     catch (cleanup) { throw new AggregateError([error, cleanup], 'Network startup and listener rollback failed.', { cause: error }); }
     throw error;
   }
 
   async #listen(specification: ListenerSpecification) {
+    const ports = this.#ports, onError = this.onError;
     const server = specification.scheme === 'https'
       ? createHttpsServer(this.#certificate ?? {}, starting) : createHttpServer(starting);
     // A reconnect can arrive after a production restart reserves its port
@@ -268,14 +302,14 @@ export class NetworkHost {
     // of handshakes and submit each to the normal upgrade handler exactly once.
     const pending = new Set<() => void>();
     const defer = (request: IncomingMessage, socket: Duplex, head: Buffer) => {
-      if (this.#closed || request.headers.upgrade?.toLowerCase() !== 'websocket' ||
-          this.#reservedUpgrades.size >= 32 || head.length > 65536) { socket.destroy(); return; }
-      this.#reservedUpgrades.add(socket);
+      if (ports.controller.signal.aborted || request.headers.upgrade?.toLowerCase() !== 'websocket' ||
+          ports.upgrades.size >= 32 || head.length > 65536) { socket.destroy(); return; }
+      ports.upgrades.add(socket);
       const timeout = setTimeout(() => socket.destroy(), 15000).unref();
       const remove = () => {
         clearTimeout(timeout);
         pending.delete(release);
-        this.#reservedUpgrades.delete(socket);
+        ports.upgrades.delete(socket);
         socket.off('close', remove);
         socket.off('error', abort);
       };
@@ -283,7 +317,7 @@ export class NetworkHost {
       const release = () => {
         remove();
         if (socket.destroyed) return;
-        if (this.#closed || !server.emit('upgrade', request, socket, head)) socket.destroy();
+        if (ports.controller.signal.aborted || !server.emit('upgrade', request, socket, head)) socket.destroy();
       };
       socket.once('close', remove);
       socket.on('error', abort);
@@ -296,7 +330,7 @@ export class NetworkHost {
         for (const release of pending) release();
       } };
     this.#listeners.push(entry);
-    server.on('connection', socket => { this.#sockets.add(socket); socket.once('close', () => this.#sockets.delete(socket)); });
+    server.on('connection', socket => { ports.sockets.add(socket); socket.once('close', () => ports.sockets.delete(socket)); });
     try {
       await new Promise<void>((resolve, reject) => {
         const failed = (error: unknown) => { server.off('listening', listening); this.signal.removeEventListener('abort', aborted); reject(error); };
@@ -305,13 +339,13 @@ export class NetworkHost {
         server.once('error', failed).once('listening', listening);
         this.signal.addEventListener('abort', aborted, { once: true });
         try { this.signal.throwIfAborted(); server.listen({ host: specification.address, port: specification.port,
-          ipv6Only: specification.ipv6Only === true || specification.address !== '::', signal: this.signal }); }
+          ipv6Only: specification.ipv6Only === true || specification.address !== '::', signal: ports.controller.signal }); }
         catch (error) { server.off('error', failed); failed(error); }
       });
       server.on('error', error => {
-        this.#backgroundErrors.push(error);
-        try { void Promise.resolve(this.onError(error, { phase: 'listener', scheme: entry.scheme, address: entry.address, port: entry.port })).catch(failure => this.#backgroundErrors.push(failure)); }
-        catch (failure) { this.#backgroundErrors.push(failure); }
+        ports.errors.push(error);
+        try { void Promise.resolve(onError(error, { phase: 'listener', scheme: entry.scheme, address: entry.address, port: entry.port })).catch(failure => ports.errors.push(failure)); }
+        catch (failure) { ports.errors.push(failure); }
       });
     } catch (error) {
       if (specification.optional) {
@@ -352,7 +386,8 @@ export class NetworkHost {
   beginClose() {
     this.#closed = true;
     this.#controller.abort(closed());
-    for (const socket of this.#reservedUpgrades) socket.destroy();
+    this.#ports.controller.abort(closed());
+    for (const socket of this.#ports.upgrades) socket.destroy();
   }
 
   detachConfiguration() {
@@ -369,13 +404,13 @@ export class NetworkHost {
       await Promise.allSettled([this.#initializing, this.#binding, this.#starting]);
       this.detachConfiguration();
       await this.#closeListeners();
-      if (this.#backgroundErrors.length) throw combined(this.#backgroundErrors, 'The network listener failed.');
+      if (this.#ports.errors.length) throw combined(this.#ports.errors, 'The network listener failed.');
     })();
   }
 
   async #closeListeners() {
     const errors: unknown[] = [];
-    const socketsClosed = [...this.#sockets].map(socket => new Promise<void>(resolve => {
+    const socketsClosed = [...this.#ports.sockets].map(socket => new Promise<void>(resolve => {
       if (socket.closed) resolve(); else socket.once('close', resolve);
       socket.destroy();
     }));

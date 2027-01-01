@@ -2,7 +2,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PostgresDatabase } from './database/postgres.js';
 import { quoteIdentifier } from './database/model.js';
-import { createRuntime } from './runtime.js';
+import { createRuntime, type RuntimeOptions } from './runtime.js';
 import { failureProperty } from './core/operation-failure.js';
 import { readInstanceConfiguration } from './configuration.js';
 import { resolveProductionEnvironment, verifyProductionDatabaseContract } from './production-target.js';
@@ -64,8 +64,19 @@ export async function prepareProductionDatabase(
   return portableMountContract;
 }
 
-export async function startProductionInstance({ environment = process.env, args = [], migration, onError = error => console.error(error),
-  systemLifecycle, onApplication, _restoreAttempts = 0 }: ProductionStartOptions = {}): Promise<RunningProductionInstance> {
+export async function startProductionInstance(options: ProductionStartOptions = {}): Promise<RunningProductionInstance> {
+  const listeners: NonNullable<RuntimeOptions['restoreListeners']> = {};
+  try { return await startProductionAttempt(options, listeners); }
+  finally {
+    // A restore can fail before the next runtime reaches its bind step.
+    // In that case there is no new owner to close the old reservation.
+    await listeners.previous?.host.close();
+  }
+}
+
+async function startProductionAttempt({ environment = process.env, args = [], migration, onError = error => console.error(error),
+  systemLifecycle, onApplication, _restoreAttempts = 0 }: ProductionStartOptions,
+  restoreListeners: NonNullable<RuntimeOptions['restoreListeners']>): Promise<RunningProductionInstance> {
   environment = await resolveProductionEnvironment(environment);
   if (typeof environment.MEDIAMANAGER_POSTGRES !== 'string' || !environment.MEDIAMANAGER_POSTGRES.trim()) {
     throw new Error('MEDIAMANAGER_POSTGRES is required for the PostgreSQL runtime.');
@@ -124,7 +135,7 @@ export async function startProductionInstance({ environment = process.env, args 
     const runtimeOptions = {
       ...settings,
       ...networkStartup,
-      reserveListeners: true,
+      reserveListeners: true, restoreListeners,
       storageConfiguration: environment.MEDIAMANAGER_STORAGE, environment, portableMountContract,
       mediaEncoderOptions,
       importedMarkerReader: embyImport?.embyChapterMarkers === true,
@@ -151,7 +162,8 @@ export async function startProductionInstance({ environment = process.env, args 
     if (error instanceof BackupRestored) {
       if (systemLifecycle?.closing) throw Object.assign(new Error('Backup restore completed during shutdown.', { cause: error }), { code: 'closed' });
       if (_restoreAttempts >= 3) throw new Error('Backup restore reload exceeded its retry limit.', { cause: error });
-      return startProductionInstance({ environment, args, migration, onError, systemLifecycle, onApplication, _restoreAttempts: _restoreAttempts + 1 });
+      return startProductionAttempt({ environment, args, migration, onError, systemLifecycle, onApplication,
+        _restoreAttempts: _restoreAttempts + 1 }, restoreListeners);
     }
     throw error;
   }

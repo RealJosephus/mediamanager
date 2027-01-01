@@ -81,12 +81,17 @@ async function connect(origin: string, path = '/socket?ApiKey=test-token') {
   return { socket, received };
 }
 
-test('a reserved restart listener hands upgrades to authentication before the HTTP loading gate opens', { timeout: 10000 }, async t => {
-  const host = new NetworkHost(testDouble<ConstructorParameters<typeof NetworkHost>[0]>({
+function restartHost(baseUrl = '') {
+  return new NetworkHost(testDouble<ConstructorParameters<typeof NetworkHost>[0]>({
     network: { getAllBindInterfaces: () => ['127.0.0.1'] },
-    getNetworkConfiguration: () => ({ InternalHttpPort: 0, InternalHttpsPort: 8920, EnableIPv4: true }),
+    getNetworkConfiguration: () => ({ InternalHttpPort: 0, InternalHttpsPort: 8920, EnableIPv4: true, BaseUrl: baseUrl }),
     getSystemConfiguration: () => ({})
   }));
+}
+
+for (const reload of [false, true]) test('a reserved restart listener authenticates queued upgrades before the HTTP gate opens' +
+  (reload ? ' across a committed restore reload' : ''), { timeout: 10000 }, async t => {
+  const host = restartHost(), first = reload ? restartHost() : host;
   const attempts: string[] = [];
   const webSockets = testSocketServer({ networkHost: host, sessions: new FakeSessions(),
     authentication: { async authenticate(request) {
@@ -95,12 +100,18 @@ test('a reserved restart listener hands upgrades to authentication before the HT
     } },
     localization: { negotiate: () => testDouble<import('../../src/core/i18n.js').LocalizationContext>({ uiCulture: 'en-US' }), run: runInLocale },
   });
-  t.after(async () => { await webSockets.close(); await host.close(); });
-  const [reservation] = await host.reserve();
+  t.after(async () => { await webSockets.close(); await host.close(); await first.close(); });
+  const [reservation] = await first.reserve();
   const origin = 'http://127.0.0.1:' + reservation.port;
   const waiting = once(reservation.server, 'upgrade');
   const pending = connect(origin);
   await waiting;
+  if (reload) {
+    const [active] = await host.reserve(first);
+    assert.equal(active.server, reservation.server);
+    assert.equal(first.signal.aborted, true);
+    assert.deepEqual(first.listeners, []);
+  }
   assert.deepEqual(attempts, []);
   const ping = await fetch(origin + '/System/Ping', { signal: t.signal });
   assert.equal(ping.status, 503);
@@ -115,6 +126,25 @@ test('a reserved restart listener hands upgrades to authentication before the HT
   await viewer.received.next(message => message.MessageType === 'KeepAlive');
   viewer.socket.close();
   await once(viewer.socket, 'close');
+});
+
+test('a different restored base path drops queued upgrades and only binds the new transport', { timeout: 10000 }, async t => {
+  const first = restartHost(), restored = restartHost('/restored');
+  t.after(async () => { await restored.close(); await first.close(); });
+  const [old] = await first.reserve();
+  const waiting = once(old.server, 'upgrade');
+  const denied = assert.rejects(connect('http://127.0.0.1:' + old.port), /socket hang up|ECONNRESET|closed/iu);
+  await waiting;
+  const [next] = await restored.reserve(first);
+  await denied;
+  assert.notEqual(old.server, next.server);
+  assert.equal(old.server.listening, false);
+  assert.equal(next.server.listening, true);
+  await restored.start({ handler: (_req, response) => response.writeHead(204).end() });
+  const other = restartHost('/restored');
+  t.after(() => other.close());
+  await assert.rejects(other.reserve(restored), /Only a reserved listener/);
+  assert.equal((await fetch('http://127.0.0.1:' + next.port + '/restored/System/Ping', { signal: t.signal })).status, 204);
 });
 
 test('a dashboard receives the control state when the player connects after reporting capabilities', { timeout: 5000 }, async t => {
