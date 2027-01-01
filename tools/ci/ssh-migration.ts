@@ -69,23 +69,56 @@ export async function deliverInstallation(t: TestContext, image: string, sendInD
     assert.throws(() => send(), (error: Error & { stderr?: string }) => !!error.stderr?.includes('SSH receiver'));
   };
   refused();
-  const name = 'receiver-' + randomUUID();
-  const sshd = ['/usr/sbin/sshd', '-D', '-e', '-f', daemonConfig];
-  const processArgs = receiveInDocker ? ['docker', ...base, '--name', name, ...mount(receiver),
-    ...mount(movies), ...mount(parent, true), image, ...sshd] : sshd;
-  const daemon = spawn(processArgs[0], processArgs.slice(1), { stdio: ['ignore', 'ignore', 'pipe'] });
-  const finished = once(daemon, 'close');
-  const ready = Promise.withResolvers<void>();
-  const timer = setTimeout(() => ready.reject(new Error('SSH receiver did not start')), 20000);
-  let log = '';
-  daemon.stderr.setEncoding('utf8');
-  daemon.stderr.on('data', data => {
-    log = (log + data).slice(-4096);
-    if (log.includes('Server listening on 127.0.0.1 port ' + port)) ready.resolve();
-  });
-  daemon.once('close', () => ready.reject(new Error('SSH receiver stopped before listening')));
-  try {
-    await ready.promise;
+  const withReceiver = async <T>(volume: string[], run: (name: string) => Promise<T>) => {
+    const name = 'receiver-' + randomUUID();
+    const sshd = ['/usr/sbin/sshd', '-D', '-e', '-f', daemonConfig];
+    const processArgs = receiveInDocker ? ['docker', ...base, '--name', name, ...mount(receiver),
+      ...mount(movies), ...volume, image, ...sshd] : sshd;
+    const daemon = spawn(processArgs[0], processArgs.slice(1), { stdio: ['ignore', 'ignore', 'pipe'] });
+    const finished = once(daemon, 'close');
+    const ready = Promise.withResolvers<void>();
+    const timer = setTimeout(() => ready.reject(new Error('SSH receiver did not start')), 20000);
+    let log = '';
+    daemon.stderr.setEncoding('utf8');
+    daemon.stderr.on('data', data => {
+      log = (log + data).slice(-4096);
+      if (log.includes('Server listening on 127.0.0.1 port ' + port)) ready.resolve();
+    });
+    daemon.once('close', () => ready.reject(new Error('SSH receiver stopped before listening')));
+    try {
+      await ready.promise;
+      return await run(name);
+    } catch (error) {
+      t.diagnostic(log.replaceAll(directory, '<fixture>'));
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      if (daemon.exitCode === null && daemon.signalCode === null) {
+        if (receiveInDocker) command('docker', ['stop', '--time', '10', name]);
+        else daemon.kill();
+      }
+      await finished;
+    }
+  };
+
+  const approval = (destination: string) => ['--stopped', 'confirmed', '--private', 'confirmed',
+    '--output', output, '--destination', destination];
+  if (receiveInDocker) {
+    // Limit only the disposable receiver. The real sender must distinguish
+    // this refusal from a bad mount, a lost session or an identity mismatch.
+    const limited = parent + ':rw,nosuid,nodev,size=16384,mode=0700,uid=' + process.getuid!() + ',gid=' + process.getgid!();
+    await withReceiver(['--tmpfs', limited], async name => {
+      await write(libraries, JSON.stringify([{ root: movies }]));
+      const preview = send();
+      assert.equal(preview.review, true);
+      assert.ok(BigInt(preview.availableBytes) > 0n && BigInt(preview.availableBytes) <= 16384n);
+      assert.throws(() => send(...approval(preview.destination)), (error: Error & { stderr?: string }) =>
+        !!error.stderr?.includes('Insufficient receiver space for the remaining transfer.'));
+      command('docker', ['exec', name, 'test', '!', '-e', output]);
+      t.diagnostic('SSH refused the transfer on a 16 KiB receiver volume before creating the destination.');
+    });
+  }
+  return withReceiver(mount(parent, true), async () => {
     await write(libraries, JSON.stringify([{ root: movies + '-missing' }]));
     refused();
     await write(libraries, JSON.stringify([{ root: movies }]));
@@ -95,7 +128,7 @@ export async function deliverInstallation(t: TestContext, image: string, sendInD
     assert.equal(review.review, true);
     assert.equal(review.output, output);
     assert.equal(await exists(output), false);
-    const flags = ['--stopped', 'confirmed', '--private', 'confirmed', '--output', output, '--destination', review.destination];
+    const flags = approval(review.destination);
     const receipt = send(...flags);
     assert.equal(receipt.verified, true);
     assert.equal(receipt.serverId, serverId);
@@ -107,15 +140,5 @@ export async function deliverInstallation(t: TestContext, image: string, sendInD
     assert.equal(retry.reused, receipt.sent);
     t.diagnostic('SSH delivered and reverified ' + receipt.sent + ' files. SHA-256 ' + receipt.generation);
     return path.join(output, 'instance');
-  } catch (error) {
-    t.diagnostic(log.replaceAll(directory, '<fixture>'));
-    throw error;
-  } finally {
-    clearTimeout(timer);
-    if (daemon.exitCode === null && daemon.signalCode === null) {
-      if (receiveInDocker) command('docker', ['stop', '--time', '10', name]);
-      else daemon.kill();
-    }
-    await finished;
-  }
+  });
 }

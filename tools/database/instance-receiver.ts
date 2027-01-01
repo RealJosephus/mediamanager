@@ -13,7 +13,7 @@ import { verifyJellyfinAssets } from '../../src/migration/jellyfin-assets.js';
 import { receiveJellyfinDatabase } from '../../src/migration/jellyfin-stream.js';
 import { nativeLibraryRoots, reviewMediaDirectory } from '../../src/migration/library-storage-plan.js';
 import { acquireOperationLease } from '../../src/migration/operation-lease.js';
-import { digestPattern, Input, instanceFormat, invalid, inventoryDigest, line, mainCatalog, maxEntries, member, send,
+import { digestPattern, Input, instanceFormat, InstanceTransferError, invalid, inventoryDigest, line, mainCatalog, maxEntries, member, send,
   type InstanceGreeting, type Member, type Offer } from './instance-channel.ts';
 
 type Settings = { output: string; serverId: string; libraries: string };
@@ -194,7 +194,12 @@ export async function receiveInstance(settings: Settings, source: AsyncIterable<
     }
     const needed = entries.reduce((sum, entry, index) => sum + (wanted[index] ? BigInt(entry.bytes) : 0n),
       catalogHash ? 0n : BigInt(offer.databaseBytes));
-    if (needed >= await space(reviewed.parent)) throw new Error('Insufficient receiver space for the remaining transfer.');
+    if (needed >= await space(reviewed.parent)) {
+      // This is the manifest reply. Bind the refusal to the reviewed transfer
+      // before asking for any private file or database content.
+      await line(out, { generation: offer.generation, problem: 'space' });
+      throw new InstanceTransferError('receiver-space');
+    }
     lease.assertHeld();
     if (!owner) {
       await mkdir(output, { mode: 0o700 });

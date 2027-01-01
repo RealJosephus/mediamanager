@@ -7,6 +7,7 @@ import { MetadataConflict } from './jellyfin-layout.ts';
 import { MountedDatabaseError } from './migrate-instance.ts';
 import { MissingJellyfinAsset } from '../../src/migration/jellyfin-assets.js';
 import { ReceiverError, receiverName } from './ssh-receiver.ts';
+import { InstanceTransferError } from './instance-channel.ts';
 import { SchemaCompatibilityError } from '../../src/database/sqlite-schema.js';
 import type { ProductionEnvironment } from '../../src/production-target.js';
 import { directory, exists, inside, readEmbyImportManifest } from '../../src/migration/emby/files.js';
@@ -47,6 +48,7 @@ async function suggestFolder(workspace: string, direction: unknown) {
 }
 const issue = (error: unknown) => error instanceof ReviewError ? error.message
   : error instanceof ChangedExchangeInput ? 'changed'
+  : error instanceof InstanceTransferError ? error.problem
   : error instanceof ReceiverError ? 'receiver'
   : error instanceof SqliteRecoveryRequired ? 'recovery'
   : error instanceof EmbyRecoveryRequired ? 'emby-recovery'

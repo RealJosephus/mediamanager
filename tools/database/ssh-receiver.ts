@@ -5,7 +5,7 @@ import { nativeModel } from '../../src/database/model.js';
 import { sendJellyfinDatabase } from '../../src/migration/jellyfin-stream.js';
 import type { PostgresDatabase } from '../../src/database/postgres.js';
 import { pathApi } from '../../src/migration/mounted-asset.js';
-import { digestPattern, Input, instanceFormat, type InstanceGreeting } from './instance-channel.ts';
+import { digestPattern, Input, instanceFormat, InstanceTransferError, type InstanceGreeting } from './instance-channel.ts';
 import { reviewInstanceSource, sendInstance } from './instance-sender.ts';
 
 export type Receiver = { alias: string; output: string; availableBytes: string; serverId: string };
@@ -42,7 +42,7 @@ function announcement(hello: Record<string, unknown>, serverId: string): Instanc
     !output || output.length > 2048 || /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(output) ||
     !pathApi(output).isAbsolute(output) || typeof programData !== 'string' || programData !== pathApi(output).join(output, 'instance', 'data') ||
     typeof destination !== 'string' || !digestPattern.test(destination) ||
-    typeof availableBytes !== 'string' || !/^[1-9]\d{0,30}$/u.test(availableBytes) ||
+    typeof availableBytes !== 'string' || !/^(?:0|[1-9]\d{0,30})$/u.test(availableBytes) ||
     !Array.isArray(libraries) || libraries.some(value => typeof value !== 'string') ||
     partial !== undefined && (typeof partial !== 'string' || !digestPattern.test(partial))) throw new ReceiverError();
   return { receiver, serverId, programData, destination, output, availableBytes, libraries, partial };
@@ -77,6 +77,7 @@ export async function connectInstanceReceiver(alias: string, serverId: string, s
     const greeting = announcement(await input.record(), serverId);
     const { output, destination, availableBytes, partial } = greeting;
     if (failed || ended || delivery && (delivery.output !== output || delivery.destination !== destination)) throw new ReceiverError();
+    if (availableBytes === '0') throw new InstanceTransferError('receiver-space');
     let sent: Awaited<ReturnType<typeof sendInstance>> | undefined;
     if (delivery) {
       clearTimeout(deadline);
@@ -94,7 +95,8 @@ export async function connectInstanceReceiver(alias: string, serverId: string, s
       pendingLogins = result.pendingLogins;
     } else if (result.review !== true) throw new ReceiverError();
     return { alias, serverId, output, destination, availableBytes, partial, ...sent, pendingLogins };
-  } catch {
+  } catch (error) {
+    if (error instanceof InstanceTransferError) throw error;
     throw new ReceiverError();
   } finally {
     clearTimeout(deadline);

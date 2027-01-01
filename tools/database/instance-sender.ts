@@ -10,7 +10,7 @@ import { sendJellyfinDatabase } from '../../src/migration/jellyfin-stream.js';
 import { nativeLibraryRoots } from '../../src/migration/library-storage-plan.js';
 import { verifyMetadataVolume } from '../../src/migration/metadata-volume.js';
 import { pathApi } from '../../src/migration/mounted-asset.js';
-import { Input, invalid, inventoryDigest, line, send, type InstanceGreeting, type Member } from './instance-channel.ts';
+import { Input, InstanceTransferError, invalid, inventoryDigest, line, send, type InstanceGreeting, type Member } from './instance-channel.ts';
 import { reconcileSkipperCopies, stageSkipperData } from './intro-skipper-data.ts';
 import { jellyfinLayout, jellyfinSections } from './jellyfin-layout.ts';
 
@@ -130,11 +130,13 @@ export async function sendInstance(greeting: InstanceGreeting, source: string, d
     const entries = [...files.values()].map(item => item.entry).sort((a, b) => a.name < b.name ? -1 : 1);
     const header = { serverId, destination, databaseBytes, streamSha256, count: entries.length };
     const generation = inventoryDigest(header, entries);
-    if (greeting.partial && greeting.partial !== generation) throw new Error('The receiver contains a different transfer.');
+    if (greeting.partial && greeting.partial !== generation) throw new InstanceTransferError('receiver-generation');
     await line(output, { ...header, generation });
     for (const entry of entries) await line(output, entry);
     const reply = await input.record();
-    if (reply.generation !== generation || typeof reply.database !== 'boolean') invalid();
+    if (reply.generation !== generation) invalid();
+    if (reply.problem === 'space' && reply.database === undefined) throw new InstanceTransferError('receiver-space');
+    if (reply.problem !== undefined || typeof reply.database !== 'boolean') invalid();
     const wanted = Buffer.alloc(entries.length);
     let offset = 0, sent = 0, reused = 0;
     for await (const chunk of input.read(entries.length)) {

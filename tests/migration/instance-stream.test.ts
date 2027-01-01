@@ -47,7 +47,8 @@ test('a remote instance never accepts a path outside the reviewed roots or reser
   await line(from, { ...header, generation: inventoryDigest(header, entries) });
   for (const entry of entries) await line(from, entry);
   from.end();
-  await assert.rejects(result, /Insufficient receiver space/);
+  await assert.rejects(result, { problem: 'receiver-space', message: /Insufficient receiver space/ });
+  assert.deepEqual(await input.record(), { generation: inventoryDigest(header, entries), problem: 'space' });
   assert.equal(await exists(output), false);
 });
 
@@ -193,6 +194,6 @@ test('Jellyfin instance delivery resumes verified files and the catalog, and nev
     if (bytes[0] === 0xab) await writeFile(path.join(source, 'config/another.xml'), '<Changed/>');
   }), /instance transfer/);
   assert.equal(await exists(path.join(settings.output, 'instance')), false);
-  await assert.rejects(attempt(), /different transfer/);
+  await assert.rejects(attempt(), { problem: 'receiver-generation', message: /different transfer/ });
   assert.equal(await fileHash(path.join(target, mainCatalog)), digest);
 });

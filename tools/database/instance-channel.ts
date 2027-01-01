@@ -16,6 +16,13 @@ export type InstanceGreeting = {
   destination: string; libraries: string[]; partial?: string;
 };
 
+export class InstanceTransferError extends Error {
+  constructor(readonly problem: 'receiver-space' | 'receiver-generation') {
+    super(problem === 'receiver-space' ? 'Insufficient receiver space for the remaining transfer.'
+      : 'The receiver contains a different transfer. Keep the existing files and review a new destination.');
+  }
+}
+
 export function invalid(): never { throw new Error('Invalid or interrupted instance transfer. Keep the private receiving directory.'); }
 export function send(output: Writable, bytes: Uint8Array) {
   return new Promise<void>((resolve, reject) => {
