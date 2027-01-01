@@ -347,9 +347,12 @@ export function remuxPlan<Stream extends PlaybackStream, Source extends RemuxPla
       || source.Container?.split(',').some(name => /^(?:ts|mpegts|aac|adts|m3u8)$/iu.test(name.trim())));
   const preserveAudioPreroll = options.HlsManifest && videoOutput?.encoder === 'copy'
     && audioOutput && audioOutput.encoder !== 'copy' && source.Container?.toLowerCase() !== 'wtv';
+  const trimCopiedAudio = options.HlsManifest && videoOutput && videoOutput.encoder !== 'copy'
+    && audioOutput?.encoder === 'copy' && source.Container?.toLowerCase() !== 'wtv';
   return { container, ...output, inputVideo: video, inputVideoIndex: videoInputIndex, inputFormat, discInput, videoOutput, audioOutput, externalAudio, burnSubtitle,
     ...(adts && { convertAdts: true }),
     ...(preserveAudioPreroll && { preserveAudioPreroll: true }),
+    ...(trimCopiedAudio && { trimCopiedAudio: true }),
     bitmapIndex, subtitleHardware, subtitleEncoder, externalSubtitle, live, liveHttpHls, analyzeDurationMs: source.AnalyzeDurationMs,
     readAtNativeFramerate: source.ReadAtNativeFramerate, ignoreDts: source.IgnoreDts, ignoreIndex: source.IgnoreIndex,
     genPts: source.GenPtsInput, discardCorrupt: source.DiscardCorruptFrames,
@@ -429,6 +432,15 @@ export function remuxArguments(url: string, plan: RemuxPlan, threads: number, ve
   return args;
 }
 
+function copiedAudioCut(ticks: bigint) {
+  const seconds = Number(ticks) / 10000000;
+  // Invariant F3 rounds exact halfway cases to even. The only binary
+  // fractions exactly halfway between milliseconds are odd sixteenths.
+  const milliseconds = seconds * 1000;
+  return (Number.isInteger(seconds * 16) && milliseconds % 2 === 0.5
+    ? Math.floor(milliseconds) / 1000 : seconds).toFixed(3);
+}
+
 export function hlsArguments(url: string, plan: HlsPlan, directory: string, startNumber = 0, runtimeTicks = 0n,
   { threads, version, maxMuxingQueueSize }: {
     threads: number; version?: string | null; maxMuxingQueueSize: number; requestHeaders?: object | null;
@@ -490,9 +502,16 @@ export function hlsArguments(url: string, plan: HlsPlan, directory: string, star
   } else args.push('-vn');
   if (plan.normalizeAudioTimeline) args.push('-start_at_zero');
   args.push(...audioArguments(plan.audioOutput));
+  // Accurate input seeking discards decoded video before the requested
+  // segment, but copied packets still start at the previous keyframe.
+  // Match the requested timeline even when -ss is clamped near EOF.
+  const audioFilters = [];
+  if (plan.trimCopiedAudio && runtimeTicks > 0n && encoderVersionAtLeast(version, 5))
+    audioFilters.push(`noise=drop='lt(pts*tb\\,${copiedAudioCut(runtimeTicks)})'`);
   // With the HLS muxer, explicitly supply the AAC configuration before
   // the fragmented MP4 child muxer writes its initialization segment.
-  if (plan.convertAdts) args.push('-bsf:a', 'aac_adtstoasc');
+  if (plan.convertAdts) audioFilters.push('aac_adtstoasc');
+  if (audioFilters.length) args.push('-bsf:a', audioFilters.join(','));
   if (['opus', 'dts', 'truehd'].includes(plan.audioOutput?.codec ?? '') || plan.audioOutput?.codec === 'flac' && !encoderVersionAtLeast(version, 6)) args.push('-strict', '-2');
   args.push('-copyts', '-avoid_negative_ts', 'disabled', '-max_muxing_queue_size', String(maxMuxingQueueSize), '-f', 'hls', '-max_delay', '5000000', '-hls_time', String(plan.segmentLength), '-hls_segment_type', plan.container === 'mp4' ? 'fmp4' : 'mpegts');
   if (plan.container === 'mp4') args.push('-hls_fmp4_init_filename', process.platform === 'win32' ? path.join(directory, `${prefix}-1.mp4`) : `${prefix}-1.mp4`);

@@ -112,6 +112,7 @@ const cachePlan = (plan: HlsDeliveryPlan) => ({
   audio: plan.audioOutput,
   convertAdts: plan.convertAdts,
   preserveAudioPreroll: plan.preserveAudioPreroll,
+  trimCopiedAudio: plan.trimCopiedAudio,
   externalAudio: plan.externalAudio,
   videoOutput: plan.videoOutput,
   subtitle: plan.burnSubtitle?.Index,

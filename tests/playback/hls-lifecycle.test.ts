@@ -126,6 +126,34 @@ test('HLS preserves audio from the copied video keyframe on mixed seeks except f
   assert.ok(!remuxArguments(url, progressive, 0, '8.0').includes('-noaccurate_seek'));
 });
 
+test('HLS drops copied packets before the transcoded video seek without replacing ADTS conversion', () => {
+  const source = { ...reference.source, RunTimeTicks: 1200000000 };
+  const options = { VideoCodec: 'h264', AudioCodec: 'aac', AllowVideoStreamCopy: false, AllowAudioStreamCopy: true };
+  const command = (plan: ReturnType<typeof hlsPlan>, start = 630630000n, version = '5.0') =>
+    hlsArguments('http://127.0.0.1:1/' + 'a'.repeat(64), plan, tmpdir(), 5, start,
+      { threads: 0, version, maxMuxingQueueSize: 2048 });
+  const filters = (args: string[]) => args.flatMap((arg, i) => arg === '-bsf:a' ? [args[i + 1]] : []);
+  const drop = (time: string) => `noise=drop='lt(pts*tb\\,${time})'`;
+  const mixed = hlsPlan(source, options);
+  assert.deepEqual([mixed.videoOutput?.encoder, mixed.audioOutput?.encoder], ['libx264', 'copy']);
+  assert.deepEqual(filters(command(mixed)), [drop('63.063')]);
+  assert.deepEqual(filters(command(mixed, 10625000n)), [drop('1.062')]);
+  assert.deepEqual(filters(command(mixed, 11875000n)), [drop('1.188')]);
+  const end = command(mixed, 1180000000n);
+  assert.equal(end[end.indexOf('-ss') + 1], '00:01:55.000');
+  assert.deepEqual(filters(end), [drop('118.000')]);
+  const adts = hlsPlan({ ...source, Container: 'ts' }, { ...options, SegmentContainer: 'mp4' });
+  assert.deepEqual(filters(command(adts)), [drop('63.063') + ',aac_adtstoasc']);
+  assert.deepEqual(filters(command(adts, 630630000n, '4.4.4')), ['aac_adtstoasc']);
+  assert.deepEqual(filters(command(adts, 0n)), ['aac_adtstoasc']);
+  for (const plan of [
+    hlsPlan(source, { ...options, AllowVideoStreamCopy: true }),
+    hlsPlan(source, { ...options, AllowAudioStreamCopy: false }),
+    hlsPlan({ ...source, Container: 'WtV' }, options),
+    hlsPlan(source, { MediaType: 'Audio', AudioCodec: 'copy', SegmentContainer: 'mp4' }),
+  ]) assert.deepEqual(filters(command(plan)), []);
+});
+
 test('only copied ADTS audio needs conversion for fragmented MP4 HLS', () => {
   const command = (container: string, segment = 'mp4', copy = true) => {
     const live = container === 'hls';
