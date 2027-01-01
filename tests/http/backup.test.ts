@@ -352,6 +352,35 @@ test('restoring playlist XML keeps the archived change time read by the next met
   assert.equal(await readFile(filename, 'utf8'), '<Item><LocalTitle>Older title</LocalTitle></Item>');
 });
 
+test('backup risk follows separately mounted data, configuration and artwork', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'mm-backup-source-'));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const external = process.platform === 'linux' ? '/dev/shm' : tmpdir();
+  const mount = await mkdtemp(path.join(external, 'mm-backup-mount-'));
+  t.after(() => rm(mount, { force: true, recursive: true }));
+  const programDataPath = path.join(root, 'server'), dataPath = path.join(root, 'data');
+  const directory = path.join(dataPath, 'backups'), target = path.join(mount, 'export'), volume = path.join(mount, 'source');
+  for (const folder of [programDataPath, dataPath, directory, target, volume]) await mkdir(folder);
+  const shared = (await stat(root)).dev === (await stat(mount)).dev;
+  t.diagnostic('Distinct backup fixture devices: ' + !shared);
+  const paths = { programDataPath, dataPath };
+  const inventory = { paths, directory, list: async () => [] };
+  const service = await createBackupExport(inventory, target, async () => []);
+  const first = await service.review();
+  assert.equal(first.details.Available, true);
+  assert.equal(first.details.SameVolume, shared);
+  for (const key of ['metadataPath', 'defaultMetadataPath', 'configurationDirectoryPath', 'dataPath']) {
+    inventory.paths = { ...paths, [key]: volume };
+    const review = await service.review();
+    assert.equal(review.details.Available, true);
+    assert.equal(review.details.SameVolume, true, key);
+    if (!shared) assert.notDeepEqual(review.revision, first.revision);
+  }
+  inventory.paths = { programDataPath, dataPath: volume };
+  inventory.directory = path.join(volume, 'backups');
+  assert.equal((await service.review()).details.LocalSameVolume, true);
+});
+
 test('a reviewed backup copies to an operator mount once and survives conflicting writes and mount changes', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'mm-export-'));
   t.after(() => rm(root, { force: true, recursive: true }));

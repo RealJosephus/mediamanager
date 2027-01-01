@@ -72,21 +72,34 @@ export async function createBackupExport(backups: Pick<SystemBackups, 'directory
     return current;
   }
   async function volumes() {
-    const original = await fs.stat(backups.paths.programDataPath ?? backups.paths.dataPath, { bigint: true });
-    // A server that has never created a backup may have neither directory yet.
-    for (const folder of [backups.directory, backups.paths.dataPath]) {
-      try { return { original: String(original.dev), local: String((await fs.stat(folder, { bigint: true })).dev) }; }
-      catch (error) { if (failureProperty(error, 'code') !== 'ENOENT') throw error; }
+    const device = async (folder: string) => {
+      try { return String((await fs.stat(folder, { bigint: true })).dev); }
+      catch (error) {
+        if (failureProperty(error, 'code') !== 'ENOENT') throw error;
+        return undefined;
+      }
+    };
+    // Data, configuration and artwork can each be mounted separately.
+    // URI-backed assets do not identify a local device. New installations
+    // may not have a data or backup directory until their first write.
+    const sources = new Map<string, string>();
+    const { programDataPath, dataPath, configurationDirectoryPath, metadataPath, defaultMetadataPath } = backups.paths;
+    for (const folder of new Set([programDataPath, dataPath, configurationDirectoryPath, metadataPath, defaultMetadataPath])) {
+      if (!folder || !path.isAbsolute(folder)) continue;
+      const current = await device(folder);
+      if (current) sources.set(folder, current);
     }
-    return { original: String(original.dev), local: String(original.dev) };
+    const local = await device(backups.directory) ?? sources.get(dataPath) ?? sources.get(programDataPath ?? '');
+    if (!local) throw conflict();
+    return { originals: [...new Set(sources.values())].sort(), local };
   }
   async function review() {
     const archives = await backups.list();
     const target = await destination().catch(() => undefined);
     const devices = await volumes();
-    const details = { Directory: backups.directory, LocalSameVolume: devices.local === devices.original,
+    const details = { Directory: backups.directory, LocalSameVolume: devices.originals.includes(devices.local),
       Configured: Boolean(configured), Available: Boolean(target),
-      ...target && { Target: target.path, SameVolume: target.device === devices.original || target.device === devices.local } };
+      ...target && { Target: target.path, SameVolume: devices.originals.includes(target.device) || target.device === devices.local } };
     return { archives, target, details, revision: { archives, target, devices, details } };
   }
   async function copy(name: string, check: (revision: Awaited<ReturnType<typeof review>>['revision']) => void, signal: AbortSignal) {
