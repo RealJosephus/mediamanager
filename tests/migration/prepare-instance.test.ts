@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import path from 'node:path';
@@ -36,7 +36,8 @@ import { reserveStoppedSqlite } from '../../tools/database/cli-common.ts';
 import { migrateInstance } from '../../tools/database/migrate-instance.ts';
 import { verifyJellyfinAssets } from '../../src/migration/jellyfin-assets.js';
 import { describePlan, executeMigration, planMigration, revalidateMigration, storageRecovery } from '../../tools/database/migration-plan.ts';
-import { installationLocation } from '../../tools/database/installation-storage.ts';
+import { describeInstallation, inspectInstallation, installationLocation, InstallationFiles } from '../../tools/database/installation-storage.ts';
+import { inspectMetadata } from '../../src/migration/metadata-inventory.js';
 import { containingVolume, parseLinuxVolumes } from '../../src/storage/host-capacity.js';
 import { runEmby } from '../../tools/database/emby.ts';
 import { exportJellyfinSqlite } from '../../tools/database/export-jellyfin.ts';
@@ -46,6 +47,32 @@ import { waitForLibraryScan } from '../helpers/wait-for-reviewed-scan.ts';
 import { exchangeFixture, exchangeId, stoppedEmby } from './emby-exchange-fixture.ts';
 
 export const requiredValidationServices = ['postgres'];
+
+test('installation review groups files by volume and counts linked artwork once on disk', async t => {
+  const workspace = await realpath(await mkdtemp(path.join(tmpdir(), 'mm-capacity-')));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const separate = process.platform === 'linux' && await exists('/dev/shm');
+  const metadata = await realpath(await mkdtemp(path.join(separate ? '/dev/shm' : workspace, 'metadata-')));
+  t.after(() => rm(metadata, { recursive: true, force: true }));
+  const poster = path.join(metadata, 'cover.jpg');
+  await writeFile(poster, Buffer.alloc(4100));
+  await link(poster, path.join(metadata, 'backdrop.jpg'));
+  const usage = new InstallationFiles();
+  const inventory = await inspectMetadata(metadata, false, (kind, state) => usage.record(kind, state));
+  const plan = await inspectInstallation({ source: workspace, metadata, destination: path.join(workspace, 'new') }, usage);
+  const view = describeInstallation(plan, true);
+  const [data, artwork, destination] = view.folders;
+  const file = await lstat(poster, { bigint: true });
+  const same = file.dev === (await lstat(workspace, { bigint: true })).dev;
+  assert.equal(view.volumes.length, same ? 1 : 2);
+  assert.equal(data.volume, destination.volume);
+  assert.equal(artwork.volume === destination.volume, same);
+  assert.ok(view.volumes.every(volume => BigInt(volume.availableBytes!) >= 0n));
+  assert.equal(inventory.metadataBytes, '8200');
+  assert.deepEqual(view.volumes[artwork.volume!].files, [{ kind: 'metadata', bytes: '8200',
+    ...process.platform !== 'win32' && { allocatedBytes: String(file.blocks * 512n) } }]);
+  assert.doesNotMatch(JSON.stringify(view), /"device"|directoryId|mountId|cover\.jpg|backdrop\.jpg/);
+});
 
 test('installation review distinguishes nested bind mounts, application files, memory and the container layer', () => {
   const volumes = parseLinuxVolumes([
@@ -500,6 +527,13 @@ test('migration review is bound to the operator and refuses replay, disconnectio
     metadata: path.join(root, 'data/metadata'), destination: recoveryPlan.output,
   });
   assert.ok(preservation.folders.every(folder => !('mountId' in folder)));
+  const savedSpace = structuredClone(recoveryPlan);
+  savedSpace.preservation!.storage[0].availableBytes = '1';
+  await revalidateMigration(options, fields, savedSpace, environment);
+  assert.ok('databaseBytes' in recoveryPlan && 'metadataBytes' in recoveryPlan);
+  const materials = preservation.volumes.flatMap(volume => volume.files);
+  assert.equal(materials.find(row => row.kind === 'catalog')?.bytes, recoveryPlan.databaseBytes);
+  assert.equal(materials.find(row => row.kind === 'metadata')?.bytes, recoveryPlan.metadataBytes);
   const remounted = structuredClone(recoveryPlan);
   remounted.preservation!.folders[0].mountId = 'replacement';
   await assert.rejects(revalidateMigration(options, fields, remounted, environment), /changed/);
@@ -612,11 +646,15 @@ test('a stopped Emby import starts with its selected owner and refuses anonymous
   assert.deepEqual((await control.request(setup, { ...review, metadataFolder: 'separate' })).body, { problem: 'metadata' });
   const start = (await control.request(setup, review)).body as { id: string;
     plan: { originalLogins: boolean; embyAccounts: unknown[]; managerAccounts: unknown[]; output: string;
-      preservation: { folders: { role: string; path: string }[] };
+      preservation: ReturnType<typeof describeInstallation>;
       metadataOutput: string; metadataFiles: number; metadataBytes: string; databaseBytes: string } };
   assert.ok(!('program' in start.plan.preservation));
   assert.equal(start.plan.preservation.folders.find(folder => folder.role === 'catalog')?.path, path.join(source, 'data'));
   assert.ok(start.plan.preservation.folders.every(folder => !('mountId' in folder)));
+  const reviewedFiles = start.plan.preservation.volumes.flatMap(volume => volume.files);
+  assert.equal(reviewedFiles.find(row => row.kind === 'catalog')?.bytes, start.plan.databaseBytes);
+  assert.equal(reviewedFiles.find(row => row.kind === 'metadata')?.bytes, start.plan.metadataBytes);
+  assert.doesNotMatch(JSON.stringify(start.plan.preservation), /"device"|directoryId|mountId/);
   assert.equal(start.plan.metadataFiles, 1);
   assert.ok('metadataFormats' in start.plan);
   assert.deepEqual(start.plan.metadataFormats, { JPG: 1 });

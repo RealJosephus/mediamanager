@@ -18,7 +18,7 @@ import { runEmby } from './emby.ts';
 import { handoffDigest, postgresFootprint, previousHandoff, previousJellyfinHandoff, rememberedEmbySource,
   rememberInstallations } from './handoff-schema.ts';
 import { checkUnusedMetadata, jellyfinInstallations } from './jellyfin-layout.ts';
-import { describeInstallation, inspectInstallation } from './installation-storage.ts';
+import { describeInstallation, inspectInstallation, InstallationFiles } from './installation-storage.ts';
 import { migrateInstance } from './migrate-instance.ts';
 import { planStorage } from './plan-storage.ts';
 import { inspectInstanceConfiguration } from '../../src/configuration.js';
@@ -87,9 +87,10 @@ function generation(plan: object) {
   return JSON.stringify(plan, (name, value) =>
     ['availableBytes', 'retainedPostgresBytes', 'earlierPostgres', 'setupPostgres'].includes(name) ? undefined : value);
 }
-async function identity(filename: string) {
+async function identity(filename: string, catalog?: InstallationFiles) {
   const state = await lstat(filename, { bigint: true });
   if (!state.isFile()) reject('source');
+  catalog?.record('catalog', state);
   return [state.dev, state.ino, state.mtimeNs, state.ctimeNs, state.size].join('/');
 }
 type Accounts = { id: string; name: string; administrator?: boolean; canKeepPassword?: true }[];
@@ -218,6 +219,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
   }
   const artworkFlags = artwork ? ['--metadata-root', artwork] : [];
   const storageFlags = flags(['--paths', '--rclone-mounts']);
+  const usage = new InstallationFiles();
   if (!emby) {
     const metadata = input.reuse === true ? 'reuse' : 'copy';
     const detected = discovered ? [['--config', env.JELLYFIN_CONFIG_DIR], ['--cache', env.JELLYFIN_CACHE_DIR],
@@ -231,10 +233,10 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
     await checkStorageOutput(review.storage.folders);
     const files = [await identity(path.join(review.paths.config, 'system.xml')),
       await identity(path.join(review.paths.config, 'network.xml'))];
-    if (inbound) files.push(await identity(path.join(review.paths.data, 'data/jellyfin.db')));
+    if (inbound) files.push(await identity(path.join(review.paths.data, 'data/jellyfin.db'), usage));
     const metadataOutput = metadata === 'reuse' ? review.paths.metadata : path.join(output, 'instance/data/metadata');
     const { revision, ...size } = await inspectMetadata(review.paths.metadata ?? path.join(review.paths.data, 'metadata'),
-      !review.paths.metadata).catch(() => reject('artwork'));
+      !review.paths.metadata, (kind, state) => usage.record(kind, state)).catch(() => reject('artwork'));
     files.push(revision);
     const artworkId = metadata === 'reuse' ? await metadataVolumeIdentity(metadataOutput!) : undefined;
     // A native installation has no previous handoff without the volume marker.
@@ -244,7 +246,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
         : undefined;
     return { ...review, ...base, ...manifest, source: inbound ? review.paths.data : source, template: undefined, files,
       preservation: await inspectInstallation({ source: review.paths.data, configuration: review.paths.config,
-        catalog: inbound ? path.join(review.paths.data, 'data') : undefined, metadata: review.paths.metadata, destination: output }),
+        catalog: inbound ? path.join(review.paths.data, 'data') : undefined, metadata: review.paths.metadata, destination: output }, usage),
       artworkId, metadataOutput, ...size, ...artworkId && await postgresFootprint(connection, previous, setup),
       metadata: review.paths.metadata, command: [...command, '--expect-server-id', review.serverId, '--stopped', 'confirmed'] };
   }
@@ -290,7 +292,8 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
     manifest.managerAccounts = details.managerAccounts ?? [];
     if (manifest.managerAccounts.length > manifest.embyAccounts.length) reject('accounts');
   }
-  const { metadata, revision, ...size } = await inspectExchangeInput(source, inbound ? 'emby' : 'jellyfin', artwork, !inbound)
+  const { metadata, revision, ...size } = await inspectExchangeInput(source, inbound ? 'emby' : 'jellyfin', artwork, !inbound,
+    (kind, state) => usage.record(kind, state))
     .catch(() => reject('artwork'));
   if (reuse) {
     const identity = await artworkIdentity(metadata).catch(() => reject('handoff-artwork'));
@@ -317,7 +320,10 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
   let templateArtwork: string | undefined;
   if (template) {
     if (returning && await nativeFingerprint(template, metadata) !== lineage?.handoff?.catalog) reject('original-catalog');
-    const capture = await inspectExchangeInput(template, 'emby', templateMetadata)
+    const capture = await inspectExchangeInput(template, 'emby', templateMetadata, false, (kind, state, root) => {
+      if (kind === 'metadata' && root === metadata) return;
+      usage.record(kind === 'metadata' ? 'templateMetadata' : kind === 'catalog' ? 'templateCatalog' : 'templateJournal', state);
+    })
       .catch(() => reject('artwork'));
     if (inside(capture.metadata, output) || inside(output, capture.metadata)) reject('overlap');
     if (capture.metadata !== metadata) templateArtwork = capture.metadata;
@@ -333,7 +339,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
     preservation: await inspectInstallation({ source: inbound ? source : path.join(source, 'data'),
       configuration: path.join(source, 'config'), catalog: inbound ? path.join(source, 'data') : undefined, metadata,
       template, templateConfiguration: template && path.join(template, 'config'), templateCatalog: template && path.join(template, 'data'),
-      templateMetadata: templateArtwork, destination: output }),
+      templateMetadata: templateArtwork, destination: output }, usage),
     artworkId: reuse ? await metadataVolumeIdentity(metadata) : undefined,
     ...retainedEmbyBytes && { retainedEmbyBytes },
     ...reuse && await postgresFootprint(connection, inbound ? previous : schema, setup),
