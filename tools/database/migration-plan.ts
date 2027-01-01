@@ -15,7 +15,8 @@ import { directory, exists, fileHash, inside, readEmbyExportManifest, readEmbyIm
 import { artworkIdentity, assertStoppedEmby, nativeFingerprint } from '../../src/migration/emby/handoff.js';
 import { readExplicitPostgresSchema, readExplicitPostgresUrl } from './cli-common.ts';
 import { runEmby } from './emby.ts';
-import { handoffDigest, previousHandoff, rememberedEmbySource, retainedJellyfinPostgresBytes, retainedPostgresBytes } from './handoff-schema.ts';
+import { handoffDigest, postgresFootprint, previousHandoff, previousJellyfinHandoff, rememberedEmbySource,
+  rememberInstallations } from './handoff-schema.ts';
 import { checkUnusedMetadata, jellyfinInstallations } from './jellyfin-layout.ts';
 import { migrateInstance } from './migrate-instance.ts';
 import { planStorage } from './plan-storage.ts';
@@ -80,9 +81,10 @@ export async function installationChoices(args: MigrationOptions, direction: unk
 }
 
 function generation(plan: object) {
-  // Both readings can fluctuate while the operator reviews the plan. Neither
-  // replaces the independent catalog, mount or source generation checks.
-  return JSON.stringify(plan, (name, value) => name === 'availableBytes' || name === 'retainedPostgresBytes' ? undefined : value);
+  // Allocation can fluctuate during review. Keep the actual creation
+  // receipts, catalog, mount and source generations in the comparison.
+  return JSON.stringify(plan, (name, value) =>
+    ['availableBytes', 'retainedPostgresBytes', 'earlierPostgres', 'setupPostgres'].includes(name) ? undefined : value);
 }
 async function identity(filename: string) {
   const state = await lstat(filename, { bigint: true });
@@ -164,6 +166,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
   }
   const schema = readExplicitPostgresSchema({ '--schema': field(input.schema) });
   const connection = readExplicitPostgresUrl({ '--postgres-url-env': pgVariable }, env);
+  const setup = inbound && input.managedSetup === true ? env.MEDIAMANAGER_POSTGRES_SCHEMA : undefined;
   if (!inbound && !fresh && env.MEDIAMANAGER_POSTGRES_SCHEMA && schema !== env.MEDIAMANAGER_POSTGRES_SCHEMA)
     reject('schema');
   const pg = ['--schema', schema, '--postgres-url-env', pgVariable];
@@ -232,14 +235,13 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
       !review.paths.metadata).catch(() => reject('artwork'));
     files.push(revision);
     const artworkId = metadata === 'reuse' ? await metadataVolumeIdentity(metadataOutput!) : undefined;
-    // Only a previous handoff can have a matching retained database. Keep
-    // review of a fresh Jellyfin installation independent of PostgreSQL.
-    const retained = !artworkId ? undefined : !inbound ? await retainedPostgresBytes(connection, schema)
+    // A native installation has no previous handoff without the volume marker.
+    const previous = !artworkId ? undefined : !inbound ? schema
       : await exists(path.join(review.paths.config, metadataVolumeMarker))
-        ? await retainedJellyfinPostgresBytes(connection, review.serverId, review.paths.data, artworkId)
+        ? await previousJellyfinHandoff(connection, review.serverId, review.paths.data, artworkId)
         : undefined;
     return { ...review, ...base, ...manifest, source: inbound ? review.paths.data : source, template: undefined, files,
-      artworkId, metadataOutput, ...size, ...retained && { retainedPostgresBytes: retained },
+      artworkId, metadataOutput, ...size, ...artworkId && await postgresFootprint(connection, previous, setup),
       metadata: review.paths.metadata, command: [...command, '--expect-server-id', review.serverId, '--stopped', 'confirmed'] };
   }
   const lineage = inbound ? await readEmbyExportManifest(source) : await readEmbyImportManifest(source);
@@ -324,7 +326,7 @@ export async function planMigration(args: MigrationOptions, input: Input, env: N
   return { ...base, ...manifest, source, serverId, restoredServerId, template, files, storage, metadata, metadataMode: reuse ? 'reuse' : 'convert',
     artworkId: reuse ? await metadataVolumeIdentity(metadata) : undefined,
     ...retainedEmbyBytes && { retainedEmbyBytes },
-    ...reuse && (!inbound || previous) && { retainedPostgresBytes: await retainedPostgresBytes(connection, previous ?? schema) },
+    ...reuse && await postgresFootprint(connection, inbound ? previous : schema, setup),
     ...size, ...digest && { handoffDigest: digest }, metadataOutput: reuse ? metadata : metadataDirectory(output, inbound ? 'jellyfin' : 'emby'),
     databaseMode: reuse ? inbound ? 'retained-source' : 'build-at-destination' : 'exchange', counts: details?.counts, command };
 }
@@ -397,6 +399,7 @@ export function reviewAccounts(plan: Plan, input: Input, keepOwner: boolean) {
 
 export function describePlan({ command: _command, files: _files, workspaceId: _workspace, artworkId: _artwork, ...publicPlan }: Plan) {
   if ('handoffDigest' in publicPlan) delete publicPlan.handoffDigest;
+  if ('retainedInstallations' in publicPlan) delete publicPlan.retainedInstallations;
   const storage = publicPlan.storage;
   // Only count additional full copies of the reviewed catalogs and artwork.
   // Reflinks may save space, while conversion, private files and PostgreSQL
@@ -534,9 +537,12 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
   reviewEmptyFolders(plan, input);
   await beforeWrite?.();
   const { direction, command } = plan;
+  const history = 'retainedInstallations' in plan && plan.retainedInstallations;
   const recheck = direction.startsWith('to-') && plan.metadataMode === 'reuse' ? async () => {
     if (!plan.storage || !await mediaFoldersUnchanged(plan.storage.folders)) reject('mounts');
-  } : undefined;
+  } : direction.startsWith('from-') && history
+    ? () => rememberInstallations(readExplicitPostgresUrl({ '--postgres-url-env': pgVariable }, env), plan.schema, history)
+    : undefined;
   const returnFolders = direction.startsWith('to-') ? plan.storage?.folders
     .filter(folder => folder.returnAction !== 'verify-original-path')
     .map(({ identityRoot, root, status, rcloneMount, returnAction }) => ({ identityRoot, root, status, rcloneMount, returnAction })) : undefined;

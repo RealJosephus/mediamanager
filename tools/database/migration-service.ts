@@ -373,6 +373,7 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           if (root === path.parse(root).root || root.startsWith('\\\\')) return problem('source');
           if (input.receiver !== undefined && typeof input.receiver !== 'boolean' && input.receiver !== 'instance') return problem('receiver');
           const fields = { direction, name, source, schema: target, compact, reuse, stopped, port, metadataFolder: input.metadataFolder,
+            managedSetup: setup && !!selector,
             receiver: input.receiver, installation: input.installation, templateFolder: input.templateFolder };
           return reviewed(owner, fields, await planMigration(args, fields, env), localOwner);
         }

@@ -8,16 +8,98 @@ import { readExplicitPostgresSchema } from './cli-common.ts';
 
 // Count each table, its indexes and its TOAST relation once. This measures
 // the existing installation, not an estimate for SQLite or the cluster WAL.
-export async function retainedPostgresBytes(connectionString: string, schema: string) {
+async function allocated(client: pg.Client, schemas: string[]) {
+  const { rows } = await client.query<{ bytes: string | null }>(
+    'SELECT sum(pg_catalog.pg_total_relation_size(c.oid))::text AS bytes ' +
+    'FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace ' +
+    "WHERE n.nspname = ANY($1::name[]) AND c.relkind IN ('r', 'm', 'S')",
+    [schemas.flatMap(schema => [schema, schema + '__mm'])]);
+  const bytes = rows[0]?.bytes;
+  if (!bytes) throw new Error('The retained installation could not be measured.');
+  return bytes;
+}
+
+async function ownedControls(client: pg.Client) {
+  const { rows } = await client.query<{ name: string; application: string; control: string }>(
+    'SELECT n.nspname AS name, a.oid::text AS application, n.oid::text AS control ' +
+    'FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace ' +
+    "JOIN pg_catalog.pg_namespace a ON a.nspname=left(n.nspname, -4) AND a.nspowner=n.nspowner " +
+    "WHERE c.relname='state' AND c.relkind='r' AND c.relowner=CURRENT_USER::regrole AND n.nspowner=c.relowner " +
+    "AND EXISTS (SELECT 1 FROM pg_catalog.pg_class f WHERE f.relnamespace=n.oid AND f.relname='intro_skipper_format') " +
+    "AND n.nspname ~ '^[A-Za-z_][A-Za-z0-9_]{0,39}__mm$' ORDER BY n.oid");
+  return rows;
+}
+
+// These are local creation receipts, never schema selectors. A restored
+// copy, an unrelated installation or a reused name cannot inherit a charge.
+type Installations = { catalogs: string[]; setups: string[] };
+type Usage = { count: number; bytes: string };
+type Footprint = { retainedInstallations?: Installations; retainedPostgresBytes?: string;
+  earlierPostgres?: Usage; setupPostgres?: Usage };
+
+export async function postgresFootprint(connectionString: string, current?: string, setup?: string): Promise<Footprint> {
+  if (!current && !setup) return {};
   const client = new pg.Client({ connectionString });
   await client.connect();
   try {
-    const { rows } = await client.query<{ bytes: string | null }>(
-      'SELECT sum(pg_catalog.pg_total_relation_size(c.oid))::text AS bytes ' +
-      'FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace ' +
-      "WHERE n.nspname IN ($1, $2) AND c.relkind IN ('r', 'm', 'S')", [schema, schema + '__mm']);
-    return rows[0]?.bytes ?? undefined;
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const controls = await ownedControls(client);
+    const result: Footprint = {};
+    const retained: Installations = { catalogs: [], setups: [] };
+    const earlier: string[] = [], wizards: string[] = [];
+    let parents = new Set<string>(), seeds = new Set<string>();
+    async function read(row: typeof controls[number], key: string) {
+      const { rows } = await client.query<{ value: string }>(
+        'SELECT value FROM ONLY ' + quoteIdentifier(row.name) + '.state WHERE key=$1', [key]);
+      return rows[0]?.value;
+    }
+    async function creation(row: typeof controls[number], direct: boolean) {
+      const receipt = await read(row, 'schemaCreation');
+      if (!receipt || !direct && !parents.has(receipt) && !seeds.has(receipt)) return;
+      const owner = JSON.parse(receipt);
+      if (typeof owner?.id === 'string' && owner.applicationOid === row.application && owner.controlOid === row.control)
+        return receipt;
+    }
+    const active = current && controls.find(row => row.name === current + '__mm');
+    if (active && current) {
+      result.retainedPostgresBytes = await allocated(client, [current]);
+      const receipt = await creation(active, true);
+      if (receipt) retained.catalogs.push(receipt);
+      const saved = receipt && await read(active, 'retainedInstallations');
+      if (saved) {
+        const history = JSON.parse(saved);
+        if (!Array.isArray(history?.catalogs) || !Array.isArray(history?.setups)) throw new Error('Invalid installation history.');
+        parents = new Set(history.catalogs);
+        seeds = new Set(history.setups);
+      }
+    }
+    for (const row of controls) {
+      const schema = row.name.slice(0, -4);
+      if (schema === current || schema !== setup && !parents.size && !seeds.size) continue;
+      const receipt = await creation(row, schema === setup);
+      if (!receipt) continue;
+      if (schema !== setup && parents.has(receipt)) {
+        retained.catalogs.push(receipt);
+        earlier.push(schema);
+      } else if (schema === setup || seeds.has(receipt)) {
+        retained.setups.push(receipt);
+        wizards.push(schema);
+      }
+    }
+    if (earlier.length) result.earlierPostgres = { count: earlier.length, bytes: await allocated(client, earlier) };
+    if (wizards.length) result.setupPostgres = { count: wizards.length, bytes: await allocated(client, wizards) };
+    if (retained.catalogs.length || retained.setups.length) result.retainedInstallations = retained;
+    return result;
   } finally { await client.end(); }
+}
+
+export async function rememberInstallations(connectionString: string, schema: string, retained: Installations) {
+  const database = await PostgresDatabase.open({ connectionString, schema, deferRuntimeSchemaInitialization: true });
+  try {
+    const value = JSON.stringify(retained);
+    await database.setState('retainedInstallations', value, { ifAbsent: true });
+    if (await database.getState('retainedInstallations') !== value) throw new Error('The previous installations changed.');
+  } finally { await database.close(); }
 }
 
 // Keep the binding in the stopped schema's private control namespace.
@@ -86,9 +168,8 @@ export async function rememberJellyfinHandoff(connectionString: string, schema: 
     await jellyfinStorage(serverId, path.join(instance, 'data'), artworkId));
 }
 
-export async function retainedJellyfinPostgresBytes(connectionString: string, serverId: string, data: string, artworkId: string) {
-  const schema = await previousHandoff(connectionString, await jellyfinStorage(serverId, data, artworkId), 'jellyfinHandoff');
-  if (schema) return retainedPostgresBytes(connectionString, schema);
+export async function previousJellyfinHandoff(connectionString: string, serverId: string, data: string, artworkId: string) {
+  return previousHandoff(connectionString, await jellyfinStorage(serverId, data, artworkId), 'jellyfinHandoff');
 }
 
 export async function previousHandoff(connectionString: string, digest: string, key: HandoffKey = 'embyHandoff') {
@@ -96,13 +177,8 @@ export async function previousHandoff(connectionString: string, digest: string, 
   await client.connect();
   try {
     await client.query('BEGIN READ ONLY');
-    const tables = await client.query<{ name: string }>(
-      "SELECT n.nspname AS name FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace " +
-      "WHERE c.relname='state' AND c.relkind='r' AND c.relowner=CURRENT_USER::regrole AND n.nspowner=c.relowner " +
-      "AND EXISTS (SELECT 1 FROM pg_catalog.pg_class f WHERE f.relnamespace=n.oid AND f.relname='intro_skipper_format') " +
-      "AND n.nspname ~ '^[A-Za-z_][A-Za-z0-9_]{0,39}__mm$'");
     let found: string | undefined;
-    for (const { name } of tables.rows) {
+    for (const { name } of await ownedControls(client)) {
       const table = quoteIdentifier(name) + '.state';
       if (!(await client.query("SELECT 1 FROM ONLY " + table + " WHERE key=$1 AND value=$2", [key, digest])).rowCount) continue;
       if (found) return; // Ambiguous restored copies need an explicit operator selection.

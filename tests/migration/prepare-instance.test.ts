@@ -19,7 +19,7 @@ import { createMigrationService } from '../../tools/database/migration-service.t
 import { executeRecovery, reviewRecovery, reviewRecoveryFolders, recoverySummary } from '../../tools/database/recover-backup.ts';
 import { setupResume } from '../../tools/database/setup-resume.ts';
 import { serverSelection, stageHandoffSetup } from '../../tools/database/first-start.ts';
-import { retainedJellyfinPostgresBytes, retainedPostgresBytes } from '../../tools/database/handoff-schema.ts';
+import { postgresFootprint, previousJellyfinHandoff } from '../../tools/database/handoff-schema.ts';
 import { planActivation } from '../../tools/database/migration-switch.ts';
 import { planStorage } from '../../tools/database/plan-storage.ts';
 import { exchangeWithReceiver, receiverName } from '../../tools/database/ssh-receiver.ts';
@@ -32,7 +32,7 @@ import { fileURLToPath } from 'node:url';
 import { reserveStoppedSqlite } from '../../tools/database/cli-common.ts';
 import { migrateInstance } from '../../tools/database/migrate-instance.ts';
 import { verifyJellyfinAssets } from '../../src/migration/jellyfin-assets.js';
-import { describePlan, planMigration, storageRecovery } from '../../tools/database/migration-plan.ts';
+import { describePlan, executeMigration, planMigration, storageRecovery } from '../../tools/database/migration-plan.ts';
 import { runEmby } from '../../tools/database/emby.ts';
 import { exportJellyfinSqlite } from '../../tools/database/export-jellyfin.ts';
 import { prepareInstance } from '../../tools/database/prepare-instance.ts';
@@ -1396,14 +1396,38 @@ test('a new production instance completes startup and keeps its identity and acc
         { MEDIAMANAGER_POSTGRES: postgresTestConnectionString }));
       const connection = postgresTestConnectionString!;
       assert.ok('retainedPostgresBytes' in reviewAgain && reviewAgain.retainedPostgresBytes);
-      assert.equal(reviewAgain.retainedPostgresBytes, await retainedPostgresBytes(connection, next));
+      assert.equal(reviewAgain.retainedPostgresBytes, (await postgresFootprint(connection, next)).retainedPostgresBytes);
       assert.equal(reviewAgain.estimatedCopyBytes, '0');
       assert.ok(!JSON.stringify(reviewAgain).includes(next));
       assert.equal(await exists(path.join(work, 'OnlyReview')), false);
       const data = path.join(target, 'data'), artwork = await metadataVolumeIdentity(shared);
-      assert.equal(await retainedJellyfinPostgresBytes(connection, randomUUID(), data, artwork), undefined);
-      assert.equal(await retainedJellyfinPostgresBytes(connection, prepared.serverId, path.join(run.instancePath, 'data'), artwork), undefined);
-      assert.equal(await retainedJellyfinPostgresBytes(connection, prepared.serverId, data, await metadataVolumeIdentity(empty)), undefined);
+      assert.equal(await previousJellyfinHandoff(connection, randomUUID(), data, artwork), undefined);
+      assert.equal(await previousJellyfinHandoff(connection, prepared.serverId, path.join(run.instancePath, 'data'), artwork), undefined);
+      assert.equal(await previousJellyfinHandoff(connection, prepared.serverId, data, await metadataVolumeIdentity(empty)), undefined);
+      // Reinstall alongside an empty wizard and the previous catalog. The
+      // original server shares the same server ID, but is not an ancestor.
+      const wizard = schema(), installed = schema();
+      await prepareInstance(['--new', path.join(work, 'Wizard'), ...pg(wizard)]);
+      await release(wizard);
+      const args = { '--workspace': work, '--jellyfin': target };
+      const options = { direction: 'from-jellyfin', stopped: true, reuse: true, compact: true, managedSetup: true,
+        name: 'Reinstalled', schema: installed };
+      const env = { MEDIAMANAGER_POSTGRES: connection, MEDIAMANAGER_POSTGRES_SCHEMA: wizard };
+      const saved = await planMigration(args, options, env);
+      const preview = describePlan(saved);
+      assert.ok('setupPostgres' in preview && preview.setupPostgres?.count === 1);
+      assert.ok(BigInt(preview.setupPostgres.bytes) > 0n);
+      assert.ok(!('retainedInstallations' in preview) && !('earlierPostgres' in preview));
+      assert.ok(!JSON.stringify(preview).includes(wizard) && !JSON.stringify(preview).includes(next));
+      await executeMigration(args, options, saved, { confirm: true, exclusive: true, maintenance: true, allowEmpty: true }, env);
+      await release(installed);
+      const usage = await postgresFootprint(connection, installed);
+      assert.equal(usage.earlierPostgres?.count, 1);
+      assert.equal(usage.earlierPostgres?.bytes, (await postgresFootprint(connection, next)).retainedPostgresBytes);
+      assert.equal(usage.setupPostgres?.count, 1);
+      assert.equal(usage.setupPostgres?.bytes, (await postgresFootprint(connection, wizard)).retainedPostgresBytes);
+      assert.equal(usage.retainedInstallations?.catalogs.length, 2);
+      assert.equal((await postgresFootprint(connection, first)).earlierPostgres, undefined);
     }
   }
   // Recover a disconnected volume without touching the imported database
