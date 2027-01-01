@@ -53,6 +53,7 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
   const exceptions: { scriptId: string; message: string; workers: string[]; pauseMs: number }[] = [];
   const transfers: { file: string; start: number; sent: number; headers: number; end: number }[] = [];
   const observingSince = Date.now();
+  const timeOrigin = await page.evaluate(() => performance.timeOrigin);
   const mediaEvents = await observeMediaEvents(page, observingSince);
   page.on('requestfinished', request => {
     const url = new URL(request.url());
@@ -95,11 +96,14 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
       const { result, exceptionDetails } = await session.send('Debugger.evaluateOnCallFrame', {
         callFrameId: callFrames[0].callFrameId, returnByValue: true, throwOnSideEffect: true,
         expression: '[arguments[1].event, arguments[1].type, arguments[1].details, arguments[1].fatal, arguments[1].error?.message,'
-          + 'arguments[1].buffer, arguments[1].bufferInfo?.start, arguments[1].bufferInfo?.end, arguments[1].bufferInfo?.nextStart]',
+          + 'arguments[1].stalled?.start, arguments[1].buffer, arguments[1].bufferInfo?.start, arguments[1].bufferInfo?.end, arguments[1].bufferInfo?.nextStart]',
       });
-      const [event, type, details, fatal, message, ...buffer] = result.value ?? [];
+      const [event, type, details, fatal, message, waiting, ...buffer] = result.value ?? [];
       if (details === 'bufferStalledError') {
-        t.diagnostic(JSON.stringify({ details, elapsed: paused - observingSince, buffer, transfers }));
+        // Compare the controller's clock to native waiting and playing events.
+        // Never discard an HLS error based on the amount of buffered data.
+        const stallStartMs = Number.isFinite(waiting) ? Math.round(timeOrigin + waiting - observingSince) : null;
+        t.diagnostic(JSON.stringify({ details, type, fatal, elapsed: paused - observingSince, stallStartMs, buffer, transfers }));
         return;
       }
       if (event !== 'demuxerWorker' || type !== 'otherError' || details !== 'internalException' || fatal !== false

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { administrator } from './fixtures/dashboard/administrator.mts';
-import { observeHlsPlayback } from './fixtures/hls-playback.mts';
+import { playHlsMovie } from './fixtures/hls-movie.mts';
 import { playUniversalAudio } from './fixtures/universal-audio.mts';
 
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
@@ -50,42 +50,7 @@ for (const { mode, title, section, reason, description } of cases) {
     const { origin, media } = fixture;
     assert.ok(media?.item && media.preparation);
     const movie = media.item.Id;
-    const activity: string[] = [];
-    page.on('response', response => {
-      const url = new URL(response.url());
-      if (url.origin === origin && /\/(Videos|Sessions|PlaybackInfo)\b/iu.test(url.pathname)) {
-        activity.push(response.status() + ' ' + response.request().method() + ' ' + url.pathname);
-      }
-    });
-    t.after(() => t.diagnostic(JSON.stringify({ mode, movie, activity })));
-    await page.locator('#indexPage a[aria-label="' + media.libraryName + '"]').click();
-    await page.locator('.page:not(.hide) .card[data-id="' + movie + '"] .cardText a[title="' + media.name + '"]').first().click();
-    const posted = (path: RegExp) => page.waitForResponse(response => {
-      const target = new URL(response.url());
-      return target.origin === origin && response.request().method() === 'POST' && path.test(target.pathname);
-    });
-    const verifyPlayback = await observeHlsPlayback(t, page, origin);
-    const [info, started] = await Promise.all([
-      posted(/\/PlaybackInfo$/iu), posted(/\/Sessions\/Playing$/iu),
-      page.locator('#itemDetailPage:visible .btnPlay:visible').first().click(),
-    ]);
-    assert.equal(info.status(), 200);
-    const { PlaySessionId, MediaSources: [source] } = await info.json();
-    assert.ok(PlaySessionId);
-    assert.equal(source.SupportsDirectPlay, false);
-    assert.equal(source.SupportsDirectStream, false);
-    assert.equal(source.SupportsTranscoding, true);
-    assert.equal(source.TranscodingSubProtocol, 'hls');
-    assert.equal(started.status(), 204);
-    const report = started.request().postDataJSON();
-    assert.equal(report.ItemId, movie);
-    assert.equal(report.PlaySessionId, PlaySessionId);
-    assert.equal(report.PlayMethod, 'Transcode');
-    await page.waitForFunction(() => Array.from(document.querySelectorAll('video')).some(video =>
-      !video.paused && !video.error && video.videoWidth === 320 && video.videoHeight === 180 && video.currentTime >= 2));
-    for (const stage of [/\/master\.m3u8$/iu, /\/main\.m3u8$/iu, /\/hls1\/main\/\d+\.(ts|mp4)$/iu]) {
-      assert.ok(activity.some(entry => entry.startsWith('200 GET ') && stage.test(entry)), stage.source);
-    }
+    const { stop, verifyPlayback } = await playHlsMovie(t, page, origin, media, movie, mode);
 
     await page.mouse.move(400, 330);
     await page.mouse.move(480, 360, { steps: 4 });
@@ -126,22 +91,7 @@ for (const { mode, title, section, reason, description } of cases) {
     }
     await stats.locator('.playerStats-closeButton').click();
     await stats.waitFor({ state: 'hidden' });
-    if (mode === 'audio-transcode') {
-      // The Web player maps Digit8 to 80%. This lands outside its initial
-      // 30-second buffer in the 90-second H.264 + PCM movie.
-      const [segment] = await Promise.all([page.waitForResponse(response => {
-        const url = new URL(response.url());
-        return url.origin === origin && response.request().method() === 'GET'
-          && /\/hls1\/main\/\d+\.(ts|mp4)$/iu.test(url.pathname) && Number(url.searchParams.get('runtimeTicks')) >= 600000000;
-      }), page.keyboard.press('Digit8')]);
-      assert.equal(segment.status(), 200);
-      await page.waitForFunction(() => Array.from(document.querySelectorAll('video')).some(video =>
-        !video.paused && !video.seeking && !video.error && video.videoWidth === 320 && video.currentTime >= 73));
-    }
-    const [stopped] = await Promise.all([posted(/\/Sessions\/Playing\/Stopped$/iu), page.goBack()]);
-    assert.equal(stopped.status(), 204);
-    assert.equal(stopped.request().postDataJSON().PlaySessionId, PlaySessionId);
-    if (mode === 'audio-transcode') assert.ok(stopped.request().postDataJSON().PositionTicks >= 720000000);
+    await stop();
     const idle = await userRequest('/Sessions?DeviceId=' + encodeURIComponent(current.DeviceId));
     assert.equal(idle.status, 200);
     const [after] = await idle.json();

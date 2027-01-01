@@ -383,7 +383,8 @@ export async function createWebServerFixture({ populated = false, audioFixture, 
         const bytes = await readFile(path.join(movieDirectory, name));
         files[name] = { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
       }
-      media = { name: 'Web feature', libraryName: 'Web Movies', files, preparation: mediaPreparation, ...font && { font } };
+      media = { name: 'Web feature', libraryName: 'Web Movies', files, preparation: mediaPreparation,
+        ...encoder && { filename }, ...font && { font } };
       if (populated === 'collections' || populated === 'recommendations' || populated === 'movie-filters' || populated === 'similarity') {
         const additional = [{ name: 'Second showing', year: 2024 }];
         if (populated === 'recommendations' || populated === 'movie-filters') additional.push({ name: 'Harbour lights', year: 2025 });
