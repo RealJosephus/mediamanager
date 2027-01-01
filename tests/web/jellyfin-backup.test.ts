@@ -5,7 +5,7 @@ import { administrator } from './fixtures/dashboard/administrator.mts';
 export const requiredValidationServices = ['browser', 'jellyfinWeb', 'currentNativeSqlite', 'postgres'];
 
 test('Jellyfin Web creates, inspects, cancels and then restores a backup across a production restart', { timeout: 240000 }, async t => {
-  const { fixture, client, page, responses, check, observeRestart } = await administrator(t, server => server.restart({ managed: true }));
+  const { fixture, client, page, sessionId, responses, check, observeRestart } = await administrator(t, server => server.restart({ managed: true }));
   await page.goto(client.origin + '/index.html#/dashboard/backups');
   const create = page.getByRole('button', { name: 'Create Backup', exact: true });
   await create.click({ timeout: 65000 });
@@ -74,6 +74,11 @@ test('Jellyfin Web creates, inspects, cancels and then restores a backup across 
   assert.ok(!restored.includes(after.Id));
   assert.equal(responses.filter(r => r.method === 'POST' && r.path.toLowerCase() === '/backup/restore').length, 1);
   assert.ok(restart.authenticated.has(fixture.userId), 'The restored server must accept the dashboard WebSocket again.');
+  const active = await fixture.administratorRequest('/Sessions');
+  assert.equal(active.status, 200);
+  const sessions = await active.json() as Array<{ Id: string; UserId: string; IsActive: boolean }>;
+  assert.ok(sessions.some(session => session.Id === sessionId && session.UserId === fixture.userId && session.IsActive),
+    'The original dashboard session must be active on the restored server.');
   check({ archive: manifest.Path, options: manifest.Options, restored: true,
     offlineAttempts: restart.offlineAttempts, offlineReads: restart.offlineReads });
 });

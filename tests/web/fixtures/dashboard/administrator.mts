@@ -4,7 +4,7 @@ import type { IncomingMessage } from 'node:http';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { chromium, type ConsoleMessage, type Locator, type Page, type Request } from 'playwright';
+import { chromium, type ConsoleMessage, type Locator, type Page, type Request, type WebSocket } from 'playwright';
 import { failureProperty } from '../../../../src/core/operation-failure.js';
 import { browserInputs } from '../../../../tools/validation/browser-inputs.ts';
 import { jellyfinWebInputs } from '../../../../tools/validation/jellyfin-web-inputs.ts';
@@ -169,6 +169,8 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     };
   }
   const socketEndpoint = fixture.origin.replace(/^http:/u, 'ws:') + '/socket';
+  const credentials = new WeakMap<Page, string>();
+  const reconnects = new Map<WebSocket, { id: string; handshake?: 'starting' | 'ready' }>();
   const restart = { offlineAttempts: 0, offlineReads: [] as string[], authenticated: new Set<string>() };
   const starting = new WeakSet<Request>();
   const disconnected = new Set<object>(), offlineErrors = new Map<number, string>();
@@ -182,10 +184,14 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
       assert.notEqual(fixture.application, stopping);
       assert.ok(stopping.networkHost.listeners.every(listener => !listener.server.listening));
       await probes.verifyRecovery(page.request);
+      for (const [socket, attempt] of reconnects) {
+        if (attempt.handshake && !socket.isClosed()) restart.authenticated.add(attempt.id);
+      }
     } finally {
       // Include failed startup reads even outside the dashboard route list.
       // The URL query and request headers can contain credentials.
-      t.diagnostic(JSON.stringify({ restartResponses: requests.filter(entry => entry.status && entry.status >= 500) }));
+      t.diagnostic(JSON.stringify({ restartResponses: requests.filter(entry => entry.status && entry.status >= 500),
+        restartSockets: [...reconnects].map(([socket, { handshake }]) => ({ handshake, closed: socket.isClosed() })) }));
     }
     return restart;
   }
@@ -209,12 +215,22 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
       }
     });
     page.on('websocket', socket => {
-      if (!stopping) return;
+      // The restored listener can authenticate a dashboard before the
+      // lifecycle publishes onReady. Require a new socket after the old
+      // listeners closed, with this page's login and a live connection
+      // still present after the dashboard confirms recovery.
+      if (!stopping || stopping.networkHost.listeners.some(listener => listener.server.listening)) return;
       const url = new URL(socket.url());
-      if (url.origin + url.pathname !== socketEndpoint || !fixture.secrets.has(url.searchParams.get('ApiKey') ?? '')) return;
+      const token = credentials.get(page);
+      if (url.origin + url.pathname !== socketEndpoint || !token || token !== url.searchParams.get('ApiKey')) return;
+      const attempt: { id: string; handshake?: 'starting' | 'ready' } = { id };
+      reconnects.set(socket, attempt);
       socket.on('framereceived', ({ payload }) => {
-        if (stopping !== fixture.application && typeof payload === 'string'
-          && /"MessageType"\s*:\s*"ForceKeepAlive"/u.test(payload)) restart.authenticated.add(id);
+        if (attempt.handshake || typeof payload !== 'string' || !payload.includes('ForceKeepAlive')) return;
+        const frame = JSON.parse(payload);
+        if (frame.MessageType === 'ForceKeepAlive' && frame.Data === 60) {
+          attempt.handshake = stopping === fixture.application ? 'starting' : 'ready';
+        }
       });
     });
     page.on('console', message => {
@@ -300,6 +316,7 @@ export async function administrator(t: TestContext, prepare?: (fixture: Fixture)
     assert.equal(auth.status(), 200);
     const login = await auth.json();
     fixture.secrets.add(login.AccessToken);
+    credentials.set(page, login.AccessToken);
     assert.equal(login.User.Id, id);
     assert.equal(login.User.Policy.IsAdministrator, isAdministrator);
     await page.waitForURL(/#\/home(?:[?]|$)/u);
