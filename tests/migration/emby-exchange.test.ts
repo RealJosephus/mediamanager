@@ -299,9 +299,49 @@ test('an empty Jellyfin sort override uses the generated key on a catalog withou
   });
 });
 
+test('the global live TV label and sort key round trip without dropping explicit or locked overrides', async t => {
+  const fixture = await exchangeFixture(t);
+  fixture.emby.prepare('INSERT INTO MediaItems(Id,guid,type,Name,SortName,IsLocked) VALUES(1,?,32,?,?,0)')
+    .run(toBlob(exchangeId(1)), 'Live TV', 'live tv');
+  const original = await stoppedEmby(fixture);
+  const step = (direction: 'import' | 'export', source: string, name: string, template?: string) =>
+    exchange(testDouble<NonNullable<Parameters<typeof exchange>[0]>>({ direction, source, output: path.join(fixture.directory, name), template }));
+  const initial = await step('import', original, 'initial');
+  withCatalog(initial.output, 'jellyfin', db => db.prepare(
+    "UPDATE BaseItems SET Name=?,SortName=?,ForcedSortName=?,Path=?,Data=?,IsFolder=1,ParentId=NULL WHERE Name='Live TV'",
+  ).run('Télévision', 'television', 'Télévision', '%MetadataPath%/views/livetv',
+    JSON.stringify({ ViewType: 'livetv', DisplayParentId: '0'.repeat(32) })));
+  const exported = await step('export', initial.output, 'returned', original);
+  assert.equal(exported.issues, 0);
+  withCatalog(exported.output, 'emby', db => {
+    const row = db.prepare('SELECT Name,SortName FROM MediaItems WHERE Id=1').get();
+    assert.equal(row?.Name, 'Télévision');
+    assert.equal(row?.SortName, 'television');
+  });
+  const again = await step('import', exported.output, 'again');
+  withCatalog(again.output, 'jellyfin', db => {
+    const row = db.prepare("SELECT ForcedSortName FROM BaseItems WHERE Name='Télévision'").get();
+    assert.equal(row?.ForcedSortName, 'Télévision');
+  });
+  for (const [scenario, title, sort, locked, view] of [
+    ['explicit', 'My TV', 'my tv', 0, 'livetv'],
+    ['locked', 'Télévision', 'television', 1, 'livetv'],
+    ['another view', 'Télévision', 'television', 0, 'folders'],
+    ['field lock', 'Télévision', 'television', 0, 'livetv'],
+  ] as const) {
+    withCatalog(initial.output, 'jellyfin', db => db.prepare(
+      "UPDATE BaseItems SET IsLocked=?, ForcedSortName=?, SortName=?, Path=? WHERE Name='Télévision'",
+    ).run(locked, title, sort, '%MetadataPath%/views/' + view));
+    if (scenario === 'field lock') withCatalog(initial.output, 'jellyfin', db =>
+      db.exec("INSERT INTO BaseItemMetadataFields(ItemId,Id) SELECT Id,0x454D0002 FROM BaseItems WHERE Name='Télévision'"));
+    const guarded = await step('export', initial.output, scenario, original);
+    assert.deepEqual(guarded.originOnlyCounts, { sortTitles: 2 });
+  }
+});
+
 test('a target-only sort title stays pending and a competing key cannot overwrite half of it', async t => {
   const fixture = await exchangeFixture(t);
-  fixture.emby.exec('ALTER TABLE MediaItems ADD COLUMN ForcedSortName TEXT');
+  fixture.emby.exec('ALTER TABLE MediaItems ADD COLUMN forcedSortName TEXT');
   fixture.emby.prepare("INSERT INTO MediaItems(Id,guid,type,Name,SortName) VALUES(1,?,5,'Ridge','ridge')").run(toBlob(exchangeId(1)));
   const step = (direction: 'import' | 'export', source: string, name: string, template?: string) =>
     exchange(testDouble<NonNullable<Parameters<typeof exchange>[0]>>({ direction, source, output: path.join(fixture.directory, name), template }));
@@ -319,7 +359,7 @@ test('a target-only sort title stays pending and a competing key cannot overwrit
   const conflict = await step('export', synced.output, 'conflict', pending.output);
   assert.equal(conflict.conflicts, 1);
   withCatalog(conflict.output, 'emby', db => {
-    assert.deepEqual({ ...db.prepare('SELECT SortName,ForcedSortName,Overview FROM MediaItems WHERE Id=1').get() },
+    assert.deepEqual({ ...db.prepare('SELECT SortName,forcedSortName AS ForcedSortName,Overview FROM MediaItems WHERE Id=1').get() },
       { SortName: 'ridge', ForcedSortName: 'Rídge', Overview: 'Snow' });
   });
   const unresolved = await step('import', conflict.output, 'unresolved');

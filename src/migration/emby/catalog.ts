@@ -139,7 +139,7 @@ const scan = (db: CatalogDatabase, sql: string): Iterable<NativeRow> => statemen
 const relations = ['Providers', 'LockedFields', 'Images', 'Members', 'People', 'Chapters',
   'Streams', 'Artists', 'AlbumArtists', 'Genres', 'Studios', 'Tags'];
 const itemShapes = new Map<ItemRecord['type'], Record<string, null>>();
-function baseItem(row: NativeRow, type: ItemRecord['type'], peer: ExchangeRow | undefined): ItemRecord {
+function baseItem(row: NativeRow, type: ItemRecord['type'], peer: ExchangeRow | undefined, titleColumn = 'ForcedSortName'): ItemRecord {
   // Build each native shape once. Adding all date and relation properties
   // separately to every spread object creates a large property table per item.
   let shape = itemShapes.get(type);
@@ -157,7 +157,7 @@ function baseItem(row: NativeRow, type: ItemRecord['type'], peer: ExchangeRow | 
   fields(row, scalarFields, item, peer);
   // Jellyfin also creates views with an empty override. Like NULL this
   // selects automatic sorting. Preserve the exact spelling of real titles.
-  const manual = nativeText(row.ForcedSortName);
+  const manual = nativeText(row[titleColumn]);
   if (manual) item.ForcedSortName = manual;
   return item;
 }
@@ -210,6 +210,9 @@ export function embyCatalog(db: CatalogDatabase, serverId: string, report: Excha
     shared = catalogMap<NativeCell, string[]>(store);
   const rows = catalogMap<string, ExchangeRow>(store);
   const cols = schemaColumns(db, 'MediaItems');
+  // SQLite resolves identifiers case-insensitively. SELECT * retains the
+  // spelling declared by this particular native catalog.
+  const titleColumn = [...cols].find(name => name.toLowerCase() === 'forcedsortname');
   const required = [
     'Id',
     'guid',
@@ -233,7 +236,7 @@ export function embyCatalog(db: CatalogDatabase, serverId: string, report: Excha
       continue;
     }
     const key = keyFor('item', id);
-    const item = baseItem(r, type, peerRows?.get(key));
+    const item = baseItem(r, type, peerRows?.get(key), titleColumn);
     item.Container = r.Container ?? null;
     if (Number(r.type) === 8) item.IndexNumberEnd = numeric('IndexNumberEnd', r.IndexNumberEnd);
     if (Number(r.type) === 4)
@@ -399,6 +402,7 @@ function emptyPlaylistRoot(db: CatalogDatabase, row: NativeRow) {
 }
 
 export function jellyfinCatalog(db: CatalogDatabase, report: ExchangeReport, peerRows?: ExchangeRows, store?: CatalogStore) {
+  const liveViewTitles = new Set<string>();
   const rows = catalogMap<string, ExchangeRow>(store),
     items = catalogMap<NativeCell, ItemRecord>(store),
     storedItemIds = catalogMap<string | null, NativeCell>(store),
@@ -427,6 +431,14 @@ export function jellyfinCatalog(db: CatalogDatabase, report: ExchangeReport, pee
     }
     const container = failureProperty(data, 'Container');
     item.Container = typeof container === 'string' ? container : null;
+    // LiveTvManager.GetInternalLiveTvFolder uses the localized label for
+    // both the name and the sort title of its synthetic global view. Keep the
+    // original title in this catalog (including the handoff delta), but mark
+    // the precise case where Name already carries its entire spelling.
+    if (r.Type === itemTypes[32] && r.IsFolder && !r.IsLocked && !r.ParentId &&
+        typeof r.Path === 'string' && /^%MetadataPath%[\\/]views[\\/]livetv$/iu.test(r.Path) &&
+        failureProperty(data, 'ViewType') === 'livetv' && !failureProperty(data, 'UserId') &&
+        item.ForcedSortName && item.ForcedSortName === item.Name && item.SortName) liveViewTitles.add(key);
     if (r.Type === itemTypes[8]) item.IndexNumberEnd = failureProperty(data, 'IndexNumberEnd') ?? null;
     if (r.Type === itemTypes[4]) {
       const folders = failureProperty(data, 'PhysicalFolderIds') ?? [];
@@ -556,5 +568,5 @@ export function jellyfinCatalog(db: CatalogDatabase, report: ExchangeReport, pee
       if (row.ItemId !== (storedItemIds.get(item) ?? item) || row.UserId !== owner.Id) searchRows.set(key, row.Id);
     } else report('origin-only', 'search', key, searchHistoryKey, 'missing item or user');
   }
-  return { rows, items, storedItemIds, storedPersonIds, users, states, searchRows, ambiguous };
+  return { rows, items, storedItemIds, storedPersonIds, users, states, searchRows, ambiguous, liveViewTitles };
 }

@@ -41,7 +41,8 @@ import type { ExchangeChange, ExchangeReport, ExchangeRow, ExchangeRows, NamedRe
 type EmbyWriterDatabase = Pick<DatabaseSync, 'prepare' | 'exec'>;
 type EmbyInteger = number | bigint;
 type EmbyCatalog = ReturnType<typeof embyCatalog>;
-type EmbyWriteSource = { rows: ExchangeRows; ambiguous?: ReadonlyMap<string, ReadonlySet<string>> };
+type EmbyWriteSource = { rows: ExchangeRows; ambiguous?: ReadonlyMap<string, ReadonlySet<string>>;
+  liveViewTitles?: ReadonlySet<string> };
 type EmbyWriteOptions = { store?: CatalogStore; retainRowBaseline?: RetainRowBaseline | null; retainFieldBaseline?: RetainFieldBaseline;
   imagePaths?: Readonly<Record<string, string>>;
   subtitleGrants?(id: string): SubtitlePermissions | undefined };
@@ -390,7 +391,7 @@ export async function writeEmby(database: EmbyWriterDatabase, changes: Iterable<
   source: EmbyWriteSource, report: ExchangeReport, root: string,
   { retainRowBaseline, retainFieldBaseline, store, subtitleGrants, imagePaths }: EmbyWriteOptions = {}) {
   const db = withWriteStatements(database);
-  const manualSort = schemaColumns(db, 'MediaItems').has('ForcedSortName');
+  const manualSort = [...schemaColumns(db, 'MediaItems')].some(name => name.toLowerCase() === 'forcedsortname');
   const ids = catalogMap<string, EmbyInteger>(store), userIds = catalogMap<string, EmbyInteger>(store);
   for (const [id, row] of catalog.items) ids.set(id, embyInteger(row.Id));
   for (const [id, row] of catalog.users) userIds.set(id, embyInteger(row.Id));
@@ -515,9 +516,18 @@ export async function writeEmby(database: EmbyWriterDatabase, changes: Iterable<
           ).run(int, type, options);
       }
     }
+    // A global TV view can use its own label plus the exact stored key on
+    // older schemas. Never use this projection for a separate title, a lock
+    // or an independently edited destination label.
+    const derived = !manualSort && source.liveViewTitles?.size === 1 && source.liveViewTitles.has(key) &&
+      value.type === itemTypes[32] && value.ForcedSortName === value.Name &&
+      Array.isArray(value.LockedFields) && !value.LockedFields.length &&
+      (fields.includes('Name') || catalog.rows.get(key)?.Name === value.Name) &&
+      (fields.includes('SortName') || catalog.rows.get(key)?.SortName === value.SortName);
     for (const field of fields) {
       if (field === 'Name' || field === 'type') continue;
-      if (!manualSort && (field === 'ForcedSortName' || field === 'SortName' && fields.includes('ForcedSortName'))) {
+      if (derived && field === 'ForcedSortName') continue;
+      if (!manualSort && !derived && (field === 'ForcedSortName' || field === 'SortName' && fields.includes('ForcedSortName'))) {
         retainFieldBaseline?.(key, field);
         report('origin-only', 'item', id, field, 'The target has no separate manual sort title column.');
         continue;

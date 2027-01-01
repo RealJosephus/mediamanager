@@ -685,7 +685,9 @@ export async function exchange({
           ambiguous.set(translatedKey(key, aliases), names);
         }
         for (const [id, row] of sourceView.users) if (id !== null) users.set(aliases.users[id] ?? id, row);
-        const aligned = { ...sourceView, ambiguous, users,
+        const liveViewTitles = sourceView.endpoint === 'jellyfin'
+          ? new Set(Array.from(sourceView.liveViewTitles, key => translatedKey(key, aliases))) : undefined;
+        const aligned = { ...sourceView, ambiguous, users, liveViewTitles,
           rows: translatedRows(sourceAssets.rows, aliases, targetAssets.rows, !baseline, store) };
         const previousSource = translatedRows(beforeSource.rows, aliases, targetAssets.rows, false, store);
         const retainRowBaseline: RetainRowBaseline | null = baseline && (key => { retainedRows.add(key); });
