@@ -400,6 +400,47 @@ export async function verifyLocalDestination(plan: Plan) {
   if (!await mediaFoldersUnchanged(known).catch(() => false)) reject('mounts');
 }
 
+// The preview fixes the order of the source accounts. Validate a whole
+// batch before consuming any destinations so a rejected edit is atomic.
+export class AccountDraft {
+  #sources: readonly string[];
+  #remaining: Set<string>;
+  #targets: string[] = [];
+  #cursor?: string;
+
+  constructor({ managerAccounts, embyAccounts }: Pick<Plan, 'managerAccounts' | 'embyAccounts'>) {
+    this.#sources = managerAccounts.map(account => account.id);
+    this.#remaining = new Set(embyAccounts.map(account => account.id));
+    if (!this.#sources.length || new Set(this.#sources).size !== this.#sources.length ||
+      this.#remaining.size !== embyAccounts.length) reject('accounts');
+  }
+
+  append({ pairs, cursor }: Input) {
+    if (cursor !== this.#cursor) reject('changed');
+    if (!Array.isArray(pairs) || !pairs.length || pairs.length > 512 ||
+      pairs.length + this.#targets.length > this.#sources.length) reject('request');
+    const additions = new Set<string>();
+    for (const pair of pairs) {
+      if (!Array.isArray(pair) || pair.length !== 2 ||
+        pair[0] !== this.#sources[this.#targets.length + additions.size] ||
+        typeof pair[1] !== 'string' || additions.has(pair[1]) || !this.#remaining.has(pair[1])) reject('accounts');
+      additions.add(pair[1]);
+    }
+    for (const target of additions) {
+      this.#remaining.delete(target);
+      this.#targets.push(target);
+    }
+    this.#cursor = randomUUID();
+    return { cursor: this.#cursor, accepted: this.#targets.length };
+  }
+
+  complete(cursor: unknown) {
+    if (!this.#cursor || cursor !== this.#cursor) reject('changed');
+    if (this.#targets.length !== this.#sources.length) reject('accounts');
+    return Object.fromEntries(this.#sources.map((source, i) => [source, this.#targets[i]!]));
+  }
+}
+
 // Reject an incomplete submission before taking a live server offline.
 // Check the same choices again against the cold inventory before writing.
 export function reviewAccounts(plan: Plan, input: Input, keepOwner: boolean) {

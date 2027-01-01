@@ -37,7 +37,7 @@ import { fileURLToPath } from 'node:url';
 import { databaseCliExitCodes, reserveStoppedSqlite } from '../../tools/database/cli-common.ts';
 import { migrateInstance } from '../../tools/database/migrate-instance.ts';
 import { MissingJellyfinAsset, verifyJellyfinAssets } from '../../src/migration/jellyfin-assets.js';
-import { describePlan, executeMigration, planMigration, revalidateMigration, reviewFolders, storageRecovery } from '../../tools/database/migration-plan.ts';
+import { AccountDraft, describePlan, executeMigration, planMigration, revalidateMigration, reviewFolders, storageRecovery } from '../../tools/database/migration-plan.ts';
 import { describeInstallation, inspectInstallation, installationLocation, InstallationFiles } from '../../tools/database/installation-storage.ts';
 import { accountForCatalogs, readCatalogReceipts } from '../../tools/database/retained-catalogs.ts';
 import { inspectMetadata } from '../../src/migration/metadata-inventory.js';
@@ -50,6 +50,31 @@ import { waitForLibraryScan } from '../helpers/wait-for-reviewed-scan.ts';
 import { exchangeFixture, exchangeId, stoppedEmby } from './emby-exchange-fixture.ts';
 
 export const requiredValidationServices = ['postgres'];
+
+test('a large Emby account review binds every source and destination once across requests', () => {
+  const managerAccounts = Array.from({ length: 1100 }, (_, i) => ({ id: exchangeId(i), name: 'Viewer ' + i }));
+  const embyAccounts = managerAccounts.map((account, i) => ({ ...account, id: exchangeId(i + 2000) }));
+  const pairs = managerAccounts.map(({ id }, i) => [id, embyAccounts[1099 - i]!.id]);
+  const draft = new AccountDraft({ managerAccounts, embyAccounts });
+  assert.throws(() => draft.complete(undefined), /changed/);
+  assert.throws(() => draft.append({ pairs: pairs.slice(0, 513) }), /request/);
+  assert.throws(() => draft.append({ pairs: [pairs[1]] }), /accounts/);
+  const first = draft.append({ pairs: pairs.slice(0, 512) });
+  assert.equal(first.accepted, 512);
+  assert.throws(() => draft.complete(first.cursor), /accounts/);
+  const duplicate = (target: string) => draft.append({ cursor: first.cursor,
+    pairs: [pairs[512], [managerAccounts[513]!.id, target]] });
+  assert.throws(() => duplicate(randomUUID()), /accounts/);
+  assert.throws(() => duplicate(pairs[0]![1]!), /accounts/);
+  assert.throws(() => duplicate(pairs[512]![1]!), /accounts/);
+  const second = draft.append({ pairs: pairs.slice(512, 1024), cursor: first.cursor });
+  assert.equal(second.accepted, 1024);
+  assert.throws(() => draft.append({ pairs: pairs.slice(1024), cursor: first.cursor }), /changed/);
+  const last = draft.append({ pairs: pairs.slice(1024), cursor: second.cursor });
+  assert.equal(last.accepted, 1100);
+  assert.throws(() => draft.complete(second.cursor), /changed/);
+  assert.deepEqual(draft.complete(last.cursor), Object.fromEntries(pairs));
+});
 
 test('migration errors distinguish SQLite and filesystem limits from PostgreSQL disk exhaustion', async () => {
   const sqlite = new DatabaseSync(':memory:');
@@ -1399,6 +1424,26 @@ test('a new production instance completes startup and keeps its identity and acc
       users: { [mapping.plan.managerAccounts[0]!.id]: exchangeId(1) } });
     assert.ok(accepted.restart);
     accepted.restart.cancel();
+    const next = (await target.request('session', review)).body as typeof mapping;
+    const batch = { action: 'accounts', id: next.id, pairs: [[next.plan.managerAccounts[0]!.id, exchangeId(1)]] };
+    const execute = { action: 'execute', id: next.id, confirm: true, maintenance: true };
+    assert.deepEqual((await target.request('other', batch)).body, { problem: 'changed' });
+    assert.deepEqual((await target.request('session', { ...batch, confirm: true })).body, { problem: 'request' });
+    const staged = await target.request('session', batch);
+    assert.equal(staged.restart, undefined);
+    const first = staged.body as { cursor: string };
+    assert.deepEqual(staged.body, { id: next.id, cursor: first.cursor, accepted: 1 });
+    const retried = (await target.request('session', batch)).body as typeof first;
+    assert.notEqual(retried.cursor, first.cursor);
+    for (const extra of [{}, { accountCursor: first.cursor }, { accountCursor: retried.cursor, users: Object.fromEntries(batch.pairs) }]) {
+      const refused = await target.request('session', { ...execute, ...extra });
+      assert.deepEqual(refused.body, { problem: 'changed' });
+      assert.equal(refused.restart, undefined);
+    }
+    const confirmed = await target.request('session', { ...execute, accountCursor: retried.cursor });
+    assert.ok(confirmed.restart);
+    confirmed.restart.cancel();
+    assert.deepEqual((await target.request('session', { ...execute, accountCursor: retried.cursor })).body, { problem: 'changed' });
     assert.equal(await exists(path.join(workspace, review.name)), false);
     const configured = createMigrationService({ ...selected, MEDIAMANAGER_MIGRATION_WORKSPACE: workspace,
       MEDIAMANAGER_MIGRATION_EMBY_TEMPLATE: await realpath(template) });

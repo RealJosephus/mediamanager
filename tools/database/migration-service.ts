@@ -18,14 +18,14 @@ import { EmbyRecoveryRequired } from '../../src/migration/emby/handoff.js';
 import { beginHandoff } from '../../src/migration/offline-handoff.js';
 import { preferenceStorage, sealPreferences } from './handoff-preferences.ts';
 import { rememberEmbySource, rememberHandoff, rememberJellyfinHandoff } from './handoff-schema.ts';
-import { describePlan, executeMigration, installationChoices, planMigration, revalidateMigration, ReviewError, reviewAccounts, reviewEmptyFolders, reviewFolders, storageRecovery, verifyLocalDestination } from './migration-plan.ts';
+import { AccountDraft, describePlan, executeMigration, installationChoices, planMigration, revalidateMigration, ReviewError, reviewAccounts, reviewEmptyFolders, reviewFolders, storageRecovery, verifyLocalDestination } from './migration-plan.ts';
 import type { Input } from './migration-plan.ts';
 import { executeRecovery, reviewRecovery, reviewRecoveryFolders, recoveryLocation, recoverySummary, verifyRecoveryAdmission, type RecoveryPlan } from './recover-backup.ts';
 import { setupResume, type MigrationResult } from './setup-resume.ts';
 
 type Plan = Awaited<ReturnType<typeof planMigration>>;
 type Preview = { id: string; expires: number; owner: string; draft?: { paths: string[]; cursor?: string; bytes: number } };
-type Review = Preview & { input: Input; plan: Plan };
+type Review = Preview & { input: Input; plan: Plan; accounts?: AccountDraft };
 type Task = MigrationResult & { owner: string; resumable?: boolean };
 const life = 15 * 60_000;
 const setupFields = new Map<string, string[]>([
@@ -425,11 +425,24 @@ export function createMigrationService(environment: ProductionEnvironment, selec
           return reviewed(owner, next.input, next.plan, localOwner);
         }
         if (pending.draft) return problem('changed');
+        if (input.action === 'accounts') {
+          if (setup || plan.direction !== 'to-emby' || !plan.template || plan.metadataMode === 'reuse' ||
+            Object.keys(input).some(key => !['action', 'id', 'pairs', 'cursor'].includes(key))) return problem('request');
+          const draft = input.cursor === undefined ? new AccountDraft(plan) : pending.accounts;
+          if (!draft) return problem('changed');
+          const receipt = draft.append(input);
+          pending.accounts = draft;
+          return { body: { id, ...receipt } };
+        }
         const handoff = plan.direction.startsWith('to-') && plan.metadataMode === 'reuse';
         if (input.action !== 'execute' || input.confirm !== true || handoff && !session ||
           input.maintenance !== true || plan.metadataMode === 'reuse' && input.exclusive !== true ||
           original.receiver === true && input.transfer !== true ||
           original.receiver === 'instance' && input.transferInstance !== true) return problem('confirm');
+        if (pending.accounts || input.accountCursor !== undefined) {
+          if (!pending.accounts || input.users !== undefined) return problem('changed');
+          input = { ...input, users: pending.accounts.complete(input.accountCursor) };
+        }
         if (setup && plan.direction === 'from-emby' && plan.embyAccounts.length) {
           // All supported administrators retain their original identities.
           // The converter needs one of them to initialize the new instance.
