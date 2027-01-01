@@ -116,9 +116,23 @@ function bindRepositories(body: unknown, source: string) {
   return repositories;
 }
 
-async function storageOperation(operation: () => unknown) {
+const folderProblems = new Map([
+  ['authentication-required', 'storage_login'], ['permission-denied', 'storage_access'],
+  ['not-found', 'storage_path'], ['not-directory', 'storage_path'],
+  ['timeout', 'storage_unavailable'], ['unavailable', 'storage_unavailable'],
+]);
+
+async function storageOperation(operation: () => unknown, command?: unknown) {
   try { return await operation(); }
   catch (error) {
+    // A provider rejecting its credentials is independent of the administrator
+    // session. Never forward provider response bodies, paths or authentication headers.
+    if (error instanceof StorageError && command && typeof command === 'object' &&
+      'action' in command && command.action === 'create-library-source') {
+      const code = folderProblems.get(error.code);
+      if (code) throw new HttpResult(422, { status: 422, title: 'Folder validation failed', code },
+        { headers: { 'Cache-Control': 'private, no-store' } });
+    }
     if (error instanceof StorageError && error.code === 'version-changed') throw httpError(409, 'Reload the storage configuration.');
     if (error instanceof StorageError && error.code === 'invalid-path') throw httpError(400, 'Invalid storage path.');
     if (error instanceof StorageError && ['already-exists', 'invalid-response'].includes(error.code)) {
@@ -139,7 +153,7 @@ export function registerPluginRoutes(add: RouteRegistrar, services: PluginRouteS
     add('POST', '/Storage/Configuration', protect(context => settings(storage.configure(context.body, { publicInput: true }))), body);
     add('GET', '/Storage/Management', protect(() => privateResult(settingsValue(storage.management()))), options);
     add('POST', '/Storage/Management', protect(async context =>
-      privateResult(settingsValue(await storageOperation(() => storage.manage(context.body))))), body);
+      privateResult(settingsValue(await storageOperation(() => storage.manage(context.body), context.body)))), body);
     add('GET','/Storage/Types',protect(()=>storage.types()),options);
     add('GET', '/Storage/Status', protect(({ query, signal }) => {
       const path = queryValue(query, 'checkMount'), id = queryValue(query, 'checkProxy'), revision = queryValue(query, 'revision');
