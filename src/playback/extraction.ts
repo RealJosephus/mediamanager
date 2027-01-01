@@ -10,7 +10,7 @@ import { conditionalReadVersion } from '../storage/read-version.js';
 import { StorageError } from '../storage/errors.js';
 import { createNativeCharsetStreamDetector } from '../core/native-charset.js';
 import { failureProperty } from '../core/operation-failure.js';
-import { isExternalSubtitleFallback, isVobSubIndex, readVobSubCompanion, subtitleExtensionHint, subtitleExtractionFormat } from './subtitle-source.js';
+import { isExternalSubtitleFallback, readVobSubCompanion, subtitleExtensionHint, subtitleExtractionFormat, vobSubSidecar } from './subtitle-source.js';
 import { copySubtitleBytes, type GraphicalRead, type GraphicalRepresentation } from './subtitle-ranges.js';
 import type { StorageAdapter, StorageReadHandle, StorageStat } from '../storage/contracts.js';
 import type { ProbeLease } from '../storage/probe-bridge.js';
@@ -240,7 +240,7 @@ export class ExtractionService {
     if (!details) throw failure('not-supported', 'This subtitle requires an unsupported extraction or conversion branch.');
     const [format, muxer, subtitleCodec] = details;
     const discType = !stream.IsExternal && (source.VideoType === 'Dvd' || source.VideoType === 'BluRay') ? source.VideoType : undefined;
-    const vobSub = isVobSubIndex(stream);
+    const vobSub = !!vobSubSidecar(stream);
     if (vobSub && (!companionPath || !/\.idx$/iu.test(virtualPath) || !/\.sub$/iu.test(companionPath)
       || virtualPath.slice(0, -3) !== companionPath.slice(0, -3))) {
       throw failure('invalid-path', 'The VobSub index and data file must map to the same storage stem.');

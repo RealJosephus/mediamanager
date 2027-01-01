@@ -1,5 +1,7 @@
 import path from 'node:path';
 import { failureProperty } from '../core/operation-failure.js';
+import { isVobSubFormat } from '../media-execution/input.js';
+import { StorageError } from '../storage/errors.js';
 import { baseName, joinPath, parentPath } from '../storage/paths.js';
 import type { VirtualFileSystem } from '../storage/vfs.js';
 import type { SubtitleStream } from './subtitle-contracts.js';
@@ -10,17 +12,31 @@ const copyMuxers = new Map([
   ['ass', 'ass'], ['ssa', 'ass'], ['srt', 'srt'], ['subrip', 'srt'], ['pgssub', 'sup'],
 ]);
 
-export const isVobSubFormat = (format?: string | null) => /dvdsub|vobsub/i.test(format ?? '');
+export { isVobSubFormat };
 export const isPgsFormat = (format?: string | null) => /pgs|^sup$/i.test(format ?? '');
 
-export function isVobSubIndex(stream: SubtitleStream) {
-  return stream.IsExternal === true && isVobSubFormat(stream.Codec) && /\.idx$/iu.test(stream.Path ?? '')
-    && !/^https?:\/\//iu.test(stream.Path ?? '');
+export function vobSubSidecar(stream: SubtitleStream) {
+  const file = stream.Path;
+  if (!file || stream.IsExternal !== true || !isVobSubFormat(stream.Codec) || /^https?:\/\//iu.test(file)) return;
+  if (/\.idx$/iu.test(file)) return { index: file, data: file.slice(0, -3) + 'sub' };
+  if (/\.sub$/iu.test(file)) return { index: file.slice(0, -3) + 'idx', data: file };
 }
 
 export function matchesVobSubCompanion(candidate: string, requested: string): boolean {
   return candidate.slice(0, -3) === requested.slice(0, -3)
     && candidate.slice(-3).toLowerCase() === requested.slice(-3).toLowerCase();
+}
+
+// Some preserved catalogs point at the packets instead of the timeline.
+// Resolve each identity independently and never guess a different stem.
+export async function resolveVobSubIndex(vfs: Pick<VirtualFileSystem, 'stat'> & Partial<Pick<VirtualFileSystem, 'list'>>,
+  index: string, data: string, signal?: AbortSignal) {
+  if (!/\.idx$/iu.test(index) || !/\.sub$/iu.test(data) || index.slice(0, -3) !== data.slice(0, -3))
+    throw new StorageError('invalid-path', 'VobSub files must share a storage stem.');
+  return readVobSubCompanion(vfs, index, signal, async file => {
+    if ((await vfs.stat(file, { signal })).kind !== 'file') throw new StorageError('is-directory', 'Expected a VobSub index file.');
+    return file;
+  });
 }
 
 export async function readVobSubCompanion<Result>(vfs: Partial<Pick<VirtualFileSystem, 'list'>>, file: string,

@@ -5,7 +5,7 @@ import type { BinaryLike } from 'node:crypto';
 import { failureProperty } from '../../src/core/operation-failure.js';
 import { listeningPort } from '../helpers/listening-port.ts';
 import { validationExecutable } from '../../tools/validation/paths.ts';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { createTestMediaEncoder } from '../helpers/media-encoder.ts';
 import assert from 'node:assert/strict';
 import { defaultConfiguration } from '../../src/core/configuration-xml.js';
@@ -14,6 +14,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import http from 'node:http';
 import { once } from 'node:events';
 import { ExtractionService } from '../../src/playback/extraction.js';
+import { isTextSubtitleStream } from '../../src/library/media-streams.js';
 import { createTestPlaybackService } from '../helpers/playback-service.ts';
 import { negotiateSource } from '../../src/playback/profile.js';
 import { decodeSubtitle, convertSubtitle } from '../../src/playback/subtitles.js';
@@ -119,13 +120,18 @@ test('VobSub ranges are reproducible across uncached remuxes and never share mut
   assert.equal(Buffer.from(first.bytes).readUInt32BE(), 0x1a45dfa3);
 });
 
-test('paired VobSub extraction retains the index clock and keys cached ranges on both private inputs', async t => {
+function vobSubFiles() {
   const media = Buffer.from(reference.sources.find(entry => entry.name === 'vobsub.mks')!.media, 'base64');
   const packets = execFileSync(validationExecutable('ffmpeg'), ['-nostdin', '-v', 'error', '-i', 'pipe:0', '-map', '0:s:0',
     '-c:s', 'copy', '-packetsize', '2048', '-f', 'vob', 'pipe:1'], { input: media, windowsHide: true });
   const index = (seconds: number) => Buffer.from('# VobSub index file, v7 (do not modify this line!)\r\n'
     + 'size: 720x480\r\npalette: 000000,ffffff,c0c0c0,808080,404040,ff0000,00ff00,0000ff,ffff00,ff00ff,00ffff,800000,008000,000080,808000,800080\r\n'
     + 'id: en, index: 0\r\ntimestamp: 00:00:0' + seconds + ':500, filepos: 000000000\r\n');
+  return { index, packets };
+}
+
+test('paired VobSub extraction retains the index clock and keys cached ranges on both private inputs', async t => {
+  const { index, packets } = vobSubFiles();
   const fixture = await extractionFixture({ '/other.idx': index(2), '/other.sub': packets });
   const args: string[][] = [];
   const extraction = new ExtractionService({ vfs: fixture.vfs, subtitleCache: fixture.createSubtitleCache(),
@@ -162,6 +168,83 @@ test('paired VobSub extraction retains the index clock and keys cached ranges on
   }
 });
 
+async function subtitleServer(t: TestContext, playback: ReturnType<typeof createTestPlaybackService>, id: string) {
+  const server = http.createServer(async (request, response: http.ServerResponse<http.IncomingMessage>) => {
+    try {
+      const pathname = new URL(request.url!, 'http://127.0.0.1').pathname;
+      const format = /\/Stream\.([^/]+)$/u.exec(pathname)?.[1] ?? pathname.slice(1);
+      const index = /\/Subtitles\/(\d+)\//u.exec(pathname)?.[1];
+      const result = await playback.subtitle(id, id, index === undefined ? undefined : Number(index), format);
+      await result.send(request, response);
+    } catch (error) {
+      const status = failureProperty(error, 'status');
+      response.statusCode = typeof status === 'number' ? status : 500;
+      response.setHeader('Content-Type', 'text/plain');
+      response.end('Error processing request.');
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<Error | undefined>(resolve => server.close(resolve));
+  });
+  return `http://127.0.0.1:${listeningPort(server)}`;
+}
+
+test('a preserved SUB reference advertises a verified VobSub pair and rechecks its index on delivery', async t => {
+  const { index, packets } = vobSubFiles();
+  const fixture = await extractionFixture({ '/other.SuB': packets, '/different.idx': index(3) }, { enumerate: true });
+  const extraction = new ExtractionService({ vfs: fixture.vfs, subtitleCache: fixture.createSubtitleCache(),
+    mediaEncoder: await createTestMediaEncoder(t), getEncodingOptions: () => defaultConfiguration('encoding') });
+  t.after(async () => { await extraction.close(); await fixture.close(); });
+  const id = '1'.repeat(32);
+  const item = { Id: id, MediaType: 'Video', Path: 'Z:\\Extraction\\feature.mkv' };
+  const stream = { Type: 'Subtitle', Codec: 'dvd_subtitle', Index: 9, Path: 'Z:\\Extraction\\other.SuB', IsExternal: true };
+  assert.equal(isTextSubtitleStream(stream), false);
+  assert.equal(isTextSubtitleStream({ ...stream, Codec: 'microdvd' }), true);
+  const playback = createTestPlaybackService({
+    library: testDouble<NonNullable<NonNullable<Parameters<typeof createTestPlaybackService>[0]>['library']>>({
+      async getItemRecord() { return item; },
+      async getMediaSources() {
+        return [{ Id: id, Path: item.Path, Container: 'mkv', Protocol: 'File', VideoType: 'VideoFile',
+          MediaStreams: [{ Type: 'Video', Index: 0, Codec: 'h264' }, { ...stream }], MediaAttachments: [] }];
+      },
+    }),
+    vfs: fixture.vfs, identityMap: fixture.identityMap, extraction,
+  });
+  const origin = await subtitleServer(t, playback, id);
+  const info = async () => {
+    const result = await playback.info(id, testDouble<Parameters<typeof playback.info>[1]>({
+      posted: true, user: { Policy: { EnableMediaPlayback: true } }, auth: { Token: 'isolated-test-token', DeviceId: 'player' },
+      DeviceProfile: { SubtitleProfiles: [{ Format: 'dvdsub', Method: 'External' }] },
+    }));
+    const row = result.MediaSources[0].MediaStreams![1]!;
+    assert.equal(row.Path, stream.Path);
+    assert.equal(row.Index, 9);
+    return row;
+  };
+  assert.equal(fixtureValue(await info(), 'DeliveryMethod'), 'Encode');
+  fixture.replace('/other.IdX', index(4));
+  const delivery = await info();
+  assert.equal(fixtureValue(delivery, 'DeliveryMethod'), 'External');
+  const url = origin + fixtureString(delivery, 'DeliveryUrl');
+  assert.match(url, /\/Subtitles\/9\/0\/Stream\.dvdsub\?/u);
+  const response = await fetch(url);
+  assert.equal(response.status, 200);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const actual = packetProjection(await probe(bytes) as Parameters<typeof packetProjection>[0]);
+  assert.deepEqual(actual.packets.map(packet => [packet.pts, packet.data_hash]), [[4500,
+    reference.outputs.find(entry => entry.source === 'vobsub.mks')!.packetProjection!.packets[0].data_hash]]);
+  const range = await fetch(url, { headers: { Range: 'bytes=10-29' } });
+  assert.equal(range.status, 206);
+  assert.deepEqual(Buffer.from(await range.arrayBuffer()), bytes.subarray(10, 30));
+  fixture.replace('/other.IDX', index(5));
+  assert.equal((await fetch(url)).status, 404);
+  assert.equal(fixtureValue(await info(), 'DeliveryMethod'), 'Encode');
+  assert.ok(!fixture.requests.some(request => request.path === '/different.idx'));
+});
+
 test('VobSub codec links and explicit MKS serve the extracted Matroska subtitle packets', async t => {
   const entry = reference.sources.find(value => value.name === 'vobsub.mks');
   const freshSource = () => {
@@ -187,29 +270,8 @@ test('VobSub codec links and explicit MKS serve the extracted Matroska subtitle 
     identityMap: fixture.identityMap,
     extraction,
   });
-  const server = http.createServer(async (request, response: http.ServerResponse<http.IncomingMessage>) => {
-    try {
-      const pathname = new URL(request.url!, 'http://127.0.0.1').pathname;
-      const format = /\/Stream\.([^/]+)$/u.exec(pathname)?.[1] ?? pathname.slice(1);
-      const index = /\/Subtitles\/(\d+)\//u.exec(pathname)?.[1];
-      const result = await playback.subtitle(source.Id, source.Id, index === undefined ? undefined : Number(index), format);
-      await result.send(request, response);
-    } catch (error) {
-      const status = failureProperty(error, 'status');
-      response.statusCode = typeof status === 'number' ? status : 500;
-      response.setHeader('Content-Type', 'text/plain');
-      response.end('Error processing request.');
-    }
-  });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  t.after(async () => {
-    server.closeAllConnections();
-    await new Promise<Error | undefined>(resolve => server.close(resolve));
-    await extraction.close();
-    await fixture.close();
-  });
-  const origin = `http://127.0.0.1:${listeningPort(server)}`;
+  t.after(async () => { await extraction.close(); await fixture.close(); });
+  const origin = await subtitleServer(t, playback, source.Id);
 
   const expected = packetProjection(reference.outputs.find(value => value.source === 'vobsub.mks')!.packetProjection!);
   const deliveryUrl = fixtureString(delivery, 'DeliveryUrl');

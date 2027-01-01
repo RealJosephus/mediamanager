@@ -13,7 +13,9 @@ import { SubtitleCache } from '../../src/playback/subtitle-cache.js';
 import { localStateStorage } from '../helpers/local-state-storage.ts';
 
 // A conditional HTTP object fixture, never a production media backend.
-export async function extractionFixture(files: Readonly<Record<string, Buffer>>, { reliableVersion = true, advisoryVersion = false, delayMs = 0, chunkBytes, chunkDelayMs = 0 }: { reliableVersion?: boolean; advisoryVersion?: boolean; delayMs?: number; chunkBytes?: number; chunkDelayMs?: number } = {}) {
+export async function extractionFixture(files: Readonly<Record<string, Buffer>>,
+  { reliableVersion = true, advisoryVersion = false, delayMs = 0, chunkBytes, chunkDelayMs = 0, enumerate = false }:
+  { reliableVersion?: boolean; advisoryVersion?: boolean; delayMs?: number; chunkBytes?: number; chunkDelayMs?: number; enumerate?: boolean } = {}) {
   const objects = new Map<string, { bytes: Buffer; revision: number }>(Object.entries(files).map(([name, bytes]) => [name, { bytes, revision: 1 }] as const));
   const requests: Array<{ method: undefined | string; path: undefined | string; range: undefined | string; ifMatch: undefined | string; authorization: undefined | string }> = [];
   let closedReads = 0;
@@ -67,7 +69,12 @@ export async function extractionFixture(files: Readonly<Record<string, Buffer>>,
         range: response.status === 206 ? resolveRange(range, bytes.length) : null, version: reliableVersion || advisoryVersion ? response.headers.get('etag') : null,
         async close() { stream.destroy(); } };
     },
-    async listPage() { throw new Error('Enumeration is outside this fixture.'); },
+    async listPage(directory: string) {
+      if (!enumerate || directory !== '/') throw new Error('Enumeration is outside this fixture.');
+      const entries = Array.from(objects.keys()).filter(name => /^\/[^/]+$/u.test(name))
+        .map(name => ({ name: name.slice(1), kind: 'file' as const }));
+      return { entries, complete: true, deletionSafe: false };
+    },
     async health() { return { state: 'available' }; }, async close() {},
   };
   const registry = new StorageRegistry(); registry.registerType('network-fixture', () => adapter); await registry.createInstance('fixture', 'network-fixture', {});

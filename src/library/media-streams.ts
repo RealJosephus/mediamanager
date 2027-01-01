@@ -1,5 +1,5 @@
 import { withNativeFloats } from '../core/json.js';
-import { applySubtitleIndexDefaults, hasStreamType } from '../media-execution/input.js';
+import { applySubtitleIndexDefaults, hasStreamType, isVobSubFormat } from '../media-execution/input.js';
 import { findLanguage, streamLanguage } from '../core/languages.js';
 import phrasesResource from './resources/stream-phrases.json' with { type: 'json' };
 import type { PostgresDatabase } from '../database/postgres.js';
@@ -193,7 +193,7 @@ const knownDolbyProfiles: ReadonlySet<unknown> = new Set([4, 5, 7, 8, 9, 10]);
 export function isTextSubtitleStream(stream: { Type?: string | number | null; Codec?: string | null; IsExternal?: boolean | null }) {
   const codec = (stream.Codec ?? '').toLowerCase();
   return stream.Type === 'Subtitle' && (Boolean(codec) || stream.IsExternal === true)
-    && (codec.includes('microdvd') || (!['pgs', 'dvdsub', 'vobsub', 'dvbsub'].some(value => codec.includes(value)) && !['sup', 'sub'].includes(codec)));
+    && (codec.includes('microdvd') || (!isVobSubFormat(codec) && !/pgs|dvbsub/u.test(codec) && !['sup', 'sub'].includes(codec)));
 }
 
 export function projectStream(row: MediaStreamRow, options: StreamProjectionOptions = {}): MediaStreamProjection {
@@ -215,7 +215,7 @@ export function projectStream(row: MediaStreamRow, options: StreamProjectionOpti
   const codec = (stream.Codec ?? '').toLowerCase();
   const isExternal = stream.IsExternal === true;
   stream.IsTextSubtitleStream = isTextSubtitleStream(stream);
-  stream.SupportsExternalStream = isExternal || stream.IsTextSubtitleStream || (stream.Type === 'Subtitle' && (['pgs', 'dvdsub', 'vobsub'].some(value => codec.includes(value)) || codec === 'sup'));
+  stream.SupportsExternalStream = isExternal || stream.IsTextSubtitleStream || (stream.Type === 'Subtitle' && (isVobSubFormat(codec) || codec.includes('pgs') || codec === 'sup'));
   stream.DisplayTitle = mediaStreamDisplayTitle(stream);
   return withNativeFloats(stream, ['AverageFrameRate', 'RealFrameRate', 'ReferenceFrameRate']);
 }

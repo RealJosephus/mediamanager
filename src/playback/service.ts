@@ -2,13 +2,13 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { EOL } from 'node:os';
 import { mediaTokenParameter } from '../core/authorization.js';
-import { negotiateSource, originalContainers, universalAudioHlsRemux } from './profile.js';
+import { acceptsVobSubPairs, negotiateSource, originalContainers, universalAudioHlsRemux } from './profile.js';
 import { decodeSubtitle, convertSubtitle } from './subtitles.js';
 import { embyLyricEvents } from '../lyrics/emby-events.js';
 import type { ParsedLyrics } from '../lyrics/parser.js';
 import { stringifyNativeJson } from '../core/json.js';
 import { normalizeSamiDocument, normalizeSubtitleBytes } from './subtitle-charset.js';
-import { isExternalSubtitleFallback, isPgsFormat, isSamiSidecar, isVobSubFormat, isVobSubIndex, subtitleInputFormat } from './subtitle-source.js';
+import { isExternalSubtitleFallback, isPgsFormat, isSamiSidecar, isVobSubFormat, resolveVobSubIndex, subtitleInputFormat, vobSubSidecar } from './subtitle-source.js';
 import { identityPathStyle } from '../storage/uri.js';
 import { HttpResult, httpError, notFound } from '../http/binding.js';
 import { vfsStreamResult, BinaryResult, contentDisposition } from '../http/binary-result.js';
@@ -68,7 +68,7 @@ interface PlaybackItem extends UserDataItem {
 type PlaybackSourcePayload = LiveTvDiscoveredSource & NegotiationSource;
 
 type PlaybackStorage = Pick<VirtualFileSystem, 'resolve' | 'openRead' | 'openResponse' | 'stat' | 'capabilities' | 'openReadSnapshot'>
-  & Partial<Pick<VirtualFileSystem, 'resolveStreamDelivery'>>;
+  & Partial<Pick<VirtualFileSystem, 'resolveStreamDelivery' | 'list'>>;
 type PlaybackLibrary = {
   store: Pick<PostgresStore<PostgresDatabase>, 'run' | 'transaction'>;
   getItemRecord(id: ItemId, options?: PlaybackAccess): PromiseLike<PlaybackItem>;
@@ -347,6 +347,28 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
     return this.sidecarIdentityMap.resolve({ identityPath, style: identityPathStyle(identityPath) });
   }
 
+  async #verifiedVobSubData(source: PlaybackSourcePayload, signal?: AbortSignal) {
+    if (!this.extraction || !this.vfs || !this.sidecarIdentityMap) return;
+    const checked = new Set<string>(), verified = new Set<string>();
+    for (const stream of source.MediaStreams ?? []) {
+      if (stream?.Type !== 'Subtitle') continue;
+      const pair = vobSubSidecar(stream);
+      if (!pair || stream.Path !== pair.data || checked.has(pair.data)
+        || !this.extraction.supportsSubtitle(source, stream, 'mks')) continue;
+      checked.add(pair.data);
+      try {
+        const data = this.#sidecarPath(pair.data);
+        if ((await this.vfs.stat(data, { signal })).kind !== 'file') continue;
+        await resolveVobSubIndex(this.vfs, this.#sidecarPath(pair.index), data, signal);
+        verified.add(pair.data);
+      } catch (error) {
+        checkAbort(signal);
+        if (!(error instanceof StorageError) || ['cancelled', 'closed'].includes(error.code)) throw error;
+      }
+    }
+    return verified;
+  }
+
   #canResolveSource(source: PlaybackSourcePayload) {
     if (!this.vfs || !this.identityMap) return false;
     try {
@@ -550,6 +572,8 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
             && this.hls?.supports(source, { ...requested, LiveInput: Boolean(source.LiveStreamId || recordingReader(source)),
               CanDeliverHlsSubtitle: stream => this.canDeliverHlsSubtitle(source, stream) }) === true,
           CanExtractSubtitle: (stream, format) => this.extraction?.supportsSubtitle(source, stream, format) === true,
+          VerifiedVobSubData: policy.EnableMediaPlayback && acceptsVobSubPairs(profile)
+            ? await this.#verifiedVobSubData(source, signal) : undefined,
           AudioStreamIndex: specific ? options.AudioStreamIndex : undefined,
           SubtitleStreamIndex: specific ? options.SubtitleStreamIndex : undefined });
         if (item.MediaType === 'Audio' && !user.Policy.EnableAudioPlaybackTranscoding) {
@@ -1041,14 +1065,14 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
         ? remoteStaticStreamResult(this.#mediaStorage(), accessPath, { serverVersion: this.serverVersion, contentType, includeSourceDate: false })
         : vfsStreamResult(this.#mediaStorage(), accessPath, { contentType, includeSourceDate: false });
     }
-    const paired = isVobSubIndex(stream) && (isVobSubFormat(requestedFormat) || requestedFormat.toLowerCase() === 'mks');
-    const embedded = !stream.IsExternal || /\.mks$/i.test(stream.Path ?? '') || paired;
+    const pair = isVobSubFormat(requestedFormat) || requestedFormat.toLowerCase() === 'mks' ? vobSubSidecar(stream) : undefined;
+    const embedded = !stream.IsExternal || /\.mks$/i.test(stream.Path ?? '') || !!pair;
     const textFallback = !samiDocument && isExternalSubtitleFallback(stream);
     const extraction = this.extraction;
     if ((embedded || textFallback) && !extraction) throw httpError(503, 'Media extraction has not been configured.');
-    const identityPath = embedded ? stream.Path || source.Path : stream.Path;
+    const identityPath = pair?.index ?? (embedded ? stream.Path || source.Path : stream.Path);
     const accessPath = embedded && !stream.Path ? this.accessPath(source) : this.#sidecarPath(identityPath);
-    const companionPath = paired && stream.Path ? this.#sidecarPath(stream.Path.slice(0, -3) + 'sub') : undefined;
+    const companionPath = pair ? this.#sidecarPath(pair.data) : undefined;
     const requested = requestedFormat.toLowerCase() === 'js' ? 'json' : requestedFormat.toLowerCase();
     return new BinaryResult((request, response) => this.#prepareSubtitle(async () => {
       const controller = new AbortController();
@@ -1062,7 +1086,9 @@ export class PlaybackService<Library extends PlaybackLibrary = PlaybackLibrary, 
         let bytes: Uint8Array, inputFormat = sourceFormat;
         if (extraction && (embedded || textFallback)) {
           const graphical = isPgsFormat(requested) || isVobSubFormat(requested) || requested === 'mks';
-          const extracted = await extraction.subtitle(source, stream, accessPath, { signal: this.#subtitleOwner.signal, companionPath,
+          const input = pair && stream.Path === pair.data && companionPath
+            ? await resolveVobSubIndex(this.#mediaStorage(), accessPath, companionPath, readSignal) : accessPath;
+          const extracted = await extraction.subtitle(source, stream, input, { signal: this.#subtitleOwner.signal, companionPath,
             graphicalRead: graphical ? { range: request.headers.range, ifRange: request.headers['if-range'] } : undefined });
           if (graphical && extracted.representation) {
             checkAbort(readSignal);

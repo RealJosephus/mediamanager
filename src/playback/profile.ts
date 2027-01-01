@@ -4,7 +4,7 @@ import { member } from '../http/binding.js';
 import { stringifyNativeJson, withNativeFloats } from '../core/json.js';
 import { videoColorRange } from '../library/media-streams.js';
 import { applySubtitleIndexDefaults, hasStreamType, mediaStreams, requireSourceValue } from '../media-execution/input.js';
-import { isExternalSubtitleFallback, isSamiSidecar, isVobSubFormat, isVobSubIndex, subtitleExtractionFormat, subtitleInputFormat } from './subtitle-source.js';
+import { isExternalSubtitleFallback, isSamiSidecar, isVobSubFormat, subtitleExtractionFormat, subtitleInputFormat, vobSubSidecar } from './subtitle-source.js';
 import { supportsSubtitleTextConversion } from './subtitles.js';
 import { reasons, transcodeReasonNames } from './transcode-reasons.js';
 import type { PlaybackStream, RemuxPlaybackSource } from '../media-execution/streaming.js';
@@ -108,6 +108,7 @@ interface SubtitleDeliveryOptions {
   PlayMethod?: string | null;
   TranscodingSubProtocol?: string | null;
   EnableSubtitleExtraction?: boolean;
+  VerifiedVobSubData?: ReadonlySet<string>;
   CanExtractSubtitle?(stream: NegotiationStream, format?: string | null): boolean;
 }
 
@@ -372,13 +373,20 @@ function audioCandidates(source: NegotiationSource, selected: NegotiationStream 
   return candidates;
 }
 
-const isTextFormat = (format?: string | null) => /microdvd/i.test(format ?? '') || !/(?:pgs|dvdsub|vobsub|dvbsub)/i.test(format ?? '') && !/^(?:sup|sub)$/i.test(format ?? '');
+const isTextFormat = (format?: string | null) => /microdvd/i.test(format ?? '') || !isVobSubFormat(format) && !/(?:pgs|dvbsub)/i.test(format ?? '') && !/^(?:sup|sub)$/i.test(format ?? '');
 const textStream = (stream: NegotiationStream) => stream.IsTextSubtitleStream ?? (Boolean(stream.Codec || stream.IsExternal) && isTextFormat(stream.Codec));
 const canConvert = (stream: NegotiationStream, format?: string | null) => textStream(stream) && !/^(?:ass|ssa)$/i.test(stream.Codec ?? '') && !/^(?:ass|ssa)$/i.test(format ?? '');
 const vobSubMksDeliveryProfile = (profile: SubtitleProfile) => isVobSubFormat(get(profile, 'Format'))
   && String(get(profile, 'Container', '')).trim() !== '' && containsContainer(get(profile, 'Container'), 'mks');
 const vobSubMksProfile = (profile: SubtitleProfile, stream: NegotiationStream) => vobSubMksDeliveryProfile(profile) && isVobSubFormat(stream.Codec)
   && (!stream.IsExternal || /\.mks$/i.test(stream.Path ?? ''));
+function acceptsVobSubPair(entry: SubtitleProfile) {
+  return enumName(get(entry, 'Method', 'Encode'), subtitleMethods) === 'External'
+    && !get(entry, 'Container') && isVobSubFormat(get(entry, 'Format'));
+}
+export function acceptsVobSubPairs(profile: DeviceProfile) {
+  return get(profile, 'SubtitleProfiles', []).some(acceptsVobSubPair);
+}
 export function subtitleProfile(source: NegotiationSource, stream: NegotiationStream, profile: DeviceProfile, container = source.Container,
   options: SubtitleDeliveryOptions = {}): SubtitleDelivery {
   const profiles = get(profile, 'SubtitleProfiles', []).filter(entry => !get(entry, 'Language') || containsContainer(get(entry, 'Language'), stream.Language || 'und'));
@@ -407,12 +415,13 @@ export function subtitleProfile(source: NegotiationSource, stream: NegotiationSt
       if (method !== 'External' && !(options.PlayMethod === 'Transcode' && method === 'Hls')) continue;
       if (method === 'Hls' && !textStream(stream)) continue;
       if (!stream.IsExternal && options.PlayMethod === 'Transcode' && options.EnableSubtitleExtraction === false
-        && !/(?:pgs|dvdsub|vobsub)/iu.test(stream.Codec ?? '') && !/^sup$/iu.test(stream.Codec ?? '')) continue;
+        && !isVobSubFormat(stream.Codec) && !/pgs|^sup$/iu.test(stream.Codec ?? '')) continue;
       if (method === 'External' && vobSubMksProfile(entry, stream)) return { Method: method, Format: get(entry, 'Format') };
       // A file pair is not an MKS input. An unrestricted DVDSub profile
       // can receive one losslessly remuxed language from the pair.
       if (externalFile && isVobSubFormat(stream.Codec)) {
-        if (isVobSubIndex(stream) && method === 'External' && !get(entry, 'Container') && isVobSubFormat(get(entry, 'Format'))
+        const pair = vobSubSidecar(stream);
+        if (pair && (stream.Path === pair.index || options.VerifiedVobSubData?.has(pair.data)) && acceptsVobSubPair(entry)
           && options.CanExtractSubtitle?.(stream, 'mks')) return { Method: method, Format: get(entry, 'Format') };
         continue;
       }

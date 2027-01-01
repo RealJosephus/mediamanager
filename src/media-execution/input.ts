@@ -38,6 +38,10 @@ interface InputStream {
   Path?: string | null;
 }
 
+// A migrated stream can keep the FFmpeg codec name instead of the name
+// produced by the local probe. Its file suffix alone cannot identify MicroDVD.
+export const isVobSubFormat = (format?: string | null) => /dvd_?sub|vobsub/iu.test(format ?? '');
+
 export function requireSourceValue<Value>(value: Value, property: string): NonNullable<Value> {
   if (value == null) throw new TypeError(`Cannot read properties of ${value} (reading '${property}')`);
   return value;
