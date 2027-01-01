@@ -526,7 +526,7 @@ test('only a committed restore correlates a lost response and legacy clients nee
     operations.add(operationId);
     assert.deepEqual(await status(), previous);
     await assert.rejects(backups.restorePending(), BackupRestored);
-    const committed = { ...before, LastCommitted: operationId };
+    const committed: { ServerId: string; LastCommitted: string } = { ...before, LastCommitted: operationId };
     assert.deepEqual(await backups.restoreStatus(), { ...committed, LastRequestId: id ?? null });
     // The native DTO serializer omits null properties for legacy requests.
     assert.deepEqual(await status(), id === undefined ? committed : { ...committed, LastRequestId: id });
