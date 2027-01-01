@@ -5,6 +5,42 @@ const internalException = 'HLS Error: Type: otherError Details: internalExceptio
 const recovered = new WeakSet<ConsoleMessage>();
 export const recoveredWorkerError = (message: ConsoleMessage) => recovered.has(message);
 
+// Record native media events on the same clock as the playlist and segment
+// requests. Do not retain elements, source URLs, session IDs or error text.
+async function observeMediaEvents(page: Page, start: number) {
+  return page.evaluateHandle(since => {
+    const listeners = new AbortController();
+    const elements = new WeakMap<HTMLMediaElement, { id: number; progressed: boolean }>();
+    const events: { ms: number; id: number; kind: string; event: string; time: number; ready: number;
+      paused: boolean; seeking: boolean; buffer: number[][]; frames?: number; dropped?: number; error?: number }[] = [];
+    let id = 0;
+    function record({ type, target }: Event) {
+      if (!(target instanceof HTMLMediaElement) || events.length >= 48) return;
+      let state = elements.get(target);
+      if (!state) elements.set(target, state = { id: ++id, progressed: false });
+      if (type === 'loadstart') state.progressed = false;
+      if (type === 'timeupdate') {
+        if (state.progressed || !target.currentTime || target.seeking || target.paused) return;
+        state.progressed = true;
+      }
+      const ranges = target.buffered;
+      const quality = target instanceof HTMLVideoElement ? target.getVideoPlaybackQuality() : undefined;
+      events.push({ ms: Date.now() - since, id: state.id, kind: target.localName, event: type, time: target.currentTime,
+        ready: target.readyState, paused: target.paused, seeking: target.seeking, error: target.error?.code,
+        buffer: Array.from({ length: Math.min(ranges.length, 3) }, (_, index) => [ranges.start(index), ranges.end(index)]),
+        frames: quality?.totalVideoFrames, dropped: quality?.droppedVideoFrames });
+    }
+    for (const type of ['loadstart', 'play', 'waiting', 'loadedmetadata', 'loadeddata', 'canplay', 'playing', 'timeupdate',
+      'seeking', 'seeked', 'stalled', 'pause', 'error', 'ended']) {
+      document.addEventListener(type, record, { capture: true, passive: true, signal: listeners.signal });
+    }
+    return () => {
+      listeners.abort();
+      return events;
+    };
+  }, start);
+}
+
 // Jellyfin Web logs only the broad HLS error category. Inspect the original
 // callback's event before it logs, without injecting a player or changing
 // worker configuration. A missing probe or a different exception fails closed.
@@ -17,6 +53,7 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
   const exceptions: { scriptId: string; message: string; workers: string[]; pauseMs: number }[] = [];
   const transfers: { file: string; start: number; sent: number; headers: number; end: number }[] = [];
   const observingSince = Date.now();
+  const mediaEvents = await observeMediaEvents(page, observingSince);
   page.on('requestfinished', request => {
     const url = new URL(request.url());
     if (url.origin !== origin || !/\/(?:(?:master|main|live)\.m3u8|hls1\/main\/-?\d+\.(?:mp4|ts)|hls\/[\w-]+\/[\w-]*\d\.(?:mp4|ts))$/iu.test(url.pathname)) return;
@@ -99,6 +136,8 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
     t.diagnostic(JSON.stringify({ event: 'hlsTransfers', transfers }));
     let verified = 0;
     try {
+      const events = await mediaEvents.evaluate(finish => finish());
+      t.diagnostic(JSON.stringify({ event: 'mediaTimeline', events }));
       for (const { scriptId, message, workers: observed, pauseMs } of exceptions) {
         const { scriptSource } = await session.send('Debugger.getScriptSource', { scriptId });
         // The webpack module exports through its enclosing parameter. The
@@ -111,7 +150,7 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
         t.diagnostic(JSON.stringify({ event: 'demuxerWorker', unbound, missing, bootstrap, reference, workers: observed.length, pauseMs }));
         if (unbound && bootstrap && reference) verified++;
       }
-    } finally { await session.detach(); }
+    } finally { await Promise.all([mediaEvents.dispose(), session.detach()]); }
     if (!errors.length) return;
     t.diagnostic(JSON.stringify({ errors: errors.length, verified, segment, main: !!main, probe: !!breakpoint,
       sourceMatches: errors[0].location().url === main?.[1] }));
