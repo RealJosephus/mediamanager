@@ -118,12 +118,35 @@ try
     }
 }
 finally { Directory.Delete(privateRoot, true); }
+// Exercise the real decision for each UTC instant without starting a recording executor.
+var scheduler = (DefaultLiveTvService)Blank(typeof(DefaultLiveTvService));
+var shouldCancel = typeof(DefaultLiveTvService).GetMethod("ShouldCancelTimerForSeriesTimer", BindingFlags.NonPublic | BindingFlags.Instance)
+    ?? throw new MissingMethodException(nameof(DefaultLiveTvService), "ShouldCancelTimerForSeriesTimer");
+var schedules = new List<object>();
+foreach (var entry in input.GetProperty("schedules").EnumerateArray())
+{
+    var rule = new SeriesTimerInfo
+    {
+        StartDate = entry.GetProperty("start").GetDateTime(),
+        RecordAnyTime = entry.GetProperty("anyTime").GetBoolean(),
+        RecordAnyChannel = true,
+        SkipEpisodesInLibrary = false
+    };
+    var decisions = new List<string>();
+    foreach (var time in entry.GetProperty("times").EnumerateArray())
+    {
+        var timer = new TimerInfo { StartDate = time.GetDateTime(), IsManual = false };
+        var cancelled = (bool)shouldCancel.Invoke(scheduler, new object[] { rule, timer })!;
+        decisions.Add(cancelled ? "Cancelled" : "New");
+    }
+    schedules.Add(new { name = entry.GetProperty("name").GetString(), decisions });
+}
 var assemblies = new[] { typeof(LiveTvManager).Assembly, typeof(LiveTvDtoService).Assembly, typeof(TimerInfo).Assembly,
     typeof(JsonDefaults).Assembly }.Distinct().Select(assembly => new { name = assembly.GetName().Name, path = assembly.Location,
         sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(assembly.Location))).ToLowerInvariant() });
 File.WriteAllText(args[1], JsonSerializer.Serialize(new { inputSha256 = Convert.ToHexString(SHA256.HashData(inputBytes)).ToLowerInvariant(),
     actualLiveTvManager = true, actualTimerDtoService = true, actualItemDataProvider = true, recordingExecutorsStarted = false,
-    programDtoAndImageQueryControlled = true, privateInputsRemoved = !Directory.Exists(privateRoot), bindings, results, assemblies }, options));
+    programDtoAndImageQueryControlled = true, privateInputsRemoved = !Directory.Exists(privateRoot), bindings, results, schedules, assemblies }, options));
 
 public class Stub : DispatchProxy
 {

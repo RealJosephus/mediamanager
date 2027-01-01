@@ -16,7 +16,10 @@ import { createPostgresTestDatabase, dropPostgresTestDatabase, postgresTestRow }
 import { quoteIdentifier as q } from '../../src/database/model.js';
 import { DomainStore } from '../../src/database/domain-store.js';
 import { initializeLiveTvState } from '../../src/database/live-tv-state-import.js';
-import { liveTvStateKey } from '../../src/library/live-tv-state.js';
+import { decodeLiveTvDocument, liveTvStateKey } from '../../src/library/live-tv-state.js';
+import { planSeriesEpisodes, type RecordingEpisode, type RecordingProgram, type RecordingSeries } from '../../src/library/live-tv-series-schedule.js';
+import { readXmlTvPrograms } from '../../plugins/xmltv/reader.js';
+import { xmlTvProgramInfo } from '../../plugins/xmltv/provider.js';
 import { LiveTvTimersService } from '../../src/library/live-tv-timers-service.js';
 import { idKey, libraryError } from '../../src/library/records.js';
 import { md5Guid, lowerInvariant } from '../../src/core/identity.js';
@@ -29,6 +32,59 @@ const identity = (value: string) => md5Guid(lowerInvariant('Emby' + value + '4')
 const wire = (value: unknown) => parseLosslessJson(stringifyNativeJson(value)!);
 type TimerCase = typeof import('./fixtures/live-tv-timers/input.json')['cases'][number];
 type TimerInput = { cases: Array<Omit<TimerCase, 'timers' | 'seriesTimers'> & { timers: LosslessJsonValue; seriesTimers: LosslessJsonValue }> };
+
+function seriesClocks() {
+  const xml = `<tv><channel id="east"><display-name>East</display-name></channel>
+    <programme channel="east" start="20270307203000 -0500" stop="20270307210000 -0500"><title>Weekly</title></programme>
+    <programme channel="east" start="20270314203000 -0400" stop="20270314210000 -0400"><title>Weekly</title></programme>
+    <programme channel="east" start="20271107013000 -0400" stop="20271107014500 -0400"><title>Overnight</title></programme>
+    <programme channel="east" start="20271107013000 -0500" stop="20271107014500 -0500"><title>Overnight</title></programme>
+    <programme channel="east" start="20271108185600 -0500" stop="20271108190000 -0500"><title>Evening</title></programme>
+    <programme channel="east" start="20271108190200 -0500" stop="20271108193000 -0500"><title>Evening</title></programme></tv>`;
+  const guide = readXmlTvPrograms(xml, { channelId: 'east', startDateUtc: '2027-01-01T00:00:00Z', endDateUtc: '2028-01-01T00:00:00Z' })
+    .map(row => {
+      const { Id, StartDate, EndDate, Name, ChannelId } = xmlTvProgramInfo(row);
+      return { ProgramId: Id, StartDate, EndDate, Name, ChannelId };
+    });
+  assert.deepEqual(guide.map(row => row.StartDate), ['2027-03-08T01:30:00.0000000Z', '2027-03-15T00:30:00.0000000Z',
+    '2027-11-07T05:30:00.0000000Z', '2027-11-07T06:30:00.0000000Z', '2027-11-08T23:56:00.0000000Z', '2027-11-09T00:02:00.0000000Z']);
+  assert.equal(new Set(guide.map(row => row.ProgramId)).size, guide.length);
+  const edges = ['11:50:00.0000000', '11:50:00.0000001', '12:09:59.9999999', '12:10:00.0000000'].map(time =>
+    ({ ProgramId: time, StartDate: '2027-11-08T' + time + 'Z' }));
+  return [
+    { name: 'spring', start: guide[0].StartDate, programs: guide.slice(0, 2), fixed: ['New', 'Cancelled'] },
+    { name: 'fall', start: guide[2].StartDate, programs: guide.slice(2, 4), fixed: ['New', 'Cancelled'] },
+    { name: 'midnight', start: guide[4].StartDate, programs: guide.slice(4), fixed: ['New', 'Cancelled'] },
+    { name: 'ticks', start: '2027-11-08T12:00:00Z', programs: edges, fixed: ['Cancelled', 'New', 'New', 'Cancelled'] },
+  ];
+}
+
+async function seriesDecisions(rule: RecordingSeries, programs: RecordingProgram[]) {
+  const options = { isActive: () => false, deleteInvalid: true, now: Date.parse('2027-01-01T00:00:00Z') };
+  const visit = (accept: (episode: RecordingEpisode) => void) => {
+    for (const program of programs) accept({ program, inLibrary: false, channelHd: false });
+  };
+  const plan = await planSeriesEpisodes(rule, [], visit, options);
+  assert.equal(plan.events.length, plan.append.filter(timer => timer.Status === 'New').length);
+  assert.equal(new Set(plan.append.map(timer => timer.Id)).size, programs.length);
+  const saved = decodeLiveTvDocument('timers', JSON.stringify(plan.append));
+  assert.equal(saved.issue, null);
+  const refreshed = await planSeriesEpisodes(rule, saved.entries, visit, options);
+  assert.deepEqual(refreshed.append, []);
+  assert.deepEqual(refreshed.events, []);
+  assert.deepEqual(saved.entries.map(timer => [timer?.Id, timer?.Status]), plan.append.map(timer => [timer.Id, timer.Status]));
+  return plan.append.map(timer => timer.Status);
+}
+
+test('XMLTV repeat hours survive refresh and weekday selection follows UTC across midnight and DST', async () => {
+  const [spring, fall, midnight] = seriesClocks();
+  const rule = { Id: 'selected-days', RecordAnyTime: true, RecordAnyChannel: true };
+  assert.deepEqual(await seriesDecisions({ ...rule, Days: ['Monday'] }, spring.programs), ['New', 'New']);
+  assert.deepEqual(await seriesDecisions({ ...rule, Days: ['Sunday'] }, spring.programs), ['Cancelled', 'Cancelled']);
+  assert.deepEqual(await seriesDecisions({ ...rule, Days: ['Sunday'] }, fall.programs), ['New', 'New']);
+  assert.deepEqual(await seriesDecisions({ ...rule, Days: ['Monday'] }, midnight.programs), ['New', 'Cancelled']);
+  assert.deepEqual(await seriesDecisions({ ...rule, Days: ['Tuesday'] }, midnight.programs), ['Cancelled', 'New']);
+});
 
 test('saved timer SQL, DTOs, complete series evaluation and defaults match actual native components', {
   skip: !process.env.MEDIAMANAGER_JELLYFIN_DLL || !process.env.MEDIAMANAGER_TEST_POSTGRES, timeout: 240000,
@@ -48,7 +104,10 @@ test('saved timer SQL, DTOs, complete series evaluation and defaults match actua
     { name: 'match after the page boundary', operation: 'seriesTimer', id: '@series:detail-128' },
     { name: 'missing after all pages', operation: 'seriesTimer', id: '@series:missing' },
   ] });
-  const inputFile = path.join(output, 'input.json'), inputBytes = Buffer.from(JSON.stringify(input));
+  const scenarios = seriesClocks().flatMap(sample => [false, true].map(anyTime =>
+    ({ ...sample, name: sample.name + (anyTime ? '-any' : '-fixed'), anyTime })));
+  const schedules = scenarios.map(({ name, start, anyTime, programs }) => ({ name, start, anyTime, times: programs.map(row => row.StartDate) }));
+  const inputFile = path.join(output, 'input.json'), inputBytes = Buffer.from(JSON.stringify({ ...input, schedules }));
   await writeFile(inputFile, inputBytes, { flag: 'wx' });
   let database: Awaited<ReturnType<typeof createPostgresTestDatabase>> | undefined, store: DomainStore<PostgresDatabase> | undefined, failure;
   const comparisons = [], cleanup = {} as { storeClosed?: boolean; postgresRemoved?: boolean; errors?: unknown[] };
@@ -63,6 +122,15 @@ test('saved timer SQL, DTOs, complete series evaluation and defaults match actua
     assert.equal((native! as Record<string, unknown>).recordingExecutorsStarted, false);
     assert.ok((native! as Record<string, unknown>).programDtoAndImageQueryControlled && (native! as Record<string, unknown>).privateInputsRemoved);
     assert.equal(recording.outputs.find(entry => path.basename(entry.filename) === 'native.json')!.sha256, hash(nativeBytes));
+    const nativeSchedules = fixtureRows(native, 'schedules');
+    assert.equal(nativeSchedules.length, scenarios.length);
+    for (const { name, programs, start, anyTime, fixed } of scenarios) {
+      const actual = await seriesDecisions({ Id: name, StartDate: start, RecordAnyChannel: true, RecordAnyTime: anyTime }, programs);
+      const expected = nativeSchedules.find(row => row.name === name);
+      comparisons.push({ sample: 'series clocks', name, value: actual, native: expected?.decisions });
+      assert.deepEqual(actual, expected?.decisions, name);
+      assert.deepEqual(actual, anyTime ? programs.map(() => 'New') : fixed, name);
+    }
     const channelId = md5Guid('MediaBrowser.Controller.LiveTv.LiveTvChannel' + lowerInvariant('EmbyA4'));
     const programId = md5Guid('MediaBrowser.Controller.LiveTv.LiveTvProgram' + lowerInvariant('EmbyP14'));
     assert.equal((fixtureValue(native!, "bindings") as Record<string, unknown>)['channel-A'], channelId); assert.equal((fixtureValue(native!, "bindings") as Record<string, unknown>)['program-P1'], programId);
