@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import pg from 'pg';
 import { copyFile, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
@@ -18,7 +19,7 @@ import { serveHandoff } from '../../src/http/handoff-receipt.js';
 import { SystemLifecycle } from '../../src/system/lifecycle.js';
 import { backupFormat, writeBackupArchive } from '../../src/system/backup-archive.js';
 import { backupEngineVersion } from '../../src/system/backups.js';
-import { createMigrationService } from '../../tools/database/migration-service.ts';
+import { createMigrationService, migrationWriteFailure } from '../../tools/database/migration-service.ts';
 import { executeRecovery, reviewRecovery, reviewRecoveryFolders, recoverySummary } from '../../tools/database/recover-backup.ts';
 import { setupResume } from '../../tools/database/setup-resume.ts';
 import { serverSelection, stageHandoffSetup } from '../../tools/database/first-start.ts';
@@ -47,6 +48,30 @@ import { waitForLibraryScan } from '../helpers/wait-for-reviewed-scan.ts';
 import { exchangeFixture, exchangeId, stoppedEmby } from './emby-exchange-fixture.ts';
 
 export const requiredValidationServices = ['postgres'];
+
+test('migration errors distinguish SQLite and filesystem limits from PostgreSQL disk exhaustion', async () => {
+  const sqlite = new DatabaseSync(':memory:');
+  try {
+    sqlite.exec('PRAGMA max_page_count=2; CREATE TABLE example (value BLOB)');
+    assert.throws(() => sqlite.exec('INSERT INTO example VALUES(zeroblob(131072))'), error =>
+      migrationWriteFailure(new Error('conversion', { cause: error })) === 'storage-full');
+    assert.throws(() => sqlite.exec('SELECT * FROM missing'), error => migrationWriteFailure(error) === 'operator');
+  } finally { sqlite.close(); }
+  const client = new pg.Client({ connectionString: postgresTestConnectionString });
+  await client.connect();
+  try {
+    // Let PostgreSQL send the real protocol error without exhausting the shared cluster.
+    await assert.rejects(client.query("DO $$ BEGIN RAISE SQLSTATE '53100' USING MESSAGE = 'private detail'; END $$"),
+      error => migrationWriteFailure(error) === 'postgres-full');
+    await assert.rejects(client.query("DO $$ BEGIN RAISE SQLSTATE '53200' USING MESSAGE = 'ENOSPC'; END $$"),
+      error => migrationWriteFailure(error) === 'operator');
+  } finally { await client.end(); }
+  const quota = Object.assign(new Error(), { code: 'EDQUOT' });
+  assert.equal(migrationWriteFailure(new AggregateError([quota], 'rollback', { cause: quota })), 'storage-full');
+  const primary = new Error('ENOSPC');
+  primary.cause = primary;
+  assert.equal(migrationWriteFailure(new AggregateError([primary, quota], 'rollback', { cause: primary })), 'operator');
+});
 
 test('installation review groups files by volume and counts linked artwork once on disk', async t => {
   const workspace = await realpath(await mkdtemp(path.join(tmpdir(), 'mm-capacity-')));

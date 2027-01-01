@@ -274,7 +274,7 @@ jobs:
           export MEDIAMANAGER_CONTAINER_RUNTIME="$(cat "$RUNNER_TEMP/results/container-image.txt")"
           tap="$RUNNER_TEMP/results/container-handoff.tap"
           node --test --test-reporter=tap tools/ci/container-migration.ts | tee "$tap"
-          grep -Fxq '# pass 4' "$tap"
+          grep -Fxq '# pass 5' "$tap"
           grep -Fxq '# skipped 0' "$tap"
       - name: Build the previous reference and exchange stopped databases across generations
         shell: bash

@@ -19,6 +19,8 @@ const runtime = image;
 const { dotnet, ffmpeg } = await resolveNativeTools();
 const dll = path.resolve(process.env.MEDIAMANAGER_JELLYFIN_DLL!);
 const read = (file: string, target = file) => ['--mount', 'type=bind,source=' + file + ',target=' + target + ',readonly'];
+const server = () => [...['package.json', 'node_modules', 'src', 'packages', 'plugins', 'tools']
+  .flatMap(file => read(path.resolve(file), '/server/' + file)), ...read(process.execPath, '/usr/local/bin/node')];
 const write = (file: string) => ['--mount', 'type=bind,source=' + file + ',target=' + file];
 const docker = (...args: string[]) => execFileSync('docker', args, { timeout: 60000, encoding: 'utf8' }).trim();
 const present = (name: string) => docker('ps', '-aq', '--filter', 'name=^/' + name + '$');
@@ -29,6 +31,14 @@ async function removed(name: string) {
     await delay(200);
   }
 }
+
+test('a full migration volume after approval preserves both the stopped source and the selected server', () => {
+  const uid = process.getuid!(), gid = process.getgid!();
+  docker('run', '--rm', '--network=none', '--read-only', '--user', uid + ':' + gid, '--cap-drop=ALL',
+    '--security-opt=no-new-privileges', '--tmpfs', '/tmp:rw,nosuid,nodev', '--env', 'HOME=/tmp',
+    '--tmpfs', '/limited:rw,nosuid,nodev,size=8388608,mode=0700,uid=' + uid + ',gid=' + gid,
+    '--workdir', '/server', ...server(), runtime, '/usr/local/bin/node', 'tools/ci/full-migration.ts');
+});
 
 for (const [jellyfin, manager] of [['native', 'native'], ['docker', 'native'], ['native', 'docker'], ['docker', 'docker']]) {
   test('Jellyfin ' + jellyfin + ' and MediaManager ' + manager + ' exchange the latest catalog and one artwork volume',
@@ -73,9 +83,8 @@ for (const [jellyfin, manager] of [['native', 'native'], ['docker', 'native'], [
         assert.equal(path.basename(MEDIAMANAGER_INSTANCE), 'instance');
         assert.equal(MEDIAMANAGER_STORAGE, MEDIAMANAGER_INSTANCE + '.storage.json');
         assert.ok(['Manager', 'Reinstalled'].includes(path.basename(bundle)));
-        const files = ['package.json', 'node_modules', 'src', 'packages', 'plugins', 'tools'];
         const { name, child } = start('/server', [
-          ...files.flatMap(file => read(path.resolve(file), '/server/' + file)), ...read(process.execPath, '/usr/local/bin/node'),
+          ...server(),
           ...write(bundle), ...write(artwork), ...read(movies),
         ], { MEDIAMANAGER_INSTANCE, MEDIAMANAGER_STORAGE, MEDIAMANAGER_POSTGRES, MEDIAMANAGER_POSTGRES_SCHEMA,
           JELLYFIN_FFMPEG: ffmpeg, MEDIAMANAGER_FFMPEG: ffmpeg, MEDIAMANAGER_FFPROBE: process.env.MEDIAMANAGER_FFPROBE },

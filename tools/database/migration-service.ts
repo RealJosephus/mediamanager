@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { failureProperty } from '../../src/core/operation-failure.js';
 import type { LocalMigrationOwner, MigrationActivation, MigrationControl } from '../../src/http/migration-routes.js';
 import { checkImportedLogin, checkImportTarget, planActivation } from './migration-switch.ts';
 import { SqliteRecoveryRequired } from './cli-common.ts';
@@ -46,6 +47,21 @@ async function suggestFolder(workspace: string, direction: unknown) {
     if (!await exists(output) && (product !== 'MediaManager' || !await exists(output + '.storage.json'))) return name;
   }
 }
+// Free space can change after approval. Keep the primary failure through
+// cleanup and driver wrappers. Never return driver text, paths or SQL.
+export function migrationWriteFailure(error: unknown) {
+  const seen = new Set<unknown>();
+  while (error instanceof Error && !seen.has(error)) {
+    seen.add(error);
+    const code = failureProperty(error, 'code');
+    if (code === '53100') return 'postgres-full';
+    if (code === 'ENOSPC' || code === 'EDQUOT' ||
+      code === 'ERR_SQLITE_ERROR' && failureProperty(error, 'errcode') === 13) return 'storage-full';
+    error = error.cause;
+  }
+  return 'operator';
+}
+
 const issue = (error: unknown) => error instanceof ReviewError ? error.message
   : error instanceof ChangedExchangeInput ? 'changed'
   : error instanceof InstanceTransferError ? error.problem
@@ -55,7 +71,7 @@ const issue = (error: unknown) => error instanceof ReviewError ? error.message
   : error instanceof MetadataConflict ? 'metadata'
   : error instanceof MountedDatabaseError ? 'mounted-database'
   : error instanceof MissingJellyfinAsset ? 'jellyfin-asset'
-  : error instanceof SchemaCompatibilityError ? 'incompatible' : 'operator';
+  : error instanceof SchemaCompatibilityError ? 'incompatible' : migrationWriteFailure(error);
 
 /** One operation per server. The lifecycle owner retains this object while
  * the HTTP listener, application services and PostgreSQL pool are drained.
