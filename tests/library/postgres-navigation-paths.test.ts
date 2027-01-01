@@ -11,6 +11,7 @@ import path from 'node:path';
 import { createPostgresTestDatabase } from '../database/postgres-fixture.ts';
 import { tableDefinition, quoteIdentifier as q } from '../../src/database/model.js';
 import { nativeTextBytes } from '../../src/database/native-text.js';
+import { loadLibrary } from '../../src/library/records.js';
 import { fixtureRow } from '../database/fixtures.ts';
 import { loadPostgresMetadataRows, loadPostgresNavigationRows,
   loadPostgresPageGraph, loadPostgresItemGraph, loadPostgresRowsByIds } from '../../src/library/postgres-library-query.js';
@@ -286,6 +287,47 @@ test('real PostgreSQL relationship loaders reach a fixed point beyond legacy dep
     const metadataKeys = new Set(metadata.map(row => key(row.Id)));
     assert.ok(ownedIds.every(id => metadataKeys.has(key(id))),
       'metadata graph follows every owned-extra generation until convergence');
+  });
+
+test('real PostgreSQL playback scopes read empty links once and observe both directions on the next request',
+  postgresOptions, async t => {
+    const database = await createPostgresTestDatabase(t, 'playback_links', { max: 2 });
+    const parent = randomUUID().toUpperCase(), child = randomUUID().toUpperCase();
+    for (const id of [parent, child]) await database.insert('BaseItems',
+      item(id, 'Movies.Movie', { IsFolder: false, MediaType: 'Video' }));
+    await database.withConnection(async session => {
+      const [primary] = await session.rows('BaseItems', { where: { Id: parent } });
+      const [alternate] = await session.rows('BaseItems', { where: { Id: child } });
+      async function observe(baseRows: object[], includeLinkGraph = true) {
+        const query = session.client.query;
+        let statements = 0;
+        session.client.query = async <Row extends object>(...args: PostgresQueryArguments) => {
+          const sql = typeof args[0] === 'string' ? args[0] : args[0].text;
+          if (sql.includes('"LinkedChildren"')) statements++;
+          return query<Row>(...args);
+        };
+        try {
+          const state = await loadLibrary(session, {}, { baseRows, includeLinkGraph });
+          try {
+            return { statements, parents: [...state.hasStoredLinks.entries()],
+              links: state.links.map(link => [link.ParentId, link.ChildId, link.ChildType]) };
+          } finally { await state.dispose({ session }); }
+        } finally { session.client.query = query; }
+      }
+      const empty = { statements: 1, parents: [[key(parent), false], [key(child), false]], links: [] };
+      assert.deepEqual(await observe([primary, alternate]), empty);
+      await session.insert('LinkedChildren', { ParentId: parent, SortOrder: 0, ChildType: 3, ChildId: child });
+      const links = [[parent, child, 3]];
+      assert.deepEqual(await observe([primary]), { statements: 2, parents: [[key(parent), true]], links });
+      assert.deepEqual(await observe([alternate]), { statements: 2, parents: [[key(child), false]], links });
+      assert.deepEqual(await observe([primary, alternate]),
+        { statements: 3, parents: [[key(parent), true], [key(child), false]], links });
+      assert.equal(await session.deleteWhere('LinkedChildren', { ParentId: parent }), 1n);
+      assert.deepEqual(await observe([primary, alternate]), empty);
+      await session.insert('LinkedChildren', { ParentId: parent, SortOrder: 0, ChildType: 0, ChildId: child });
+      assert.deepEqual(await observe([{ ...primary, Id: key(parent) }], false),
+        { statements: 1, parents: [[key(parent), true]], links: [] });
+    });
   });
 
 test('real PostgreSQL page graphs follow N-format PrimaryVersionId from a D-format primary',

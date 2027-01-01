@@ -12,7 +12,7 @@ import { deserializeNativeItemData } from './native-item-data.js';
 import { isNativeItemEntity, nativeItemDescriptor, acquireNativeItemLinkOwner } from './native-item-entity.js';
 import { imageTypes } from '../metadata/image-paths.js';
 import { quoteIdentifier as q } from '../database/model.js';
-import { nativeTextBytes,decodeNativeTextBytes } from '../database/native-text.js';
+import { nativeTextBytes } from '../database/native-text.js';
 import { nativeTextSql } from '../database/native-text-sql.js';
 import { loadPostgresScopedUserData } from '../database/postgres-persistence-query.js';
 import { failureProperty } from '../core/operation-failure.js';
@@ -38,6 +38,7 @@ declare module '../database/postgres-contracts.js' {
 }
 type LibraryRelation = keyof LibraryReadableTables | 'BaseItemTrailerTypes' | 'BaseItemImageInfos' | 'ItemValuesMap' | 'PeopleBaseItemMap' | 'UserData';
 type LibraryRelations = Partial<Record<LibraryRelation, boolean>>;
+type ScopedRelations = LibraryRelations & { storedParents: string[]; incomingVersions: boolean };
 type LibraryReadDatabase = Pick<PostgresDatabase, 'dialect' | 'schemaName' | 'controlSchema' | 'client' | 'rows' | 'connectionSession' | 'inTransaction'>;
 type MappingOptions = {
   skipDeserialization?: boolean;
@@ -292,11 +293,25 @@ export async function loadLibrary<Database extends LibraryReadDatabase>(db: Data
   const relationTables: LibraryRelation[] = ['BaseItemProviders', 'AncestorIds', 'BaseItemMetadataFields', 'BaseItemTrailerTypes',
     'BaseItemImageInfos', 'ItemValuesMap', 'PeopleBaseItemMap'];
   if (includeUserData) relationTables.push('UserData');
-  const relationPresence: LibraryRelations = scopedIds.length ? (await db.client.query<LibraryRelations>({
+  // Every playback fragment gets a fresh scope. Observe links on that same
+  // round trip, including incoming versions whose parent is outside the scope.
+  // Legacy box sets check normalized parent IDs for every kind of stored link.
+  const sql = nativeTextSql(db.schemaName), table = `${q(db.schemaName)}.${q('LinkedChildren')}`;
+  const { storedParents, incomingVersions, ...relationPresence }: ScopedRelations = scopedIds.length ? (await db.client.query<ScopedRelations>({
     text: `SELECT ${relationTables.map(name => `EXISTS (SELECT 1 FROM ${q(db.schemaName)}.${q(name)}
-      WHERE "ItemId"=ANY($1::bytea[])) AS ${q(name)}`).join(',')}`,
+      WHERE "ItemId"=ANY($1::bytea[])) AS ${q(name)}`).join(',')},
+      ARRAY(SELECT ${sql.guidKey('source.id')} FROM unnest($1::bytea[]) source(id)
+        WHERE EXISTS(SELECT 1 FROM ${table} link WHERE ${sql.guidKey('link."ParentId"')}=${sql.guidKey('source.id')})) AS "storedParents",
+      ${includeLinkGraph ? `EXISTS(SELECT 1 FROM ${table} link
+        WHERE link."ChildId"=ANY($1::bytea[]) AND link."ChildType" IN (2,3))` : 'FALSE'} AS "incomingVersions"`,
     values: [scopedIds.map(nativeTextBytes)], ...(signal && { signal }),
-  })).rows[0] : {};
+  })).rows[0] : { storedParents: [], incomingVersions: false };
+  const parentsWithLinks = new Set(storedParents);
+  const hasStoredLinks = new Map<string, boolean>();
+  for (const id of scopedIds) {
+    const key = idKey(id);
+    hasStoredLinks.set(key, parentsWithLinks.has(key));
+  }
   const itemScope = { whereIn: { ItemId: scopedIds }, ...(signal && { signal }) };
   const providers = relationPresence.BaseItemProviders ? await db.rows('BaseItemProviders', itemScope) : [];
   for (const row of providers) {
@@ -308,9 +323,9 @@ export async function loadLibrary<Database extends LibraryReadDatabase>(db: Data
   const parents = relationPresence.AncestorIds ? await db.rows('AncestorIds', itemScope) : [];
   // Folder membership always stays in its SQL relation. The in-memory graph
   // carries only the separate video-version relation consumed by video APIs.
-  let links = !includeLinkGraph || !scopedIds.length ? []
+  let links = !includeLinkGraph || !parentsWithLinks.size ? []
     : await db.rows('LinkedChildren', { whereIn: { ParentId: scopedIds, ChildType: [2, 3] }, ...(signal && { signal }) });
-  if (includeLinkGraph && scopedIds.length) {
+  if (incomingVersions) {
     const incoming = await db.rows('LinkedChildren', { whereIn: { ChildId: scopedIds, ChildType: [2, 3] }, ...(signal && { signal }) });
     links = [...new Map([...links, ...incoming].map(row => [`${idKey(row.ParentId)}\0${row.SortOrder}`, row])).values()];
   }
@@ -356,15 +371,6 @@ export async function loadLibrary<Database extends LibraryReadDatabase>(db: Data
     if (descriptor.family === 'video') item.LinkedAlternateVersions = itemLinks.filter(row => row.Type === 3);
   }
   let disposed = false;
-  const hasStoredLinks = new Map<string, boolean>();
-  if (scopedIds.length) {
-    const sql = nativeTextSql(db.schemaName), table = `${q(db.schemaName)}.${q('LinkedChildren')}`;
-    const { rows } = await db.client.query<{ id: unknown; present: boolean }>({
-      text: `SELECT source.id,EXISTS(SELECT 1 FROM ${table} link WHERE ${sql.guidKey('link."ParentId"')}=${sql.guidKey('source.id')}) AS present
-        FROM unnest($1::bytea[]) source(id)`, values: [scopedIds.map(nativeTextBytes)], signal,
-    });
-    for (const row of rows) hasStoredLinks.set(idKey(decodeNativeTextBytes(row.id, 'runtime')), row.present);
-  }
   const state: LibraryState<Database> = { items, byId, parents, links, hasStoredLinks, db, transientUserRoot, userRootId,
     relationPresence, repositoryUserDataRows: userData,
     loadAllRepositoryUserData: () => loadPostgresScopedUserData(db, scopedIds),
