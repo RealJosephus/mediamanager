@@ -41,8 +41,9 @@ import { readJellyfinLibraryOptions, reconcileJellyfinLibraryRemovals, writeJell
 import { markerProviderId, readMarkers, reserveChapterIndexes, writeMarker } from '../../src/migration/emby/chapter-markers.js';
 import { exchangeFixture, exchangeId, stoppedEmby, withCatalog } from './emby-exchange-fixture.ts';
 
-if (process.platform !== 'win32' && process.getuid?.() !== 0) {
-  test('stopped read-only Emby WAL catalogs need no sidecar or catalog copy and reject pending transactions', async t => {
+test('stopped Emby catalogs reject pending transactions on writable and read-only volumes', async t => {
+  const permissions = process.platform !== 'win32' && process.getuid?.() !== 0;
+  for (const readOnly of permissions ? [false, true] : [false]) {
     const fixture = await exchangeFixture(t);
     fixture.emby.prepare('INSERT INTO accounts.LocalUsersv2 VALUES(?,?,?)').run(1, toBlob(exchangeId(1)),
       JSON.stringify({ Name: 'Owner', Policy: { IsAdministrator: true, IsDisabled: false } }));
@@ -56,27 +57,41 @@ if (process.platform !== 'win32' && process.getuid?.() !== 0) {
       try { assert.equal(db.prepare('PRAGMA journal_mode=WAL').get()!.journal_mode, 'wal'); }
       finally { db.close(); }
     }
-    const before = await inventory(root);
-    await fs.chmod(data, 0o500);
+    if (readOnly) await fs.chmod(data, 0o500);
     try {
+      const before = await inventory(root);
       const reader = await stoppedEmbyReader(root);
-      assert.match(reader.library, /immutable=1$/);
-      assert.match(reader.users, /immutable=1$/);
+      assert.equal(reader.library.endsWith('immutable=1'), readOnly);
+      assert.equal(reader.users.endsWith('immutable=1'), readOnly);
       const inspection = await inspectEmby(root, true);
       assert.equal(inspection.embyAccounts?.[0]?.name, 'Owner');
       assert.deepEqual((await embyLibraryMounts(root)).mounts.map(row => row.identityRoot), ['/films']);
-      assert.deepEqual(await inventory(root), before);
-      await fs.chmod(data, 0o700);
-      const journal = path.join(data, 'users.db-wal');
-      await writeFile(journal, 'pending');
-      await fs.chmod(data, 0o500);
+      await reader.verify();
+      const after = await inventory(root);
+      if (readOnly) assert.deepEqual(after, before);
+      for (const name of ['data/users.db', 'data/library.db']) assert.equal(after.members[name], before.members[name]);
+      for (const suffix of ['users.db-wal', 'library.db-journal']) {
+        if (readOnly) await fs.chmod(data, 0o700);
+        const journal = path.join(data, suffix);
+        await writeFile(journal, 'pending');
+        if (readOnly) await fs.chmod(data, 0o500);
+        await assert.rejects(reader.verify(), EmbyRecoveryRequired);
+        await assert.rejects(inspectEmby(root, true), EmbyRecoveryRequired);
+        await assert.rejects(embyLibraryMounts(root), EmbyRecoveryRequired);
+        assert.equal(await readFile(journal, 'utf8'), 'pending');
+        if (readOnly) await fs.chmod(data, 0o700);
+        await fs.unlink(journal);
+      }
+      if (readOnly) await fs.chmod(data, 0o500);
+      await reader.verify();
+      if (readOnly) await fs.chmod(data, 0o700);
+      const accounts = path.join(data, 'users.db');
+      await fs.rename(accounts, accounts + '.previous');
+      await fs.copyFile(accounts + '.previous', accounts);
       await assert.rejects(reader.verify(), EmbyRecoveryRequired);
-      await assert.rejects(inspectEmby(root, true), EmbyRecoveryRequired);
-      await assert.rejects(embyLibraryMounts(root), EmbyRecoveryRequired);
-      assert.equal(await readFile(journal, 'utf8'), 'pending');
-    } finally { await fs.chmod(data, 0o700); }
-  });
-}
+    } finally { if (readOnly) await fs.chmod(data, 0o700); }
+  }
+});
 
 test('only the untouched empty startup playlist root is absent from the Emby exchange', async t => {
   const { jellyfin, issues, readJellyfin } = await exchangeFixture(t);

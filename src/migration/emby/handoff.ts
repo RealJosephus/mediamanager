@@ -47,11 +47,14 @@ export class EmbyRecoveryRequired extends Error {}
 // SQLite can create an empty WAL and a shared-memory index on an ordinary
 // read. Neither contains a committed transaction. A nonempty WAL or
 // rollback journal must be reconciled by the native installation.
-export async function assertStoppedEmby(root: string) {
+export async function assertStoppedEmby(root: string, mountsOnly = false) {
   const data = await directory(path.join(root, 'data'));
   const generation = [];
   for (const name of ['library.db', 'users.db']) {
     const file = path.join(data, name);
+    // A standalone library is sufficient to discover mounts. If a user
+    // catalog is present, it must belong to the same stopped generation.
+    if (mountsOnly && name === 'users.db' && !await exists(file)) continue;
     const info = await lstat(file, { bigint: true });
     if (!info.isFile() || !info.size || info.nlink !== 1n)
       throw new Error('Use an ordinary stopped Emby catalog without hard links.');
@@ -70,21 +73,22 @@ export async function assertStoppedEmby(root: string) {
 // A clean WAL-mode database on a read-only bind mount cannot create
 // SQLite's shared-memory index. Only use immutable reads after ruling out
 // uncheckpointed changes in BOTH catalogs. Recheck the pair after closing.
-export async function stoppedEmbyReader(root: string) {
+export async function stoppedEmbyReader(root: string, mountsOnly = false) {
   const data = path.join(root, 'data');
-  let generation: string | undefined;
+  const generation = await assertStoppedEmby(root, mountsOnly);
+  let immutable = false;
   try { await access(data, constants.W_OK); }
   catch (error) {
     if (!['EACCES', 'EROFS', 'EPERM'].includes(String(failureProperty(error, 'code')))) throw error;
-    generation = await assertStoppedEmby(root);
+    immutable = true;
   }
   const filename = (name: string) => {
     const file = path.join(data, name);
-    return generation ? pathToFileURL(file).href + '?mode=ro&immutable=1' : file;
+    return immutable ? pathToFileURL(file).href + '?mode=ro&immutable=1' : file;
   };
   return { library: filename('library.db'), users: filename('users.db'), async verify() {
-    if (generation && await assertStoppedEmby(root) !== generation)
-      throw new EmbyRecoveryRequired('The read-only Emby catalogs changed. Stop the other server and review again.');
+    if (await assertStoppedEmby(root, mountsOnly) !== generation)
+      throw new EmbyRecoveryRequired('The Emby catalogs changed. Stop the other server and review again.');
   } };
 }
 

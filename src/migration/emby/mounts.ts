@@ -17,7 +17,7 @@ export async function embyLibraryMounts(root: string) {
   const libraries = path.join(root, 'root', 'default'),
     mounts = new Map<string, PortableMount>();
   const paths: unknown[] = [];
-  const reader = await stoppedEmbyReader(root);
+  const reader = await stoppedEmbyReader(root, true);
   const db = new DatabaseSync(reader.library, { readOnly: true, allowExtension: false });
   try {
     db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON');
