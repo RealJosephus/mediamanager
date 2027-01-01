@@ -35,6 +35,9 @@ Run instance-send first without the four delivery options to review.
 // A receiver can exhaust its volume after accepting the manifest. SSH
 // forwards this status even if the remaining binary input is cut short.
 function reportReceiverFailure(error: unknown): never {
+  // The sender may be waiting for our manifest reply with its pipe open.
+  // Release the pending stdin reader so SSH can deliver EOF and our status.
+  process.stdin.destroy();
   if (migrationWriteFailure(error) === 'storage-full') {
     throw cliError('RECEIVER_SPACE', 'Insufficient space on the receiving volume.', databaseCliExitCodes.receiverSpace, error);
   }

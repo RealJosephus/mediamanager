@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -12,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { PostgresDatabase } from '../../src/database/postgres.js';
 import { exists, fileHash } from '../../src/migration/emby/files.js';
 import { bindMetadataVolume, metadataVolumeIdentity, metadataVolumeMarker } from '../../src/migration/metadata-volume.js';
+import { databaseCliExitCodes } from '../../tools/database/cli-common.ts';
 import { Input, inventoryDigest, line, mainCatalog, member, send, type InstanceGreeting } from '../../tools/database/instance-channel.ts';
 import { receiveInstance } from '../../tools/database/instance-receiver.ts';
 import { sendInstance } from '../../tools/database/instance-sender.ts';
@@ -19,6 +21,42 @@ import { prepareInstance } from '../../tools/database/prepare-instance.ts';
 import { dropPostgresTestDatabase, postgresTestConnectionString } from '../database/postgres-fixture.ts';
 
 export const requiredValidationServices = ['postgres'];
+
+const command = fileURLToPath(new URL('../../tools/database/stream-jellyfin.ts', import.meta.url));
+
+// Keep stdin open exactly as the SSH peer does while waiting for a reply.
+// The receiver must release the pipe itself, retaining its own exit status.
+async function expectRefusal(args: string[], reason: RegExp, submit: (input: Input, pipe: Writable) => Promise<void>) {
+  const child = spawn(process.execPath, [command, ...args], { windowsHide: true, timeout: 15000, killSignal: 'SIGKILL' });
+  const closed = once(child, 'close');
+  let diagnostics = '';
+  child.stderr.setEncoding('utf8').on('data', chunk => { diagnostics += chunk; });
+  child.stdin.on('error', () => {});
+  const input = new Input(child.stdout);
+  try {
+    await submit(input, child.stdin);
+    assert.ok(await input.eof());
+    const [code, signal] = await closed;
+    assert.equal(signal, null);
+    assert.equal(code, databaseCliExitCodes.unexpected);
+    assert.match(diagnostics, reason);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await closed;
+  }
+}
+
+test('the SSH database receiver rejects a bad header without waiting for the sender to close', async t => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), 'mm-refusal-')));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const serverId = randomUUID(), output = path.join(root, 'jellyfin.db');
+  await expectRefusal(['receiver', '--expect-server-id', serverId, '--output', output],
+    /Invalid or incomplete Jellyfin database stream/, async (input, pipe) => {
+      assert.equal((await input.record()).serverId, serverId);
+      await line(pipe, ['wrong header']);
+    });
+  assert.equal(await exists(output), false);
+});
 
 test('a remote instance never accepts a path outside the reviewed roots or reserves an impossible transfer', async t => {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'mm-receiver-')));
@@ -112,14 +150,19 @@ test('Jellyfin instance delivery resumes verified files and the catalog, and nev
   const inode = (await lstat(saved, { bigint: true })).ino;
   await writeFile(saved, Buffer.alloc(original.length, 48));
   await assert.rejects(attempt(), /instance transfer/);
+  const receiverArgs = ['instance-receiver', '--expect-server-id', serverId, '--libraries', libraries, '--output', output];
+  await expectRefusal(receiverArgs, /Invalid or interrupted instance transfer/, async (input, pipe) => {
+    const greeting = await input.record() as InstanceGreeting;
+    assert.ok(greeting.partial);
+    await assert.rejects(sendInstance(greeting, source, database, input, pipe), /Invalid or interrupted instance transfer/);
+  });
+  assert.equal(await exists(target), false);
   assert.deepEqual(await readFile(saved), Buffer.alloc(original.length, 48));
   await writeFile(saved, original);
 
   // Kill the actual receiver after it has consumed the SQL header. Keep the
   // pipe open so a graceful rollback cannot clean its staging files for us.
-  const command = fileURLToPath(new URL('../../tools/database/stream-jellyfin.ts', import.meta.url));
-  const child = spawn(process.execPath, [command, 'instance-receiver', '--expect-server-id', serverId,
-    '--libraries', libraries, '--output', output], { windowsHide: true, timeout: 45000, killSignal: 'SIGKILL' });
+  const child = spawn(process.execPath, [command, ...receiverArgs], { windowsHide: true, timeout: 45000, killSignal: 'SIGKILL' });
   const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
   child.stderr.resume();
   child.stdin.on('error', () => {});
