@@ -41,7 +41,10 @@ async function catalog(db: BackupDatabase): Promise<CatalogLayout> {
 const qualified = (row: RelationName) => q(row.schema) + '.' + q(row.name);
 const tableFile = (index: number) => 'Database/' + index + '.ndjson';
 const localControlState = (db: BackupDatabase) => q(db.controlSchema) + '.state';
-const localKeys = "('schemaCreation', 'lastBackupRestore', 'lastBackupRestoreRequest')";
+// A backup carries account data and channel preferences. It cannot confer
+// the stopped writer's authority or enroll another setup for local recovery.
+const localKeys = "('schemaCreation', 'lastBackupRestore', 'lastBackupRestoreRequest', " +
+  "'localHandoffPreferences:v1', 'embyHandoff', 'jellyfinHandoff')";
 const isControlState = (db: BackupDatabase, table: RelationName) => table.schema === db.controlSchema && table.name === 'state';
 
 export async function captureBackupSnapshot<Inventory>(db: BackupDatabase, save: SaveBackupPayload, snapshotFiles: () => Inventory) {

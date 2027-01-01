@@ -12,6 +12,8 @@ import { grantPreferences, preferenceStorage, restorePreferences, reviewPreferen
   sealPreferences } from '../../tools/database/handoff-preferences.ts';
 import { createPostgresTestDatabase, postgresTestConnectionString, postgresTestRow } from '../database/postgres-fixture.ts';
 
+export const requiredValidationServices = ['postgres'];
+
 test('a local handoff restores only the same users and channels and rejects changed or copied state',
   { skip: !postgresTestConnectionString }, async t => {
   const connection = postgresTestConnectionString!;

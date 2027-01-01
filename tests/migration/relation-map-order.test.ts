@@ -5,7 +5,7 @@ import { failureProperty } from '../../src/core/operation-failure.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createWriteStream } from 'node:fs';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -91,6 +91,10 @@ test('initial PostgreSQL backups preserve relation order and reject incomplete c
   const source = seed(t), pg = await createPostgresTestDatabase(t, 'map_order');
   await transferDatabase(source, pg, { instanceBinding: binding, batchSize: 1 });
   const receipt = await pg.readTransferReceipt();
+  const local = ['localHandoffPreferences:v1', 'embyHandoff', 'jellyfinHandoff'];
+  for (const key of local) await pg.setState(key, 'local-only');
+  const preference = 'liveTvChannelNoGuide:' + itemId.replaceAll('-', '');
+  await pg.setState(preference, 'true');
   const directory = await mkdtemp(path.join(os.tmpdir(), 'mm-map-backup-')), payloads = new Map<string, string>();
   t.after(() => rm(directory, { recursive: true, force: true }));
   await pg.transaction(db => captureBackupDatabase(db, async (member, chunks) => {
@@ -100,6 +104,15 @@ test('initial PostgreSQL backups preserve relation order and reject incomplete c
     return (await stat(destination)).size;
   }), { readOnly: true });
   const archive = JSON.parse(await readFile(payloads.get('Database/catalog.json')!, 'utf8'));
+  const index = archive.layout.tables.findIndex((table: { name: string }) => table.name === 'state');
+  const control = payloads.get('Database/' + index + '.ndjson')!;
+  const saved = await readFile(control, 'utf8');
+  assert.ok(saved.includes(preference));
+  for (const key of local) assert.ok(!saved.includes(key));
+  // Legacy or foreign archives may still contain these rows. The loader
+  // must reject their authority even when replacing the original schema.
+  await appendFile(control, JSON.stringify(local.map(key => ({ key, value: 'another-installation' }))) + '\n');
+  await pg.setState(preference, 'false');
   const reopened = await PostgresDatabase.open({ connectionString: postgresTestConnectionString, schema: pg.schemaName });
   t.after(() => reopened.close());
   const incomplete = structuredClone(archive);
@@ -107,6 +120,8 @@ test('initial PostgreSQL backups preserve relation order and reject incomplete c
   await assert.rejects(reopened.transaction(db => restoreBackupDatabase(db, payloads, incomplete)),
     /does not match the active PostgreSQL schema/u);
   await reopened.transaction(db => restoreBackupDatabase(db, payloads, archive));
+  assert.equal(await reopened.getState(preference), 'true');
+  for (const key of local) assert.equal(await reopened.getState(key), undefined);
   assert.deepEqual(await reopened.readTransferReceipt(), receipt);
   await transferDatabase(source, reopened, { instanceBinding: binding, batchSize: 1 });
   const sqlite = new SqliteDatabase(':memory:', { create: true });
