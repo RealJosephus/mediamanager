@@ -3,10 +3,28 @@ import { constants as fsConstants } from 'node:fs';
 import { access, lstat, open, readdir } from 'node:fs/promises';
 import { failureProperty } from '../core/operation-failure.js';
 import { matchesVobSubCompanion } from '../playback/subtitle-source.js';
+import { resolveMountIdentity, type PortablePathStyle } from '../storage/portable-mount-contract.js';
 import { identityPathStyle } from '../storage/uri.js';
 import { directory } from './emby/files.js';
 
-export interface ReviewedLibrary { identityRoot: string; root: string }
+export interface ReviewedLibrary { identityRoot: string; root: string | null; caseSensitive?: boolean }
+export type LibraryReview = { identityRoot: string; root: string; directoryId?: string; caseSensitive?: boolean };
+type AssetMount = ReviewedLibrary & { caseSensitive: boolean; pathStyle: PortablePathStyle };
+
+// Keep unavailable identities in the plan without granting file access.
+// Filtering them out would let stale files on an ancestor pass the review.
+export function reviewedLibraries(folders: readonly LibraryReview[]): ReviewedLibrary[] {
+  return folders.map(({ identityRoot, root, directoryId, caseSensitive }) =>
+    ({ identityRoot, root: directoryId ? root : null, caseSensitive }));
+}
+
+export function assetMounts(libraries: readonly ReviewedLibrary[]): AssetMount[] {
+  return libraries.map(({ identityRoot, root, caseSensitive }) => {
+    const pathStyle = identityPathStyle(identityRoot);
+    if (pathStyle === 'uri') throw new Error('An asset mount requires a filesystem identity.');
+    return { identityRoot, root, pathStyle, caseSensitive: caseSensitive ?? pathStyle !== 'windows' };
+  });
+}
 export const pathApi = (value: string) => identityPathStyle(value) === 'windows' ? path.win32 : path.posix;
 export function relativeTo(root: string, value: unknown) {
   const api = pathApi(root);
@@ -48,30 +66,27 @@ export async function hasSubtitleCompanion(filename: string): Promise<boolean> {
 // A file beside a movie can stay on its existing read-only media mount.
 // Only use a physical path selected by the operator, never a path from SQLite
 // directly. Walk the components so a link cannot redirect the check.
-export async function mountedAsset(libraries: readonly ReviewedLibrary[], identity: string, stream?: Record<string, unknown>,
+export async function mountedAsset(libraries: readonly AssetMount[], identity: string, stream?: Record<string, unknown>,
   protectedDatabase?: { dev: bigint; ino: bigint }) {
-  for (const { identityRoot, root } of libraries) {
-    const name = relativeTo(identityRoot, identity);
-    if (!name) continue;
-    const parts = name.split('/');
-    if (parts.some(part => !part || part === '.' || part === '..' || /[:\\\0]/u.test(part))) return 'missing';
-    try {
-      let folder = await directory(root);
-      for (const part of parts.slice(0, -1)) {
-        folder = path.join(folder, part);
-        if (!(await lstat(folder)).isDirectory()) return 'missing';
-      }
-      const file = path.join(folder, parts[parts.length - 1]);
-      const entry = await lstat(file, { bigint: true });
-      // Closing another descriptor of a reserved SQLite inode breaks POSIX locks.
-      if (!entry.isFile() || protectedDatabase && entry.dev === protectedDatabase.dev && entry.ino === protectedDatabase.ino) return 'missing';
-      const handle = await open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
-      try { if (!(await handle.stat()).isFile()) return 'missing'; }
-      finally { await handle.close(); }
-      const pair = stream && companionSubtitle(file, stream);
-      if (pair && !await hasSubtitleCompanion(pair)) return 'unpaired';
-      return 'mounted';
-    } catch { return 'missing'; }
-  }
-  return undefined;
+  try {
+    const resolved = resolveMountIdentity(identity, libraries);
+    if (!resolved) return undefined;
+    const { mount: { root }, segments: parts } = resolved;
+    if (!root || !parts.length || parts.some(part => !part || part === '.' || part === '..' || /[:\\\0]/u.test(part))) return 'missing';
+    let folder = await directory(root);
+    for (const part of parts.slice(0, -1)) {
+      folder = path.join(folder, part);
+      if (!(await lstat(folder)).isDirectory()) return 'missing';
+    }
+    const file = path.join(folder, parts[parts.length - 1]);
+    const entry = await lstat(file, { bigint: true });
+    // Closing another descriptor of a reserved SQLite inode breaks POSIX locks.
+    if (!entry.isFile() || protectedDatabase && entry.dev === protectedDatabase.dev && entry.ino === protectedDatabase.ino) return 'missing';
+    const handle = await open(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    try { if (!(await handle.stat()).isFile()) return 'missing'; }
+    finally { await handle.close(); }
+    const pair = stream && companionSubtitle(file, stream);
+    if (pair && !await hasSubtitleCompanion(pair)) return 'unpaired';
+    return 'mounted';
+  } catch { return 'missing'; }
 }

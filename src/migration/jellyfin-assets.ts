@@ -4,7 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { quoteIdentifier } from '../database/model.js';
 import { decodeNativeTextBytes } from '../database/native-text.js';
 import type { PostgresDatabase } from '../database/postgres.js';
-import { assetIdentity, mountedAsset, type ReviewedLibrary } from './mounted-asset.js';
+import { identityPathStyle } from '../storage/uri.js';
+import { assetIdentity, assetMounts, companionSubtitle, mountedAsset, reviewedLibraries, type LibraryReview } from './mounted-asset.js';
 
 export class MissingJellyfinAsset extends Error {
   readonly reference?: string;
@@ -12,14 +13,15 @@ export class MissingJellyfinAsset extends Error {
     super(message);
     // The local administrator can use the library path to distinguish two
     // different poster.jpg files. Never expose a URL, query or control code.
-    if (value && value.length <= 2048 && !/[\u0000-\u001f\u007f?#]|^[a-z][a-z0-9+.-]+:|[@]/iu.test(value)) this.reference = value;
+    if (value && value.length <= 2048 && identityPathStyle(value) !== 'uri' &&
+        !/[\u0000-\u001f\u007f?#@]|:\/\//u.test(value)) this.reference = value;
   }
 }
 
 type Roots = {
   metadata: string; metadataIdentity: string;
   programData: string; programDataIdentity: string;
-  folders: readonly (ReviewedLibrary & { directoryId?: string })[];
+  folders: readonly LibraryReview[];
 };
 
 function references(schema?: string) {
@@ -38,13 +40,13 @@ function references(schema?: string) {
 // files under operator-approved roots, never a network path supplied by a row.
 function reviewer(roots: Roots, inode?: { dev: bigint; ino: bigint }) {
   const { metadata, programData, folders } = roots;
-  const mounts = [
+  const mounts = assetMounts([
     { identityRoot: roots.metadataIdentity, root: metadata },
     { identityRoot: metadata, root: metadata },
     { identityRoot: roots.programDataIdentity, root: programData },
     { identityRoot: programData, root: programData },
-    ...folders.filter(folder => folder.directoryId),
-  ];
+    ...reviewedLibraries(folders),
+  ]);
   return async (rows: Iterable<Record<string, unknown>>) => {
     for (const row of rows) {
       if (row.file == null || row.file === '') continue;
@@ -60,7 +62,11 @@ function reviewer(roots: Roots, inode?: { dev: bigint; ino: bigint }) {
           identity = path.join(token[1].toLowerCase() === 'metadatapath' ? metadata : path.join(programData, 'data'), ...parts);
         }
         const stream = row.kind === 'external stream' ? { Codec: row.codec } : undefined;
-        if (await mountedAsset(mounts, identity, stream, inode) !== 'mounted') throw missing(token ? value : identity);
+        const status = await mountedAsset(mounts, identity, stream, inode);
+        if (status !== 'mounted') {
+          const file = token ? value : identity;
+          throw missing(status === 'unpaired' && stream ? companionSubtitle(file, stream) ?? file : file);
+        }
       }
     }
   };

@@ -11,7 +11,7 @@ import { ordinalIgnoreCaseKey } from '../../storage/ordinal-comparer.js';
 import { rebaseSystemConfiguration } from '../instance-system-configuration.js';
 import { cloneDirectory, directory, exists, fileHash, inside, makeWritableTree } from './files.js';
 import { failureProperty } from '../../core/operation-failure.js';
-import { assetIdentity, companionSubtitle, hasSubtitleCompanion, mountedAsset, pathApi, relativeTo, type ReviewedLibrary } from '../mounted-asset.js';
+import { assetIdentity, assetMounts, companionSubtitle, hasSubtitleCompanion, mountedAsset, pathApi, relativeTo, type ReviewedLibrary } from '../mounted-asset.js';
 export { assetIdentity, type ReviewedLibrary } from '../mounted-asset.js';
 import type { ExchangeChange, ExchangeEndpoint, ExchangeEntry, ExchangeReport, ExchangeRow, ExchangeRows } from './exchange-contracts.js';
 
@@ -300,6 +300,8 @@ export async function projectAssetRows(rows: ExchangeRows, assets: AssetProjecti
     paths = { ...remembered },
     changes = store ? catalogList<ExchangeChange>(store) : [] as ExchangeChange[];
   const libraryRoots = new Set(assets.libraryRoots ?? []);
+  const libraries = assetMounts(assets.reviewedLibraries ?? []);
+  const artwork = assetMounts([{ identityRoot: assets.directory, root: assets.directory }]);
   for (const [key, row] of rows) {
     if (
       key.startsWith('item/') &&
@@ -390,12 +392,13 @@ export async function projectAssetRows(rows: ExchangeRows, assets: AssetProjecti
             report('missing', 'item', key.slice(5), field, 'referenced file unavailable in ' + root.id + ': ' + name);
         }
         if (rel == null && Object.hasOwn(paths, identity)) rel = paths[identity];
-        if (rel == null && !location && assets.reviewedLibraries?.length) {
-          const mounted = await mountedAsset(assets.reviewedLibraries, identity, field === 'Streams' ? sub : undefined);
+        if (rel == null && !location && libraries.length) {
+          const mounted = await mountedAsset(libraries, identity, field === 'Streams' ? sub : undefined);
           if (mounted) {
             if (mounted !== 'mounted') {
-              report('missing', 'item', key.slice(5), field, (mounted === 'unpaired'
-                ? 'paired subtitle unavailable: ' : 'referenced file unavailable on media mount: ') + identity);
+              report('missing', 'item', key.slice(5), field, mounted === 'unpaired'
+                ? 'paired subtitle unavailable: ' + companionSubtitle(identity, sub)
+                : 'referenced file unavailable on media mount: ' + identity);
               projected.push(sub);
             } else {
               if (raw !== identity && !fields.includes(field)) fields.push(field);
@@ -417,8 +420,7 @@ export async function projectAssetRows(rows: ExchangeRows, assets: AssetProjecti
           throw new Error('Invalid relative metadata asset: ' + rel);
         const targetPath = '%MetadataPath%' + path.sep + rel.split('/').join(path.sep);
         if (assets.handoff) {
-          const root = assets.directory;
-          const status = await mountedAsset([{ root, identityRoot: root }], path.join(root, rel), field === 'Streams' ? sub : undefined);
+          const status = await mountedAsset(artwork, path.join(assets.directory, rel), field === 'Streams' ? sub : undefined);
           if (status !== 'mounted') report('missing', 'item', key.slice(5), field, status === 'unpaired'
             ? 'paired subtitle unavailable: ' + companionSubtitle(rel, sub) : rel);
         } else if (!(await lstat(path.join(assets.directory, rel)).then(stat => stat.isFile(), (error: unknown) => {

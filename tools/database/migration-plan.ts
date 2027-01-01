@@ -8,6 +8,7 @@ import { PostgresDatabase } from '../../src/database/postgres.js';
 import { clrTrim } from '../../src/metadata/whitespace.js';
 import { equalsIgnoreCase } from '../../src/users/native.js';
 import { localFolders, mediaFoldersUnchanged } from '../../src/migration/library-storage-plan.js';
+import { reviewedLibraries } from '../../src/migration/mounted-asset.js';
 import { exchangeMetadataRoot, metadataDirectory } from '../../src/migration/emby/assets.js';
 import { inspectExchangeInput, inspectMetadata } from '../../src/migration/metadata-inventory.js';
 import { metadataVolumeIdentity, metadataVolumeMarker } from '../../src/migration/metadata-volume.js';
@@ -643,9 +644,7 @@ export async function executeMigration(args: MigrationOptions, original: Input, 
         ? Number((await inspectInstanceConfiguration(args['--instance']!)).networkConfiguration?.InternalHttpPort) : undefined;
       if (initialHttpPort !== undefined && (!Number.isInteger(initialHttpPort) || initialHttpPort < 1 || initialHttpPort > 65535))
         reject('port');
-      const mounts = plan.storage?.folders.filter(folder => folder.status === 'readable' && folder.directoryId)
-        .map(({ identityRoot, root }) => ({ identityRoot, root }))
-        .sort((a, b) => b.identityRoot.length - a.identityRoot.length);
+      const mounts = reviewedLibraries(plan.storage?.folders ?? []);
       if ('handoffDigest' in plan && plan.handoffDigest && plan.handoffDigest !== await handoffDigest(plan.source)) reject('changed');
       const result = await runEmby(direction === 'from-emby' ? 'import' : 'export', command, variables,
         { adminVerifier, reviewedAdministrators, initialHttpPort, reviewedInputs: plan.files, afterDatabaseCommit: recheck,

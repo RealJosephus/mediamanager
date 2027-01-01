@@ -35,6 +35,7 @@ import { exportedSubtitlePolicy } from '../../src/migration/emby/account-policy.
 import { authenticatePassword } from '../../src/core/password.js';
 import { projectStream } from '../../src/library/media-streams.js';
 import { collectAssets, projectAssetRows } from '../../src/migration/emby/assets.js';
+import { reviewedLibraries } from '../../src/migration/mounted-asset.js';
 import { editObjectFields, fromBlob, toBlob } from '../../src/migration/emby/format.js';
 import { inventory, mergeAssets } from '../../src/migration/emby/files.js';
 import { readJellyfinLibraryOptions, reconcileJellyfinLibraryRemovals, writeJellyfinLibraryOptions } from '../../src/migration/emby/libraries.js';
@@ -1605,6 +1606,22 @@ test('reviewed Emby media mounts keep sidecars in place and flag missing, incomp
   assert.deepEqual(mapped.Chapters, row.Chapters);
   await assert.rejects(fs.access(assets.directory), { code: 'ENOENT' });
   for (const name of files) assert.equal(await readFile(path.join(film, name), 'utf8'), name);
+  // The parent still has a full copy. The more specific mount must own
+  // every sidecar, including a relative image and both VobSub files.
+  const child = path.join(directory, 'other-volume');
+  await mkdir(child);
+  const review = async (directoryId?: string) => {
+    issues.length = 0;
+    const libraries = reviewedLibraries([{ root, identityRoot: '/films', directoryId: 'original' },
+      { root: child, identityRoot: '/films/WINTER', caseSensitive: false, directoryId }]);
+    await projectAssetRows(rows, { ...assets, handoff: true, reviewedLibraries: libraries }, report);
+    return [...issues];
+  };
+  await writeFile(path.join(child, 'movie.idx'), 'index');
+  assert.deepEqual(await review('new'), ['missing/Images', 'missing/Chapters', 'missing/Streams']);
+  for (const name of ['poster.jpg', 'chapter.png', 'movie.sub']) await writeFile(path.join(child, name), name);
+  assert.deepEqual(await review(), ['missing/Images', 'missing/Chapters', 'missing/Streams']);
+  assert.deepEqual(await review('reconnected'), []);
   await rm(path.join(film, 'movie.SUB'));
   await rm(path.join(film, 'chapter.png'));
   await mkdir(path.join(film, 'chapter.png'));

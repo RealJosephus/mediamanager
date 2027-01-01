@@ -36,7 +36,7 @@ import { pendingJellyfinLogins, receiveJellyfinDatabase } from '../../src/migrat
 import { fileURLToPath } from 'node:url';
 import { databaseCliExitCodes, reserveStoppedSqlite } from '../../tools/database/cli-common.ts';
 import { migrateInstance } from '../../tools/database/migrate-instance.ts';
-import { verifyJellyfinAssets } from '../../src/migration/jellyfin-assets.js';
+import { MissingJellyfinAsset, verifyJellyfinAssets } from '../../src/migration/jellyfin-assets.js';
 import { describePlan, executeMigration, planMigration, revalidateMigration, reviewFolders, storageRecovery } from '../../tools/database/migration-plan.ts';
 import { describeInstallation, inspectInstallation, installationLocation, InstallationFiles } from '../../tools/database/installation-storage.ts';
 import { accountForCatalogs, readCatalogReceipts } from '../../tools/database/retained-catalogs.ts';
@@ -211,6 +211,45 @@ test('Jellyfin reuse checks virtual artwork, avatars, chapters and VobSub pairs 
   try { changed.prepare('UPDATE Chapters SET ImagePath=?').run('%MetadataPath%/../media/Winter.en.idx'); }
   finally { changed.close(); }
   await assert.rejects(verifyJellyfinAssets(file, roots), /chapter file/u);
+});
+
+test('Jellyfin handoff verifies both subtitle files on the owning volume, even with a complete stale parent', async t => {
+  const work = await realpath(await mkdtemp(path.join(tmpdir(), 'nested-assets-')));
+  t.after(() => rm(work, { force: true, recursive: true }));
+  const parent = path.join(work, 'library'), child = path.join(work, 'mounted');
+  const programData = path.join(work, 'data'), metadata = path.join(work, 'artwork');
+  const stale = path.join(parent, 'Series');
+  await mkdir(stale, { recursive: true });
+  await mkdir(child);
+  const file = path.join(work, 'catalog.db');
+  const db = new DatabaseSync(file);
+  try {
+    db.exec(`CREATE TABLE BaseItems(Id, Path); INSERT INTO BaseItems VALUES (1, 'E:/Media/Series/Winter.mkv');
+      CREATE TABLE MediaStreamInfos(ItemId, Codec, IsExternal, Path);
+      INSERT INTO MediaStreamInfos VALUES (1,'dvdsub',1,'Winter.en.idx');
+      CREATE TABLE BaseItemImageInfos(ItemId, Path);
+      CREATE TABLE Chapters(ItemId, ImagePath);
+      CREATE TABLE ImageInfos(Path);`);
+  } finally { db.close(); }
+  const roots = { metadata, programData, metadataIdentity: metadata, programDataIdentity: programData };
+  const broad = { identityRoot: 'E:/Media', root: parent, directoryId: 'original' };
+  const offline = { identityRoot: 'e:/media/SERIES', root: child };
+  const online = { ...offline, directoryId: 'reconnected' };
+  const check = (folders: (typeof offline & { directoryId?: string })[]) => verifyJellyfinAssets(file, { ...roots, folders });
+  const missing = (suffix: string) => (error: unknown) =>
+    error instanceof MissingJellyfinAsset && error.reference === 'E:\\Media\\Series\\Winter.en.' + suffix;
+  for (const suffix of ['idx', 'sub']) await writeFile(path.join(stale, 'Winter.en.' + suffix), 'stale');
+  await assert.rejects(check([broad, online]), missing('idx'));
+  await writeFile(path.join(child, 'Winter.en.idx'), 'index');
+  await assert.rejects(check([broad, online]), missing('sub'));
+  await assert.rejects(check([online, broad]), missing('sub'));
+  await writeFile(path.join(child, 'Winter.en.SUB'), 'packets');
+  await assert.rejects(check([broad, offline]), missing('idx'));
+  await check([broad, online]);
+  await rm(path.join(stale, 'Winter.en.idx'));
+  await check([broad, online]);
+  for (const url of ['https://example.invalid/track', 'x://host/track', 'E:/track?token=private', 'file:///E:/track'])
+    assert.equal(new MissingJellyfinAsset('missing', url).reference, undefined);
 });
 
 test('a cold handoff survives restart and only the exporting administrator can retrieve its receipt', async t => {

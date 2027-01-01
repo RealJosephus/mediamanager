@@ -137,14 +137,16 @@ function canonicalMount(value: unknown, label = 'portable mount'): PortableMount
   });
 }
 
-function identityKey(value: string, mount: PortableMount) {
+type MountIdentity = Pick<PortableMount, 'identityRoot' | 'caseSensitive' | 'pathStyle'>;
+
+function identityKey(value: string, mount: MountIdentity) {
   const normalized = mount.pathStyle === 'windows'
     ? path.win32.normalize(value.replaceAll('/', '\\'))
     : path.posix.normalize(value);
   return mount.caseSensitive ? normalized : ordinalIgnoreCaseKey(normalized);
 }
 
-function identityWithin(value: string, mount: PortableMount) {
+function identityWithin(value: string, mount: MountIdentity) {
   const windows = mount.pathStyle === 'windows';
   if (windows ? !windowsDrivePattern.test(value) && !windowsUncPattern.test(value) : !value.startsWith('/') || value.includes('\\')) return false;
   if (hasRelativeSegment(value)) throw new Error('A Jellyfin media path contains relative segments');
@@ -313,7 +315,7 @@ function safeTargetSegments(segments: readonly string[], style: PortablePathStyl
   }
 }
 
-function relativeSegments(value: string, mount: PortableMount) {
+function relativeSegments(value: string, mount: MountIdentity) {
   const windows = mount.pathStyle === 'windows';
   const normalized = windows ? path.win32.normalize(value.replaceAll('/', '\\')) : path.posix.normalize(value);
   const root = windows ? path.win32.normalize(mount.identityRoot.replaceAll('/', '\\')) : path.posix.normalize(mount.identityRoot);
@@ -325,6 +327,16 @@ function relativeSegments(value: string, mount: PortableMount) {
   const segments = suffix.split(windows ? /[\\/]/u : '/').filter(Boolean);
   if (segments.some(segment => segment === '..')) throw new Error('A Jellyfin media path escaped its portable mount');
   return segments;
+}
+
+// A child mount owns its entire subtree, even when its storage is offline.
+// Resolve ownership before checking whether the caller can use that mount.
+export function resolveMountIdentity<T extends MountIdentity>(value: string, mounts: readonly T[]) {
+  let owner: T | undefined;
+  for (const mount of mounts) {
+    if ((!owner || mount.identityRoot.length > owner.identityRoot.length) && identityWithin(value, mount)) owner = mount;
+  }
+  return owner && { mount: owner, segments: relativeSegments(value, owner) };
 }
 
 function joinIdentity(root: string, segments: readonly string[], style: PortablePathStyle) {
@@ -396,18 +408,17 @@ function projectPortablePath(value: unknown, readContracts: () => ProjectionCont
   // an internal VFS path.
   const leaked = internalAccessMount(value, source, target);
   if (leaked) throw new Error(`${label} contains VFS access path for mount ${leaked.mountId}`);
-  const matches = source.mounts.filter(mount => identityWithin(value, mount))
-    .sort((left, right) => right.identityRoot.length - left.identityRoot.length);
-  if (matches.length) {
-    const mount = matches[0], replacement = target.mounts.find(candidate => candidate.mountId === mount.mountId);
+  const resolved = resolveMountIdentity(value, source.mounts);
+  if (resolved) {
+    const { mount, segments } = resolved;
+    const replacement = target.mounts.find(candidate => candidate.mountId === mount.mountId);
     if (!replacement) throw new TypeError(`Target portable mount ${mount.mountId} must preserve mountId, accessRoot and returnPolicy`);
-    const projected = joinIdentity(replacement.identityRoot, relativeSegments(value, mount), replacement.pathStyle);
+    const projected = joinIdentity(replacement.identityRoot, segments, replacement.pathStyle);
     if (protocolPath(projected)) throw new Error(`${label} retarget produced a storage protocol URL`);
     const projectedLeak = internalAccessMount(projected, source, target);
     if (projectedLeak) throw new Error(`${label} retarget produced VFS access path for mount ${projectedLeak.mountId}`);
     if (!identityWithin(projected, replacement)) throw new Error(`${label} retarget escaped its portable mount`);
-    const projectedOwner = target.mounts.filter(candidate => identityWithin(projected, candidate))
-      .sort((left, right) => right.identityRoot.length - left.identityRoot.length)[0];
+    const projectedOwner = resolveMountIdentity(projected, target.mounts)?.mount;
     if (projectedOwner?.mountId !== replacement.mountId) {
       throw new Error(`${label} retarget changed portable mount identity from ${mount.mountId} to ${projectedOwner?.mountId}`);
     }

@@ -409,6 +409,7 @@ export async function exchange({
   if (shared && (inside(shared, output) || inside(output, shared) || assetRoots.length))
     throw new Error('Keep the metadata volume separate from the output and use existing media mounts.');
   if (shared) for (const { root } of reviewedLibraries ?? []) {
+    if (root === null) continue;
     if (path.parse(root).root === root || [source, shared, output, ...template ? [template] : []]
       .some(folder => inside(root, folder) || inside(folder, root)))
       throw new Error('Separate the media mount from the handoff data and output.');
