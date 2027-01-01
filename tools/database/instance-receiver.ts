@@ -37,8 +37,9 @@ async function control(filename: string): Promise<Record<string, unknown>> {
 }
 
 async function space(parent: string) {
-  const fs = await statfs(parent, { bigint: true });
-  return fs.bavail * fs.bsize;
+  const { bavail, bsize } = await statfs(parent, { bigint: true });
+  if (bsize <= 0n) invalid();
+  return { available: bavail * bsize, block: bsize };
 }
 
 async function ownership(output: string, destination: string) {
@@ -166,7 +167,7 @@ export async function receiveInstance(settings: Settings, source: AsyncIterable<
     const sql = owner ? owner.sql : randomUUID();
     const greeting: InstanceGreeting = { receiver: instanceFormat, serverId, output, programData: path.join(target, 'data'),
       destination: reviewed.identity, libraries: reviewed.folders.map(folder => folder.root),
-      availableBytes: String(await space(reviewed.parent)), partial };
+      availableBytes: String((await space(reviewed.parent)).available), partial };
     await line(out, greeting);
     const input = new Input(source);
     if (await input.eof()) return { review: true };
@@ -193,9 +194,14 @@ export async function receiveInstance(settings: Settings, source: AsyncIterable<
         await rm(file);
       }
     }
-    const needed = entries.reduce((sum, entry, index) => sum + (wanted[index] ? BigInt(entry.bytes) : 0n),
-      catalogHash ? 0n : BigInt(offer.databaseBytes));
-    if (needed >= await space(reviewed.parent)) {
+    // Files are allocated separately. A collection of tiny sidecars can
+    // exhaust a volume even when the wire stream fits. Count only missing
+    // members and receipts. SQLite indexes and journals can still grow.
+    const { available, block } = await space(reviewed.parent);
+    const allocation = (bytes: number) => (BigInt(bytes) + block - 1n) / block * block;
+    const records = (owner ? 0n : block) + (catalogHash ? 0n : block + allocation(offer.databaseBytes));
+    const needed = entries.reduce((sum, entry, index) => sum + (wanted[index] ? allocation(entry.bytes) : 0n), records);
+    if (needed >= available) {
       // This is the manifest reply. Bind the refusal to the reviewed transfer
       // before asking for any private file or database content.
       await line(out, { generation: offer.generation, problem: 'space' });

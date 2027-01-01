@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -8,6 +8,7 @@ import { homedir, userInfo } from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
 import { exists } from '../../src/migration/emby/files.js';
+import { inventoryDigest, member } from '../database/instance-channel.ts';
 import type { HandoffDeployment } from '../../tests/migration/native-handoff.ts';
 
 type Installation = Parameters<NonNullable<HandoffDeployment['delivery']>>[0];
@@ -112,6 +113,27 @@ export async function deliverInstallation(t: TestContext, image: string, sendInD
       const preview = send();
       assert.equal(preview.review, true);
       assert.ok(BigInt(preview.availableBytes) > 0n && BigInt(preview.availableBytes) <= 16384n);
+      // On tmpfs each nonempty file consumes a separate page. Offer a
+      // smaller logical payload than the available space over the same SSH
+      // channel. The receiver must refuse it before asking for any content.
+      const digest = createHash('sha256').update('x').digest('hex');
+      const entries = ['config', 'log', 'cache', 'data', 'data/data', 'data/metadata'].map(name =>
+        member({ name, sha256: null, mode: 0o700, mtimeUs: '0', bytes: 0 }));
+      for (let i = 0; i < 8; i++) entries.push(member({ name: 'cache/' + i, sha256: digest,
+        mode: 0o600, mtimeUs: '0', bytes: 1 }));
+      const header = { destination: preview.destination, serverId, databaseBytes: 1, streamSha256: digest, count: entries.length };
+      const generation = inventoryDigest(header, entries);
+      assert.ok(BigInt(preview.availableBytes) > 9n);
+      const refusedOffer = spawnSync('ssh', ['-F', clientConfig, '-a', '-x', '-T', '-o', 'BatchMode=yes',
+        '-o', 'StrictHostKeyChecking=yes', 'instance-transfer'], { encoding: 'utf8', timeout: 30000,
+        input: [{ ...header, generation }, ...entries].map(record => JSON.stringify(record) + '\n').join('') });
+      assert.ifError(refusedOffer.error);
+      assert.notEqual(refusedOffer.status, 0);
+      const [hello, refusal] = refusedOffer.stdout.trim().split('\n').map(record => JSON.parse(record));
+      assert.equal(hello.destination, preview.destination);
+      assert.deepEqual(refusal, { generation, problem: 'space' });
+      command('docker', ['exec', name, 'test', '!', '-e', output]);
+      t.diagnostic('A 9-byte offer with eight distinct files was refused before creating the destination on 16 KiB tmpfs.');
       assert.throws(() => send(...approval(preview.destination)), (error: Error & { stderr?: string }) =>
         !!error.stderr?.includes('Insufficient receiver space for the remaining transfer.'));
       command('docker', ['exec', name, 'test', '!', '-e', output]);
