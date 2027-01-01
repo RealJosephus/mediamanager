@@ -1677,6 +1677,10 @@ test('a new production instance completes startup and keeps its identity and acc
   // path. Kill both the browser session and the service before remounting.
   const mapped = path.join(work, 'replacement-volume');
   const intentional = path.join(work, 'empty-library');
+  const reviewedRoot = path.join(work, 'approved-movies');
+  await mkdir(reviewedRoot);
+  await writeFile(path.join(reviewedRoot, 'movie.mkv'), 'original');
+  await writeFile(path.join(late, 'movies.mblink'), reviewedRoot);
   await mkdir(intentional);
   await writeFile(path.join(late, 'empty.mblink'), intentional);
   const open = () => createMigrationService({ ...selected, MEDIAMANAGER_MIGRATION_WORKSPACE: work,
@@ -1687,7 +1691,7 @@ test('a new production instance completes startup and keeps its identity and acc
   const preview = await initial.request(owner, { action: 'review', direction, name: 'resumable', stopped: true, compact: true });
   const pendingReview = preview.body as { id: string; plan: { storage: { folders: { root: string }[] } } };
   const paths = pendingReview.plan.storage.folders.map(({ root }) => root === missing ? mapped : root);
-  assert.deepEqual(new Set(paths), new Set([mapped, intentional]));
+  assert.deepEqual(new Set(paths), new Set([mapped, intentional, reviewedRoot]));
   const folders = await initial.request(owner, { action: 'folders', direction, id: pendingReview.id, paths });
   const job = (folders.body as { id: string }).id;
   assert.ok(job, JSON.stringify(folders.body));
@@ -1707,6 +1711,8 @@ test('a new production instance completes startup and keeps its identity and acc
   assert.deepEqual(new Set(result.receipt.mediaReview), new Set(paths));
   const index = result.receipt.mediaReview!.indexOf(mapped);
   const approvedEmpty = result.receipt.mediaReview!.indexOf(intentional);
+  const approvedReadable = result.receipt.mediaReview!.indexOf(reviewedRoot);
+  assert.ok(approvedReadable >= 0);
   assert.deepEqual(result.receipt.mediaIssues, [{ index, status: 'missing' }]);
   const resume = setupResume(selected, selector, work);
   const saved = (await resume.load())!;
@@ -1746,6 +1752,22 @@ test('a new production instance completes startup and keeps its identity and acc
   assert.deepEqual(((await next.request(fresh, setupStatus)).body as Pending).receipt.mediaIssues, replacement.mediaIssues);
   await rm(intentional, { recursive: true });
   await rename(intentional + '.offline', intentional);
+  // Only the missing volume needed recovery. Even an identical filename
+  // on a nonempty replacement for its healthy sibling must not be trusted.
+  await rename(reviewedRoot, reviewedRoot + '.offline');
+  await mkdir(reviewedRoot);
+  await writeFile(path.join(reviewedRoot, 'movie.mkv'), 'other volume');
+  const wrongVolume = { problem: 'mounts', mediaIssues: [{ index: approvedReadable, status: 'changed' }] };
+  assert.deepEqual(await submit(), wrongVolume);
+  const blocked = (await next.request(fresh, setupStatus)).body as Pending;
+  assert.equal(blocked.activation, undefined);
+  assert.equal(blocked.receipt.storage, undefined);
+  assert.equal(blocked.receipt.schema, result.receipt.schema);
+  assert.deepEqual(blocked.receipt.mediaIssues, wrongVolume.mediaIssues);
+  assert.equal(await exists(path.join(work, 'resumable.storage.json')), false);
+  assert.equal(await readFile(selector, 'utf8'), originalSelection);
+  await rename(reviewedRoot, reviewedRoot + '.replacement');
+  await rename(reviewedRoot + '.offline', reviewedRoot);
   const ready = await submit() as Pending;
   assert.equal(ready.receipt.mediaIssues, undefined);
   assert.equal(ready.receipt.mediaReview, undefined);

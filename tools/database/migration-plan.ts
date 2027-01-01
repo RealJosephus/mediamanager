@@ -470,20 +470,20 @@ function mediaIssues(expected: StorageFolder[], observed: StorageFolder[], retry
   const current = new Map(observed.map(folder => [folder.identityRoot, folder]));
   return expected.flatMap((before, index) => {
     const folder = current.get(before.identityRoot);
-    if (!folder || before.root !== folder.root || before.rcloneMount && before.rcloneMount !== folder.rcloneMount)
+    if (!folder || before.root !== folder.root || (before.ready || before.rcloneMount) && before.rcloneMount !== folder.rcloneMount)
       return [{ index, status: 'changed' }];
     if (!folder.ready) return [{ index, status: folder.status === 'readable' ? 'changed' : folder.status }];
     if (folder.status === 'empty' && (before.status !== 'empty' || !before.ready)) return [{ index, status: 'empty' }];
     if (!folder.directoryId || !['readable', 'empty'].includes(folder.status) ||
-      before.status === 'empty' && before.ready && before.directoryId !== folder.directoryId ||
-      !retry && before.ready && (before.directoryId !== folder.directoryId || before.status !== folder.status))
+      before.ready && (before.directoryId !== folder.directoryId || !retry && before.status !== folder.status))
       return [{ index, status: 'changed' }];
     return [];
   });
 }
 
 // Check the newly imported database against the exact folders approved in
-// the review. A remount may change the filesystem ID only on explicit retry.
+// the review. Rechecking an unavailable mount cannot authorize a different
+// directory at any of the paths that were already approved.
 async function publishStorage(args: MigrationOptions, original: Input, plan: StoragePlan, output: string,
   env: NodeJS.ProcessEnv, mode: 'publish' | 'retry' | 'inspect') {
   const expected = plan.storage?.folders ?? [];
