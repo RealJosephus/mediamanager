@@ -519,12 +519,12 @@ export async function writeEmby(database: EmbyWriterDatabase, changes: Iterable<
     // A global TV view can use its own label plus the exact stored key on
     // older schemas. Never use this projection for a separate title, a lock
     // or an independently edited destination label.
-    const derived = !manualSort && source.liveViewTitles?.size === 1 && source.liveViewTitles.has(key) &&
+    const derived = (!manualSort || manualSort === 'SortName') && source.liveViewTitles?.size === 1 && source.liveViewTitles.has(key) &&
       value.type === itemTypes[32] && value.ForcedSortName === value.Name &&
       Array.isArray(value.LockedFields) && !value.LockedFields.length &&
       (fields.includes('Name') || catalog.rows.get(key)?.Name === value.Name) &&
       (fields.includes('SortName') || catalog.rows.get(key)?.SortName === value.SortName);
-    if (manualSort === 'SortName') {
+    if (manualSort === 'SortName' && !derived) {
       // The normalized key belongs to the source snapshot. Emby reads the
       // exact stored title. Clearing it restores the destination's label,
       // which may have been renamed independently of the source.
@@ -538,7 +538,7 @@ export async function writeEmby(database: EmbyWriterDatabase, changes: Iterable<
     }
     for (const field of fields) {
       if (field === 'Name' || field === 'type') continue;
-      if (manualSort === 'SortName' && (field === 'ForcedSortName' || field === 'SortName')) continue;
+      if (manualSort === 'SortName' && !derived && (field === 'ForcedSortName' || field === 'SortName')) continue;
       if (derived && field === 'ForcedSortName') continue;
       if (!manualSort && !derived && (field === 'ForcedSortName' || field === 'SortName' && fields.includes('ForcedSortName'))) {
         retainFieldBaseline?.(key, field);

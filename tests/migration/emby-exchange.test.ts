@@ -346,8 +346,11 @@ test('an empty Jellyfin sort override uses the generated key on a catalog withou
   });
 });
 
-test('the global live TV label and sort key round trip without dropping explicit or locked overrides', async t => {
+for (const shared of [false, true]) test('the global live TV label and key round trip with ' +
+  (shared ? 'a shared title column' : 'an opaque ordering key'), async t => {
   const fixture = await exchangeFixture(t);
+  if (shared) fixture.emby.exec('ALTER TABLE MediaItems ADD COLUMN SortIndexNumber INTEGER;' +
+    'ALTER TABLE MediaItems ADD COLUMN SortParentIndexNumber INTEGER');
   fixture.emby.prepare('INSERT INTO MediaItems(Id,guid,type,Name,SortName,IsLocked) VALUES(1,?,32,?,?,0)')
     .run(toBlob(exchangeId(1)), 'Live TV', 'live tv');
   const original = await stoppedEmby(fixture);
@@ -382,7 +385,11 @@ test('the global live TV label and sort key round trip without dropping explicit
     if (scenario === 'field lock') withCatalog(initial.output, 'jellyfin', db =>
       db.exec("INSERT INTO BaseItemMetadataFields(ItemId,Id) SELECT Id,0x454D0002 FROM BaseItems WHERE Name='Télévision'"));
     const guarded = await step('export', initial.output, scenario, original);
-    assert.deepEqual(guarded.originOnlyCounts, { sortTitles: 2 });
+    if (shared) {
+      assert.equal(guarded.issues, 0);
+      assert.equal(withCatalog(guarded.output, 'emby', db =>
+        db.prepare('SELECT SortName FROM MediaItems WHERE Id=1').get()?.SortName), title);
+    } else assert.deepEqual(guarded.originOnlyCounts, { sortTitles: 2 });
   }
 });
 
