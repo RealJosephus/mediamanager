@@ -9,6 +9,8 @@ import type { BinaryLike } from 'node:crypto';
 import { testDouble } from '../helpers/test-double.ts';
 import { failureProperty } from '../../src/core/operation-failure.js';
 import type { MetadataRefreshOptions } from '../../src/metadata/refresh-contracts.js';
+import { hostedLocalImageProvider } from '../../src/metadata/local-images.js';
+import { localImageProvider } from '../../plugins/local-images/index.js';
 import { testFileSystem } from '../storage/plugin-files.ts';
 import { nativeTextBytes, decodeNativeTextBytes } from '../../src/database/native-text.js';
 import test from 'node:test';
@@ -422,7 +424,9 @@ test('postgres: native supplementary-plane Artist cleaning is consumed by the re
 test('postgres: Artist maintenance sends its captured entity through the real metadata host and skips the next run', {
   skip: !process.env.MEDIAMANAGER_TEST_POSTGRES,
 }, async t => {
-  const value = await setupChildrenFixture(t), { database, store, library, configuration, host, stateRoot, loadContext, linkedChildren } = value;
+  const local = hostedLocalImageProvider(localImageProvider, t.signal, () => true, work => work);
+  const value = await setupChildrenFixture(t, { localImages: () => [local] });
+  const { database, store, library, configuration, host, stateRoot, loadContext, linkedChildren } = value;
   configuration.EnableNormalizedItemByNameIds = true;
   const recording = recordings.find(row => row.sample.Name === 'matched curated refresh state');
   await seedRecording(value, requireFixture(recording, 'artist native recording'));

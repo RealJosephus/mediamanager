@@ -200,9 +200,10 @@ test('createRuntime starts metadata hosts and saves committed user data through 
   assert.deepEqual(await validate(), [], 'Validation still removes the missing logo without a discovery provider.');
   await runtime.plugins.setEnabled('local-images', true);
   const images = await validate();
-  assert.deepEqual(images.map(image => [image.ImageType, image.Path, image.Width, image.Height]), [[0, 'Z:\\Fixture\\movie-poster.png', 0, 0]]);
+  const measured = [[0, 'Z:\\Fixture\\movie-poster.png', poster.readUInt32BE(16), poster.readUInt32BE(20)]];
+  assert.deepEqual(images.map(image => [image.ImageType, image.Path, image.Width, image.Height]), measured);
   await runtime.plugins.setEnabled('local-images', false);
-  assert.deepEqual((await validate()).map(image => [image.ImageType, image.Path]), [[0, 'Z:\\Fixture\\movie-poster.png']]);
+  assert.deepEqual((await validate()).map(image => [image.ImageType, image.Path, image.Width, image.Height]), measured);
   await runtime.plugins.setEnabled('local-images', true);
   vfs.stat = stat;
   assert.ok(imageFailures.some(({ error }) => failureProperty(error, 'code') === 'not-found'), 'The actual missing stored image must fail its storage read.');

@@ -351,6 +351,9 @@ test('AlbumIds applies only on repository dispatch and preserves user-root versu
   let library: Awaited<ReturnType<typeof service>> | undefined;
   try {
     await seed(database);
+    // Folder.GetChildren captures the live item on first access. A later
+    // direct database write only changes the repository projection.
+    await database.update('BaseItems', { Id: ids.memoryGroupB }, { IsVirtualItem: true });
     library = await service(database, programDataPath);
 
     assert.deepEqual(names(await library.queryItems({ Albums: 'Target Album', IncludeItemTypes: 'Audio' }, { user })),
@@ -387,7 +390,6 @@ test('AlbumIds applies only on repository dispatch and preserves user-root versu
     assert.deepEqual(names(memoryGroups), ['Memory group A', 'Memory group B'],
       'the in-memory folder path does not presentation-group sibling rows');
 
-    await database.update('BaseItems', { Id: ids.memoryGroupB }, { IsVirtualItem: true });
     const children = { ParentId: ids.physical, Recursive: false, NameStartsWith: 'Memory group', SortBy: 'Name' };
     assert.deepEqual(names(await library.queryItems({ ...children, IsMissing: true }, { user })),
       ['Memory group A', 'Memory group B'], 'UserViewBuilder checks IsVirtualItem and ignores IsMissing');
@@ -398,6 +400,10 @@ test('AlbumIds applies only on repository dispatch and preserves user-root versu
     assert.deepEqual(names(await library.queryItems({ Ids: [ids.memoryGroupA, ids.memoryGroupB],
       IsMissing: true }, { user })), ['Memory group B'], 'the repository falls back to IsMissing');
     await database.update('BaseItems', { Id: ids.memoryGroupB }, { IsVirtualItem: false });
+    assert.deepEqual(names(await library.queryItems({ Ids: [ids.memoryGroupA, ids.memoryGroupB],
+      IsMissing: true }, { user })), [], 'the repository observes the updated row');
+    assert.deepEqual(names(await library.queryItems({ ...children, LocationTypes: 'Virtual' }, { user })),
+      ['Memory group B'], 'the captured child keeps its live virtual flag');
 
     const memoryMedia = await library.queryItems({ ParentId: ids.memoryMediaFolder, Recursive: false,
       SortBy: 'SortName', IsHD: true }, { user });

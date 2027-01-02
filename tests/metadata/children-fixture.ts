@@ -93,7 +93,9 @@ export function useIdentityPathReversalControl(fixture: Awaited<ReturnType<typeo
   fixture.loadContext = (fixture.host as WritableTestDouble<typeof fixture.host>).loadContext = loadContext;
 }
 
-export async function setupChildrenFixture(t: import('node:test').TestContext, { max, connectionTimeoutMillis }: { max?: number; connectionTimeoutMillis?: number } = {}) {
+export async function setupChildrenFixture(t: import('node:test').TestContext, { max, connectionTimeoutMillis, localImages }: {
+  max?: number; connectionTimeoutMillis?: number; localImages?: MetadataRefreshHost['localImages'];
+} = {}) {
   const schema = 'metadata_children_' + randomUUID().replaceAll('-', '').slice(0, 16);
   const database = await PostgresDatabase.open({ connectionString: process.env.MEDIAMANAGER_TEST_POSTGRES, schema, create: true,
     max, connectionTimeoutMillis });
@@ -191,7 +193,8 @@ export async function setupChildrenFixture(t: import('node:test').TestContext, {
   const loadContext = trackContextLoader(contextLoader);
   itemCreation = new ItemCreationService({ store, library, linkedChildren, loadContext });
   library.itemCreation = itemCreation;
-  const registry = new MetadataRegistry<RefreshProvider>(); host = new MetadataRefreshHost({ registry, store, linkedChildren, vfs, loadContext, now: () => now });
+  const registry = new MetadataRegistry<RefreshProvider>();
+  host = new MetadataRefreshHost({ registry, store, linkedChildren, vfs, loadContext, localImages, now: () => now });
   const seed = async (scenario: { displaySpecials?: boolean; items: ChildSeed[]; target?: string }) => {
     await itemCreation.close();
     for (const table of ['LinkedChildren', 'AncestorIds', 'BaseItemMetadataFields', 'BaseItemProviders', 'ItemValuesMap', 'ItemValues', 'BaseItems']) {
