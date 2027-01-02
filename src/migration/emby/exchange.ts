@@ -812,7 +812,8 @@ export async function exchange({
     // Re-open the committed destination after both input views and their
     // comparison projections have gone out of scope. Only conflicts need
     // rows from the previous target when sealing its new receipt.
-    const committedDb = connect(target, targetType, true);
+    const committedReader = targetType === 'emby' ? await stoppedEmbyReader(target) : undefined;
+    const committedDb = connect(target, targetType, true, committedReader);
     let loginNames: string[] | undefined;
     try {
       const committed = getCatalog(targetType, committedDb, targetId, silent, store);
@@ -842,6 +843,7 @@ export async function exchange({
       rowChunks.target = await writeRowChunks(state, 'target', originalRows ? differenceRows(targetReceipt, originalRows, aliases) : targetReceipt);
     } finally {
       committedDb.close();
+      await committedReader?.verify();
     }
     phase.publish('receipts-written');
     if (shared) await bindArtwork(target, targetType, shared);

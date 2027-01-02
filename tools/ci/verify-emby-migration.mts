@@ -13,6 +13,7 @@ import { nativeTextBytes } from '../../src/database/native-text.js';
 import { sortName } from '../../src/library/dto.js';
 import { DatabaseSync } from 'node:sqlite';
 import { cloneDirectory } from '../../src/migration/emby/files.js';
+import { stoppedEmbyReader } from '../../src/migration/emby/handoff.js';
 import { runEmby } from '../database/emby.ts';
 import { embyLibraryMounts } from '../../src/migration/emby/mounts.js';
 import { toBlob } from '../../src/migration/emby/format.js';
@@ -257,8 +258,9 @@ const equalCopy = path.join(root, 'unchanged');
 const unchanged = await runEmby('export', flags(mm, equalCopy, 'migration_a'), env);
 assert.equal(unchanged.changes, 0);
 for (const file of ['library.db', 'users.db']) {
-  const snapshot = (instance: string) => {
-    const db = new DatabaseSync(path.join(instance, 'data', file), { readOnly: true });
+  const snapshot = async (instance: string) => {
+    const reader = await stoppedEmbyReader(instance);
+    const db = new DatabaseSync(file === 'library.db' ? reader.library : reader.users, { readOnly: true });
     try {
       const tables = (db.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all() as { name: string }[]);
       return tables.map(({ name }) => {
@@ -269,9 +271,10 @@ for (const file of ['library.db', 'users.db']) {
       });
     } finally {
       db.close();
+      await reader.verify();
     }
   };
-  assert.deepEqual(snapshot(equalCopy), snapshot(original));
+  assert.deepEqual(await snapshot(equalCopy), await snapshot(original));
 }
 const connectionString = env[pgVar];
 async function postgres<Result>(schema: string, fn: ConnectionOperation<Result>) {
@@ -507,8 +510,9 @@ async function verifySettingsRoundtrip() {
     }
     return { key: audio.SortName, title: audio.ForcedSortName };
   });
-  function nativeItem(instance: string) {
-    const catalog = new DatabaseSync(path.join(instance, 'data/library.db'), { readOnly: true });
+  async function nativeItem(instance: string) {
+    const reader = await stoppedEmbyReader(instance);
+    const catalog = new DatabaseSync(reader.library, { readOnly: true });
     try {
       const statement = catalog.prepare('SELECT * FROM MediaItems WHERE Id=?');
       statement.setReadBigInts(true);
@@ -522,10 +526,10 @@ async function verifySettingsRoundtrip() {
           .map(value => value.Name),
       });
       return { row, submitted: match(submittedSort), saved: match(firstSort), edited: match(editedSort) };
-    } finally { catalog.close(); }
+    } finally { catalog.close(); await reader.verify(); }
   }
-  const before = nativeItem(original).row;
-  const { row, submitted, saved } = nativeItem(source);
+  const before = (await nativeItem(original)).row;
+  const { row, submitted, saved } = await nativeItem(source);
   // Compare a second stopped copy after removing the override in the
   // original program. Keep the migration source immutable throughout.
   const cleared = path.join(root, 'settings-cleared');
@@ -542,7 +546,7 @@ async function verifySettingsRoundtrip() {
     const reset = await detail();
     return { key: reset.SortName, title: reset.ForcedSortName };
   });
-  const afterClear = nativeItem(cleared).row;
+  const afterClear = (await nativeItem(cleared)).row;
   console.log(JSON.stringify({ version: receipt.version, defaultSort, clearedSort,
     originalKey: before.SortName, savedKey: row.SortName, clearedKey: afterClear.SortName }));
   assert.equal(clearedSort.title || null, defaultSort.title || null);
@@ -637,7 +641,7 @@ async function verifySettingsRoundtrip() {
       { Username: 'Renamed' + user.name, NormalizedUsername: ('Renamed' + user.name).toUpperCase() });
   });
   const exported = await runEmby('export', [...flags(manager, target, schema), '--template', template], env);
-  const written = nativeItem(target);
+  const written = await nativeItem(target);
   console.log(JSON.stringify({ version: receipt.version, edited: written.edited }));
   assert.equal(written.row.SortName, manual ? key : editedSort);
   assert.equal(written.row[manual ?? 'SortName'], editedSort);
@@ -688,7 +692,7 @@ async function verifySettingsRoundtrip() {
   });
   const reset = path.join(root, 'settings-reset');
   await runEmby('export', [...flags(back, reset, schema + '_back'), '--template', target], env);
-  assert.equal(nativeItem(reset).row.SortName, afterClear.SortName);
+  assert.equal((await nativeItem(reset)).row.SortName, afterClear.SortName);
   await host(reset, async () => {
     await login();
     const audio = await detail();

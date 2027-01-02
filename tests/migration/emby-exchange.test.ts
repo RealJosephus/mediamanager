@@ -62,14 +62,14 @@ test('stopped Emby catalogs reject pending transactions on writable and read-onl
     try {
       const before = await inventory(root);
       const reader = await stoppedEmbyReader(root);
-      assert.equal(reader.library.endsWith('immutable=1'), readOnly);
-      assert.equal(reader.users.endsWith('immutable=1'), readOnly);
+      assert.ok(reader.library.endsWith('immutable=1'));
+      assert.ok(reader.users.endsWith('immutable=1'));
       const inspection = await inspectEmby(root, true);
       assert.equal(inspection.embyAccounts?.[0]?.name, 'Owner');
       assert.deepEqual((await embyLibraryMounts(root)).mounts.map(row => row.identityRoot), ['/films']);
       await reader.verify();
       const after = await inventory(root);
-      if (readOnly) assert.deepEqual(after, before);
+      assert.deepEqual(after, before, 'inspection must not leave new WAL or shared memory files');
       for (const name of ['data/users.db', 'data/library.db']) assert.equal(after.members[name], before.members[name]);
       for (const suffix of ['users.db-wal', 'library.db-journal']) {
         if (readOnly) await fs.chmod(data, 0o700);
@@ -86,10 +86,20 @@ test('stopped Emby catalogs reject pending transactions on writable and read-onl
       if (readOnly) await fs.chmod(data, 0o500);
       await reader.verify();
       if (readOnly) await fs.chmod(data, 0o700);
+      // Existing clean side files belong to the native installation.
+      // They may be retained by Emby even after a successful checkpoint.
+      await writeFile(path.join(data, 'users.db-wal'), '');
+      await writeFile(path.join(data, 'users.db-shm'), Buffer.alloc(32768, 0x7a));
+      await assert.rejects(reader.verify(), EmbyRecoveryRequired);
+      const clean = await stoppedEmbyReader(root);
+      const retained = await inventory(root);
+      assert.equal((await inspectEmby(root, true)).embyAccounts?.[0]?.name, 'Owner');
+      assert.deepEqual(await inventory(root), retained);
+      await clean.verify();
       const accounts = path.join(data, 'users.db');
       await fs.rename(accounts, accounts + '.previous');
       await fs.copyFile(accounts + '.previous', accounts);
-      await assert.rejects(reader.verify(), EmbyRecoveryRequired);
+      await assert.rejects(clean.verify(), EmbyRecoveryRequired);
     } finally { if (readOnly) await fs.chmod(data, 0o700); }
   }
 });

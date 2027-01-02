@@ -1,9 +1,7 @@
 import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
-import { access, lstat, mkdir, opendir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, opendir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { failureProperty } from '../../core/operation-failure.js';
 import { rebaseSystemConfiguration } from '../instance-system-configuration.js';
 import { metadataVolumeIdentity } from '../metadata-volume.js';
 import { directory, exists, inside, inventory, validateEntries } from './files.js';
@@ -61,31 +59,24 @@ export async function assertStoppedEmby(root: string, mountsOnly = false) {
     generation.push([info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join('/'));
     for (const suffix of ['-journal', '-wal', '-shm']) {
       if (!await exists(file + suffix)) continue;
-      const state = await lstat(file + suffix);
-      if (!state.isFile() || state.nlink !== 1 || suffix !== '-shm' && state.size > 0) {
+      const state = await lstat(file + suffix, { bigint: true });
+      if (!state.isFile() || state.nlink !== 1n || suffix !== '-shm' && state.size > 0n) {
         throw new EmbyRecoveryRequired('Keep ' + name + ' and its recovery files together. Let Emby recover and shut down cleanly.');
       }
+      generation.push([suffix, state.dev, state.ino, state.size, state.mtimeNs, state.ctimeNs].join('/'));
     }
   }
   return generation.join('|');
 }
 
-// A clean WAL-mode database on a read-only bind mount cannot create
-// SQLite's shared-memory index. Only use immutable reads after ruling out
-// uncheckpointed changes in BOTH catalogs. Recheck the pair after closing.
+// Ordinary read-only SQLite connections can create a WAL and a shared
+// memory index on writable mounts. Neither stopped installation may be
+// changed. Rule out recovery work in BOTH catalogs before immutable reads
+// and recheck the same generation after closing.
 export async function stoppedEmbyReader(root: string, mountsOnly = false) {
   const data = path.join(root, 'data');
   const generation = await assertStoppedEmby(root, mountsOnly);
-  let immutable = false;
-  try { await access(data, constants.W_OK); }
-  catch (error) {
-    if (!['EACCES', 'EROFS', 'EPERM'].includes(String(failureProperty(error, 'code')))) throw error;
-    immutable = true;
-  }
-  const filename = (name: string) => {
-    const file = path.join(data, name);
-    return immutable ? pathToFileURL(file).href + '?mode=ro&immutable=1' : file;
-  };
+  const filename = (name: string) => pathToFileURL(path.join(data, name)).href + '?mode=ro&immutable=1';
   return { library: filename('library.db'), users: filename('users.db'), async verify() {
     if (await assertStoppedEmby(root, mountsOnly) !== generation)
       throw new EmbyRecoveryRequired('The Emby catalogs changed. Stop the other server and review again.');
@@ -95,8 +86,8 @@ export async function stoppedEmbyReader(root: string, mountsOnly = false) {
 export async function nativeFingerprint(root: string, artwork: string) {
   await assertStoppedEmby(root);
   const exclude = await excludedArtwork(root, 'emby', artwork);
-  // The zero-length log and its transient page index can appear or
-  // disappear between two read-only opens of a clean WAL-mode database.
+  // Keep the durable fingerprint compatible with earlier receipts. The
+  // per-open generation above also checks temporary side files.
   for (const name of ['library.db', 'users.db']) {
     exclude.add('data/' + name + '-shm');
     exclude.add('data/' + name + '-wal');
