@@ -127,7 +127,7 @@ export async function observeHlsPlayback(t: TestContext, page: Page, origin: str
         const stallStartMs = Number.isFinite(waiting) ? Math.round(timeOrigin + waiting - observingSince) : null;
         t.diagnostic(JSON.stringify({ details, type, fatal, elapsed: paused - observingSince, stallStartMs, buffer, transfers }));
         reports++;
-        const reporter = gap && callFrames.find(({ location }) => location.lineNumber === 0 &&
+        const reporter = gap && callFrames.find(({ location }) => location.lineNumber === 0 && location.columnNumber !== undefined &&
           location.columnNumber >= gap.report && location.columnNumber < gap.end &&
           scripts.get(location.scriptId)?.split('?')[0] === client + gap.file);
         const [length, start, end, next] = buffer;
