@@ -495,7 +495,7 @@ async function verifySettingsRoundtrip() {
     { name: 'AmbiguousName', flag: 'true', duplicate: true },
   ];
   await cloneDirectory(original, source);
-  await host(source, async () => {
+  const defaultSort = await host(source, async () => {
     await login();
     const audio = await detail();
     assert.equal(audio.Id, wireId);
@@ -505,6 +505,7 @@ async function verifySettingsRoundtrip() {
       user.id = (await call('/Users/New', 'POST', { Name: user.name })).Id;
       await call('/Users/' + user.id + '/Password', 'POST', { NewPw: pw });
     }
+    return { key: audio.SortName, title: audio.ForcedSortName };
   });
   function nativeItem(instance: string) {
     const catalog = new DatabaseSync(path.join(instance, 'data/library.db'), { readOnly: true });
@@ -525,6 +526,23 @@ async function verifySettingsRoundtrip() {
   }
   const before = nativeItem(original).row;
   const { row, submitted, saved } = nativeItem(source);
+  // Compare a second stopped copy after removing the override in the
+  // original program. Keep the migration source immutable throughout.
+  const cleared = path.join(root, 'settings-cleared');
+  await cloneDirectory(source, cleared);
+  const clearedSort = await host(cleared, async () => {
+    await login();
+    const audio = await detail();
+    assert.equal(audio.ForcedSortName, firstSort);
+    await call('/Items/' + wireId, 'POST', { ...audio, ForcedSortName: '', SortName: '', LockData: true });
+    const reset = await detail();
+    return { key: reset.SortName, title: reset.ForcedSortName };
+  });
+  const afterClear = nativeItem(cleared).row;
+  console.log(JSON.stringify({ version: receipt.version, defaultSort, clearedSort,
+    originalKey: before.SortName, savedKey: row.SortName, clearedKey: afterClear.SortName }));
+  assert.equal(clearedSort.title || null, defaultSort.title || null);
+  assert.equal(afterClear.SortName, before.SortName);
   const columns = Object.keys(row);
   console.log(JSON.stringify({ version: receipt.version, sortColumns: columns.filter(name => /sort/i.test(name)),
     changedColumns: columns.filter(name => !(row[name] instanceof Uint8Array) && row[name] !== before[name]), submitted, saved }));
