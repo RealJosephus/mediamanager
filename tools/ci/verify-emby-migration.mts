@@ -535,6 +535,10 @@ async function verifySettingsRoundtrip() {
     const audio = await detail();
     assert.equal(audio.ForcedSortName, firstSort);
     await call('/Items/' + wireId, 'POST', { ...audio, ForcedSortName: '', SortName: '', LockData: true });
+    // Both releases treat empty input as "keep". Explicitly apply the
+    // original label to reset the single stored title.
+    assert.equal((await detail()).ForcedSortName, firstSort);
+    await call('/Items/' + wireId, 'POST', { ...audio, ForcedSortName: audio.Name, SortName: audio.Name, LockData: true });
     const reset = await detail();
     return { key: reset.SortName, title: reset.ForcedSortName };
   });
@@ -550,7 +554,12 @@ async function verifySettingsRoundtrip() {
   const manual = columns.find(name => name.toLowerCase() === 'forcedsortname');
   // The actual stored spelling takes precedence if the wire representation
   // differs. A missing column must not turn a manual title into an empty one.
-  const storedTitle = manual ? row[manual] : firstSort;
+  if (!manual) {
+    assert.ok(columns.includes('SortIndexNumber') && columns.includes('SortParentIndexNumber'));
+    assert.deepEqual(saved, { columns: ['SortName'], extra: [] });
+    assert.deepEqual(defaultSort, { key: before.Name, title: before.Name });
+  }
+  const storedTitle = row[manual ?? 'SortName'];
   assert.ok(storedTitle === submittedSort || storedTitle === firstSort);
   await runEmby('import', [...flags(source, manager, schema), '--mount-contract', contractFile,
     '--admin-user', username, '--admin-password-env', 'MM_TEST_ADMIN'], env);
@@ -630,8 +639,9 @@ async function verifySettingsRoundtrip() {
   const exported = await runEmby('export', [...flags(manager, target, schema), '--template', template], env);
   const written = nativeItem(target);
   console.log(JSON.stringify({ version: receipt.version, edited: written.edited }));
-  assert.equal(written.row.SortName, key);
-  if (manual) assert.equal(written.row[manual], editedSort);
+  assert.equal(written.row.SortName, manual ? key : editedSort);
+  assert.equal(written.row[manual ?? 'SortName'], editedSort);
+  assert.deepEqual(written.edited, { columns: [manual ?? 'SortName'], extra: [] });
   const issues = JSON.parse(await readFile(exported.report, 'utf8')).issues;
   assert.ok(issues.some((i: { field: string; id: string; reason: string }) => i.field === 'Username' && i.id === nativeGuid(users.at(-1)!.id) &&
     i.reason === 'Ambiguous JSON property Name'), JSON.stringify(issues));
@@ -674,6 +684,15 @@ async function verifySettingsRoundtrip() {
     const audio = (await db.rows('BaseItems', { where: { Id: item } }))[0];
     assert.equal(audio.ForcedSortName, editedSort);
     assert.equal(audio.SortName, key);
+    await db.update('BaseItems', { Id: item }, { ForcedSortName: null, SortName: before.SortName });
+  });
+  const reset = path.join(root, 'settings-reset');
+  await runEmby('export', [...flags(back, reset, schema + '_back'), '--template', target], env);
+  assert.equal(nativeItem(reset).row.SortName, afterClear.SortName);
+  await host(reset, async () => {
+    await login();
+    const audio = await detail();
+    assert.deepEqual({ key: audio.SortName, title: audio.ForcedSortName }, clearedSort);
   });
   const xmlBack = await readFile(path.join(back, 'data/root/default/Exchange/options.xml'), 'utf8');
   assert.ok(xmlBack.includes(keptXml) && xmlBack.includes(preservedPath), xmlBack);

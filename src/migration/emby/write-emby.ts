@@ -29,7 +29,7 @@ import {
   jsonProperty,
   keyFor,
 } from './format.js';
-import { valueTypes, personTypes, nextCreditOrder, schemaColumns } from './catalog.js';
+import { embyTitleColumn, valueTypes, personTypes, nextCreditOrder, schemaColumns } from './catalog.js';
 import type { embyCatalog } from './catalog.js';
 import { isMarkerField, reserveChapterIndexes, writeMarker } from './chapter-markers.js';
 import { insert, update, markerRange, optionalSqliteText, optionalSqliteTick, relationEntries, relationRecord,
@@ -391,7 +391,7 @@ export async function writeEmby(database: EmbyWriterDatabase, changes: Iterable<
   source: EmbyWriteSource, report: ExchangeReport, root: string,
   { retainRowBaseline, retainFieldBaseline, store, subtitleGrants, imagePaths }: EmbyWriteOptions = {}) {
   const db = withWriteStatements(database);
-  const manualSort = [...schemaColumns(db, 'MediaItems')].some(name => name.toLowerCase() === 'forcedsortname');
+  const manualSort = embyTitleColumn(schemaColumns(db, 'MediaItems'));
   const ids = catalogMap<string, EmbyInteger>(store), userIds = catalogMap<string, EmbyInteger>(store);
   for (const [id, row] of catalog.items) ids.set(id, embyInteger(row.Id));
   for (const [id, row] of catalog.users) userIds.set(id, embyInteger(row.Id));
@@ -524,8 +524,21 @@ export async function writeEmby(database: EmbyWriterDatabase, changes: Iterable<
       Array.isArray(value.LockedFields) && !value.LockedFields.length &&
       (fields.includes('Name') || catalog.rows.get(key)?.Name === value.Name) &&
       (fields.includes('SortName') || catalog.rows.get(key)?.SortName === value.SortName);
+    if (manualSort === 'SortName') {
+      // The normalized key belongs to the source snapshot. Emby reads the
+      // exact stored title. Clearing it restores the destination's label,
+      // which may have been renamed independently of the source.
+      if (fields.includes('ForcedSortName') || fields.includes('SortName')) {
+        const label = fields.includes('Name') ? value.Name : catalog.rows.get(key)?.Name;
+        patch.SortName = sqliteValue('SortName', value.ForcedSortName || label);
+      } else if (fields.includes('Name')) {
+        const target = catalog.rows.get(key);
+        if (target && target.SortName === target.Name) patch.SortName = sqliteValue('SortName', value.Name);
+      }
+    }
     for (const field of fields) {
       if (field === 'Name' || field === 'type') continue;
+      if (manualSort === 'SortName' && (field === 'ForcedSortName' || field === 'SortName')) continue;
       if (derived && field === 'ForcedSortName') continue;
       if (!manualSort && !derived && (field === 'ForcedSortName' || field === 'SortName' && fields.includes('ForcedSortName'))) {
         retainFieldBaseline?.(key, field);

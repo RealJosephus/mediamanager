@@ -237,6 +237,52 @@ test('chapter artwork survives a catalog round trip with distinct edits on each 
   assert.equal(withCatalog(original, 'emby', db => db.prepare('SELECT Name FROM Chapters3 WHERE ChapterIndex=1').get()?.Name), 'Ascent');
 });
 
+test('single-column Emby titles preserve spelling, automatic names and the separate manager key through stopped exchanges', async t => {
+  const fixture = await exchangeFixture(t);
+  fixture.emby.exec('ALTER TABLE MediaItems ADD COLUMN SortIndexNumber INTEGER;' +
+    'ALTER TABLE MediaItems ADD COLUMN SortParentIndexNumber INTEGER');
+  const add = fixture.emby.prepare('INSERT INTO MediaItems(Id,guid,type,Name,SortName,SortIndexNumber,SortParentIndexNumber) VALUES(?,?,5,?,?,7,2)');
+  add.run(1, toBlob(exchangeId(1)), 'Ridge walk', 'Ete 02');
+  add.run(2, toBlob(exchangeId(2)), 'Winter', 'Winter');
+  const original = await stoppedEmby(fixture);
+  const step = (direction: 'import' | 'export', source: string, name: string, template?: string) =>
+    exchange(testDouble<NonNullable<Parameters<typeof exchange>[0]>>({ direction, source, output: path.join(fixture.directory, name), template }));
+  const native = (root: string) => withCatalog(root, 'emby', db =>
+    db.prepare('SELECT Name,SortName,SortIndexNumber,SortParentIndexNumber FROM MediaItems ORDER BY Id').all()
+      .map(row => [row.Name, row.SortName, row.SortIndexNumber, row.SortParentIndexNumber]));
+  const imported = await step('import', original, 'initial');
+  withCatalog(imported.output, 'jellyfin', db => {
+    const read = db.prepare('SELECT SortName,ForcedSortName FROM BaseItems WHERE Name=?');
+    assert.deepEqual({ ...read.get('Ridge walk') }, { SortName: 'Ete 02', ForcedSortName: 'Ete 02' });
+    assert.deepEqual({ ...read.get('Winter') }, { SortName: 'Winter', ForcedSortName: null });
+    db.exec("UPDATE BaseItems SET SortName='crete 03', ForcedSortName='Crête 03' WHERE Name='Ridge walk';" +
+      "UPDATE BaseItems SET Name='Late winter', SortName='late winter' WHERE Name='Winter'");
+  });
+  const returned = await step('export', imported.output, 'edited', original);
+  assert.deepEqual(native(returned.output), [['Ridge walk', 'Crête 03', 7, 2], ['Late winter', 'Late winter', 7, 2]]);
+  assert.deepEqual(native(original), [['Ridge walk', 'Ete 02', 7, 2], ['Winter', 'Winter', 7, 2]]);
+  const reimported = await step('import', returned.output, 'reimported');
+  withCatalog(reimported.output, 'jellyfin', db => {
+    const read = db.prepare('SELECT SortName,ForcedSortName FROM BaseItems WHERE Name=?');
+    assert.deepEqual({ ...read.get('Ridge walk') }, { SortName: 'crete 03', ForcedSortName: 'Crête 03' });
+    assert.deepEqual({ ...read.get('Late winter') }, { SortName: 'late winter', ForcedSortName: null });
+    db.exec("UPDATE BaseItems SET SortName='ridge walk', ForcedSortName=NULL WHERE Name='Ridge walk'");
+  });
+  withCatalog(returned.output, 'emby', db => db.exec("UPDATE MediaItems SET Name='High trail' WHERE Id=1"));
+  const cleared = await step('export', reimported.output, 'cleared', returned.output);
+  assert.deepEqual(native(cleared.output)[0], ['High trail', 'High trail', 7, 2]);
+  withCatalog(returned.output, 'emby', db => db.exec("UPDATE MediaItems SET SortName='CRETE 03' WHERE Id=1"));
+  const conflict = await step('export', reimported.output, 'conflicting', returned.output);
+  assert.ok(conflict.conflicts > 0);
+  assert.deepEqual(native(conflict.output)[0], ['High trail', 'CRETE 03', 7, 2]);
+  withCatalog(cleared.output, 'emby', db => db.exec("UPDATE MediaItems SET SortName='Neige' WHERE Id=2"));
+  const fromNative = await step('import', cleared.output, 'native-edit');
+  withCatalog(fromNative.output, 'jellyfin', db => {
+    const read = db.prepare('SELECT SortName,ForcedSortName FROM BaseItems WHERE Name=?');
+    assert.deepEqual({ ...read.get('Late winter') }, { SortName: 'Neige', ForcedSortName: 'Neige' });
+  });
+});
+
 test('manual sort titles survive edits and clears independently of normalized sort keys', async t => {
   const fixture = await exchangeFixture(t);
   fixture.emby.exec('ALTER TABLE MediaItems ADD COLUMN ForcedSortName TEXT');

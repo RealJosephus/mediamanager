@@ -127,6 +127,14 @@ export function schemaColumns(db: CatalogDatabase, table: string, schema = 'main
       }),
   );
 }
+// The stopped 4.9 and 4.11 catalogs store the display sort title in
+// SortName, alongside independent disc/track sort indexes. Other layouts
+// can have a separate override or just an opaque ordering key.
+export function embyTitleColumn(columns: ReadonlySet<string>) {
+  const names = new Map([...columns].map(name => [name.toLowerCase(), name]));
+  return names.get('forcedsortname') ?? (names.has('sortindexnumber') && names.has('sortparentindexnumber')
+    ? names.get('sortname') : undefined);
+}
 function guid(value: unknown) {
   return value ? nativeGuid(value) : null;
 }
@@ -158,7 +166,9 @@ function baseItem(row: NativeRow, type: ItemRecord['type'], peer: ExchangeRow | 
   // Jellyfin also creates views with an empty override. Like NULL this
   // selects automatic sorting. Preserve the exact spelling of real titles.
   const manual = nativeText(row[titleColumn]);
-  if (manual) item.ForcedSortName = manual;
+  // In the single-column layout the ordinary title is also the default
+  // sort title. Pinning it as an override would break subsequent renames.
+  if (manual && (titleColumn !== 'SortName' || manual !== item.Name)) item.ForcedSortName = manual;
   return item;
 }
 function register<K, V>(map: Map<K, V>, key: K, value: V) {
@@ -212,7 +222,7 @@ export function embyCatalog(db: CatalogDatabase, serverId: string, report: Excha
   const cols = schemaColumns(db, 'MediaItems');
   // SQLite resolves identifiers case-insensitively. SELECT * retains the
   // spelling declared by this particular native catalog.
-  const titleColumn = [...cols].find(name => name.toLowerCase() === 'forcedsortname');
+  const titleColumn = embyTitleColumn(cols);
   const required = [
     'Id',
     'guid',
