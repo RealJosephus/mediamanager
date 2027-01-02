@@ -15,7 +15,7 @@ async function observeMediaEvents(page: Page, start: number) {
     const elements = new WeakMap<HTMLMediaElement, { id: number; progressed: boolean }>();
     const events: MediaSample[] = [];
     let id = 0;
-    function record({ type, target }: Event) {
+    function record({ type, target, timeStamp }: Event) {
       if (!(target instanceof HTMLMediaElement) || events.length >= 48) return;
       let state = elements.get(target);
       if (!state) elements.set(target, state = { id: ++id, progressed: false });
@@ -27,6 +27,7 @@ async function observeMediaEvents(page: Page, start: number) {
       const ranges = target.buffered;
       const quality = target instanceof HTMLVideoElement ? target.getVideoPlaybackQuality() : undefined;
       events.push({ ms: Math.round(performance.timeOrigin + performance.now() - since),
+        created: Math.round(performance.timeOrigin + timeStamp - since),
         id: state.id, kind: target.localName, event: type, time: target.currentTime,
         ready: target.readyState, paused: target.paused, seeking: target.seeking, error: target.error?.code,
         buffer: Array.from({ length: Math.min(ranges.length, 3) }, (_, index) => [ranges.start(index), ranges.end(index)]),
